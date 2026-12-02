@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AykarLite — İndir & Kurulum</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #0f172a 100%);
+      color: #f8fafc;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 20px;
+      padding: 36px 32px;
+      backdrop-filter: blur(14px);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      text-align: center;
+    }
+    .logo-box {
+      width: 72px;
+      height: 72px;
+      margin: 0 auto 16px;
+      background: #fff;
+      border-radius: 18px;
+      border: 3px solid #94a3b8;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #0f172a;
+      font-size: 36px;
+      font-weight: 900;
+      line-height: 1;
+      position: relative;
+    }
+    .logo-box::after {
+      content: '';
+      width: 24px;
+      height: 3.5px;
+      background: #f59e0b;
+      border-radius: 2px;
+      margin-top: 3px;
+    }
+    h1 { font-size: 28px; font-weight: 800; letter-spacing: -0.5px; }
+    .subtitle { color: #94a3b8; font-size: 14px; margin-top: 6px; }
+    .version-pill {
+      display: inline-block;
+      margin-top: 14px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.16);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fbbf24;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .btn-download {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      margin-top: 24px;
+      padding: 15px 22px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      color: #fff;
+      font-size: 16px;
+      font-weight: 800;
+      text-decoration: none;
+      box-shadow: 0 10px 25px rgba(37, 99, 235, 0.4);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn-download:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 14px 30px rgba(37, 99, 235, 0.55);
+    }
+    .steps {
+      margin-top: 26px;
+      text-align: left;
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .steps h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.6px; color: #fbbf24; margin-bottom: 12px; }
+    .step { display: flex; gap: 12px; align-items: flex-start; font-size: 13.5px; color: #e2e8f0; margin-bottom: 10px; line-height: 1.45; }
+    .step:last-child { margin-bottom: 0; }
+    .num {
+      width: 22px; height: 22px; border-radius: 50%;
+      background: rgba(37, 99, 235, 0.3); color: #93c5fd;
+      font-weight: 800; font-size: 12px;
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .footer {
+      margin-top: 22px;
+      font-size: 12px;
+      color: #94a3b8;
+    }
+    .footer a { color: #fbbf24; text-decoration: none; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo-box">A</div>
+    <h1>AykarLite</h1>
+    <p class="subtitle">Showroom Satış, Kasa, Teslimat ve Gün Sonu Yönetim Sistemi</p>
+    <div class="version-pill" id="version-pill">Windows • Son Sürüm</div>
+
+    <a class="btn-download" id="download-btn" href="https://github.com/AliKarazeybek/aykarlite/releases/latest/download/AykarLite_Setup.zip">
+      <span>&#11015;&#65039;</span>
+      <span>AykarLite İndir (Windows)</span>
+    </a>
+
+    <div class="steps">
+      <h2>3 Adımda Kurulum</h2>
+      <div class="step">
+        <span class="num">1</span>
+        <span>Yukarıdaki butona tıklayarak <strong>AykarLite_Setup.zip</strong> dosyasını indirin.</span>
+      </div>
+      <div class="step">
+        <span class="num">2</span>
+        <span>İnen ZIP dosyasına <strong>Sağ Tık &rarr; Tümünü Ayıkla (Extract All)</strong> yapın.</span>
+      </div>
+      <div class="step">
+        <span class="num">3</span>
+        <span>Çıkan klasördeki <strong>KURULUM.bat</strong> dosyasına çift tıklayın. Masaüstü simgesi otomatik oluşur ve sonraki güncellemeler uygulama içinden tek tıkla gelir.</span>
+      </div>
+    </div>
+
+    <div class="footer">
+      Powered by <a href="https://aykarprime.com" target="_blank" rel="noopener noreferrer">Aykarprime &#8599;</a>
+    </div>
+  </div>
+
+  <script>
+    fetch('https://api.github.com/repos/AliKarazeybek/aykarlite/releases/latest')
+      .then(r => r.ok ? r.json() : null)
+      .then(rel => {
+        if (!rel || !rel.tag_name) return;
+        document.getElementById('version-pill').textContent = 'Windows • ' + rel.tag_name + ' (Otomatik Güncellemeli)';
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+name: Publish AykarLite Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/AykarLite_Setup.zip dist/AykarLite_Update.zip --clobber
+          else
+            gh release create "$TAG" \
+              dist/AykarLite_Setup.zip \
+              dist/AykarLite_Update.zip \
+              --title "AykarLite $TAG" \
+              --notes "AykarLite $TAG — Kurulum ve otomatik güncelleme paketi."
+          fi
