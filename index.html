@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AykarLite — İndir / Download</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #1e3a8a 0%, #0f172a 48%, #020617 100%);
+      color: #f8fafc;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 580px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      border-radius: 22px;
+      padding: 34px 32px;
+      backdrop-filter: blur(16px);
+      box-shadow: 0 28px 65px rgba(0, 0, 0, 0.55);
+      text-align: center;
+      position: relative;
+    }
+    .lang-switch {
+      position: absolute;
+      top: 18px;
+      right: 18px;
+      display: flex;
+      gap: 4px;
+      background: rgba(255,255,255,0.06);
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    .lang-btn {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .lang-btn.active {
+      background: #2563eb;
+      color: #fff;
+    }
+    .logo-box {
+      width: 74px;
+      height: 74px;
+      margin: 4px auto 16px;
+      background: #fff;
+      border-radius: 18px;
+      border: 3px solid #cbd5e1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: #0f172a;
+      font-size: 38px;
+      font-weight: 900;
+      line-height: 1;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+    }
+    .logo-box::after {
+      content: '';
+      width: 24px;
+      height: 3.5px;
+      background: #f59e0b;
+      border-radius: 2px;
+      margin-top: 3px;
+    }
+    h1 { font-size: 30px; font-weight: 900; letter-spacing: -0.6px; }
+    .subtitle { color: #94a3b8; font-size: 14px; margin-top: 6px; line-height: 1.45; }
+    .version-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 14px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(245, 158, 11, 0.38);
+      color: #fbbf24;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .btn-download {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      width: 100%;
+      margin-top: 24px;
+      padding: 16px 24px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      color: #fff;
+      font-size: 16.5px;
+      font-weight: 800;
+      text-decoration: none;
+      border: 1px solid rgba(96, 165, 250, 0.35);
+      box-shadow: 0 12px 28px rgba(37, 99, 235, 0.45);
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .btn-download:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 16px 34px rgba(37, 99, 235, 0.6);
+    }
+    .features {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 18px;
+    }
+    .feat-pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #cbd5e1;
+      background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.09);
+      padding: 5px 10px;
+      border-radius: 8px;
+    }
+    .steps {
+      margin-top: 22px;
+      text-align: left;
+      background: rgba(2, 6, 23, 0.52);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .steps h2 { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.7px; color: #fbbf24; margin-bottom: 12px; }
+    .step { display: flex; gap: 12px; align-items: flex-start; font-size: 13.5px; color: #e2e8f0; margin-bottom: 10px; line-height: 1.45; }
+    .step:last-child { margin-bottom: 0; }
+    .num {
+      width: 22px; height: 22px; border-radius: 50%;
+      background: rgba(37, 99, 235, 0.35); color: #93c5fd;
+      font-weight: 800; font-size: 12px;
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .footer {
+      margin-top: 22px;
+      font-size: 12px;
+      color: #94a3b8;
+    }
+    .footer a { color: #fbbf24; text-decoration: none; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="lang-switch">
+      <button class="lang-btn active" id="btn-tr" onclick="setLang('tr')">TR</button>
+      <button class="lang-btn" id="btn-en" onclick="setLang('en')">EN</button>
+    </div>
+
+    <div class="logo-box">A</div>
+    <h1>AykarLite</h1>
+    <p class="subtitle" id="t-sub">Showroom Satış, Kasa, Teslimat ve Gün Sonu Yönetim Sistemi</p>
+    <div class="version-pill" id="version-pill">Windows • v1.5.8 • Otomatik Güncellemeli</div>
+
+    <a class="btn-download" href="https://github.com/AliKarazeybek/aykarlite/releases/latest/download/AykarLite_Setup.zip">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/></svg>
+      <span id="t-btn">AykarLite İndir (Windows)</span>
+    </a>
+
+    <div class="features">
+      <span class="feat-pill" id="f1">⚡ %100 Çevrimdışı Çalışır</span>
+      <span class="feat-pill" id="f2">🧾 A4 Fatura & İrsaliye</span>
+      <span class="feat-pill" id="f3">📦 Stok & Kasa Yönetimi</span>
+      <span class="feat-pill" id="f4">🔄 Tek Tıkla Güncelleme</span>
+    </div>
+
+    <div class="steps">
+      <h2 id="t-steps">3 Adımda Kurulum</h2>
+      <div class="step">
+        <span class="num">1</span>
+        <span id="s1">Yukarıdaki butona tıklayarak <strong>AykarLite_Setup.zip</strong> dosyasını indirin.</span>
+      </div>
+      <div class="step">
+        <span class="num">2</span>
+        <span id="s2">İnen ZIP dosyasına <strong>Sağ Tık &rarr; Tümünü Ayıkla (Extract All)</strong> yapın.</span>
+      </div>
+      <div class="step">
+        <span class="num">3</span>
+        <span id="s3">Çıkan klasördeki <strong>KURULUM.bat</strong> dosyasına çift tıklayın. Masaüstü simgesi otomatik oluşur ve sonraki güncellemeler uygulama içinden tek tıkla gelir.</span>
+      </div>
+    </div>
+
+    <div class="footer">
+      Powered by <a href="https://aykarprime.com" target="_blank" rel="noopener noreferrer">Aykarprime &#8599;</a>
+    </div>
+  </div>
+
+  <script>
+    let latestTag = 'v1.5.8';
+    let curLang = 'tr';
+    const T = {
+      tr: {
+        sub: 'Satış, Stok, Kasa, Fatura/İrsaliye ve Gün Sonu Yönetim Sistemi',
+        btn: 'AykarLite İndir (Windows)',
+        f1: '⚡ %100 Çevrimdışı Çalışır',
+        f2: '🧾 A4 Fatura & İrsaliye',
+        f3: '📦 Stok & Kasa Yönetimi',
+        f4: '🔄 Tek Tıkla Güncelleme',
+        steps: '3 Adımda Kurulum',
+        s1: 'Yukarıdaki butona tıklayarak <strong>AykarLite_Setup.zip</strong> dosyasını indirin.',
+        s2: 'İnen ZIP dosyasına <strong>Sağ Tık &rarr; Tümünü Ayıkla (Extract All)</strong> yapın.',
+        s3: 'Çıkan klasördeki <strong>KURULUM.bat</strong> dosyasına çift tıklayın. Masaüstü simgesi otomatik oluşur ve sonraki güncellemeler uygulama içinden tek tıkla gelir.',
+        verSuffix: 'Otomatik Güncellemeli'
+      },
+      en: {
+        sub: 'Sales, Inventory, Cash Float, Invoice/Waybill & Daily Closing Management',
+        btn: 'Download AykarLite (Windows)',
+        f1: '⚡ 100% Offline Ready',
+        f2: '🧾 A4 Invoice & Waybill',
+        f3: '📦 Stock & Cash Control',
+        f4: '🔄 One-Click Auto Updates',
+        steps: '3-Step Installation',
+        s1: 'Click the button above to download <strong>AykarLite_Setup.zip</strong>.',
+        s2: '<strong>Right-click &rarr; Extract All</strong> on the downloaded ZIP file.',
+        s3: 'Double-click <strong>KURULUM.bat</strong> inside the extracted folder. Your Desktop icon is created automatically and future updates arrive inside the app.',
+        verSuffix: 'Auto-Update Enabled'
+      }
+    };
+    function setLang(l) {
+      curLang = l;
+      document.getElementById('btn-tr').className = 'lang-btn' + (l === 'tr' ? ' active' : '');
+      document.getElementById('btn-en').className = 'lang-btn' + (l === 'en' ? ' active' : '');
+      const d = T[l];
+      document.getElementById('t-sub').textContent = d.sub;
+      document.getElementById('t-btn').textContent = d.btn;
+      document.getElementById('f1').textContent = d.f1;
+      document.getElementById('f2').textContent = d.f2;
+      document.getElementById('f3').textContent = d.f3;
+      document.getElementById('f4').textContent = d.f4;
+      document.getElementById('t-steps').textContent = d.steps;
+      document.getElementById('s1').innerHTML = d.s1;
+      document.getElementById('s2').innerHTML = d.s2;
+      document.getElementById('s3').innerHTML = d.s3;
+      document.getElementById('version-pill').textContent = 'Windows • ' + latestTag + ' • ' + d.verSuffix;
+    }
+    fetch('https://api.github.com/repos/AliKarazeybek/aykarlite/releases/latest')
+      .then(r => r.ok ? r.json() : null)
+      .then(rel => {
+        if (rel && rel.tag_name) {
+          latestTag = rel.tag_name;
+          setLang(curLang);
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
