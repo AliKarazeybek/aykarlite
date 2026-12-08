@@ -4076,6 +4076,54 @@ function httpsGetJson(url, timeoutMs = 6000) {
   });
 }
 
+function httpsFinalUrl(url, timeoutMs = 8000, redirectsLeft = 6) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try { parsed = new URL(url); } catch (err) { return reject(err); }
+    const client = parsed.protocol === 'http:' ? http : https;
+    const req = client.request(parsed, {
+      method: 'HEAD',
+      headers: { 'User-Agent': 'AykarLite-Updater/1.2' }
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirectsLeft <= 0) return reject(new Error('Too many redirects'));
+        const next = new URL(res.headers.location, parsed).href;
+        return httpsFinalUrl(next, timeoutMs, redirectsLeft - 1).then(resolve, reject);
+      }
+      res.resume();
+      if (res.statusCode && res.statusCode >= 400) return reject(new Error(`HTTP ${res.statusCode}`));
+      resolve(parsed.href);
+    });
+    req.on('error', reject);
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('Request timeout')));
+    req.end();
+  });
+}
+
+async function fetchLatestRelease(repo) {
+  const apiUrl = `https://api.github.com/repos/${repo}/releases/latest`;
+  try {
+    return await httpsGetJson(apiUrl, 6000);
+  } catch (err) {
+    const finalUrl = await httpsFinalUrl(`https://github.com/${repo}/releases/latest`, 8000);
+    const match = String(finalUrl).match(/\/releases\/tag\/(v?\d+(?:\.\d+)*)\/?$/i);
+    if (!match) throw err;
+    const tag = /^v/i.test(match[1]) ? match[1] : `v${match[1]}`;
+    return {
+      tag_name: tag,
+      name: `AykarLite ${tag}`,
+      body: '',
+      html_url: finalUrl,
+      published_at: null,
+      assets: [{
+        name: 'AykarLite_Update.zip',
+        browser_download_url: `https://github.com/${repo}/releases/download/${tag}/AykarLite_Update.zip`
+      }]
+    };
+  }
+}
+
 function httpsDownloadFile(url, destPath, redirectsLeft = 6) {
   return new Promise((resolve, reject) => {
     const client = url.startsWith('http://') ? http : https;
@@ -4132,8 +4180,7 @@ app.get('/api/system/check-update', async (req, res) => {
     return res.json(updateCheckCache.data);
   }
   try {
-    const apiUrl = `https://api.github.com/repos/${meta.updateRepo}/releases/latest`;
-    const release = await httpsGetJson(apiUrl, 6000);
+    const release = await fetchLatestRelease(meta.updateRepo);
     const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '').trim();
     const assets = Array.isArray(release.assets) ? release.assets : [];
     const updateAsset =
@@ -4183,8 +4230,7 @@ app.post('/api/system/apply-update', async (req, res) => {
 
   try {
     // 1. Always fetch fresh release metadata from our configured GitHub repo (never trust arbitrary URLs)
-    const apiUrl = `https://api.github.com/repos/${meta.updateRepo}/releases/latest`;
-    const release = await httpsGetJson(apiUrl, 8000);
+    const release = await fetchLatestRelease(meta.updateRepo);
     const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '').trim();
     const assets = Array.isArray(release.assets) ? release.assets : [];
     const updateAsset =
