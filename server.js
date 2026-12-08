@@ -1,0 +1,5946 @@
+const express = require('express');
+const http = require('node:http');
+const https = require('node:https');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const { spawn, execFileSync } = require('node:child_process');
+const { WebSocketServer, WebSocket } = require('ws');
+const db = require('./db');
+const ExcelJS = require('exceljs');
+const dailyReportService = require('./daily_report_service');
+const monthlyReportService = require('./monthly_report_service');
+const salesReportService = require('./sales_report_service');
+const documentService = require('./document_service');
+const pdfClipboardService = require('./pdf_clipboard_service');
+const warehouseFormService = require('./warehouse_form_service');
+
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server });
+
+const PORT = process.env.PORT || 5000;
+
+// --- sale_items helpers (modal: name / qty / price) ---
+function parseSaleItemsMoney(v) {
+  const cleaned = String(v || '').replace(/[^\d]/g, '');
+  return cleaned ? parseInt(cleaned, 10) : 0;
+}
+
+function parseLegacySaleItemsText(itemsStr) {
+  if (!itemsStr || !String(itemsStr).trim()) return [];
+  return String(itemsStr).split(',').map((part) => {
+    let text = part.trim();
+    if (!text) return null;
+    let unitPrice = 0;
+    const priceM = text.match(/@\s*([\d.,]+)/);
+    if (priceM) {
+      unitPrice = parseSaleItemsMoney(priceM[1]) || 0;
+      text = text.replace(/@\s*[\d.,]+/g, '').trim();
+    }
+    text = text.replace(/\(\s*(GIFT|HEDİYE)\s*\)/gi, '').trim();
+    let qty = 1;
+    const prefixM = text.match(/^(\d+)\s*[xX×]\s+(.+)$/);
+    const suffixM = text.match(/^(.+?)\s*\(\s*(\d+)\s*(?:PCS|ADET)?\s*\)$/i);
+    if (prefixM) {
+      qty = Math.max(1, parseInt(prefixM[1], 10) || 1);
+      text = prefixM[2].trim();
+    } else if (suffixM) {
+      text = suffixM[1].trim();
+      qty = Math.max(1, parseInt(suffixM[2], 10) || 1);
+    }
+    return text ? { name: text, qty, unit_price: unitPrice } : null;
+  }).filter(Boolean);
+}
+
+function normalizeSaleLineItems(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((it, idx) => {
+    const name = String(it.name || it.product_name || '').trim();
+    if (!name) return null;
+    const qty = Math.max(1, parseInt(it.qty ?? it.quantity ?? 1, 10) || 1);
+    const unit_price = Math.max(0, parseFloat(it.unit_price ?? it.price ?? it.unitPrice ?? 0) || 0);
+    return { name, qty, unit_price, sort_order: idx };
+  }).filter(Boolean);
+}
+
+function buildSaleItemsSummaryText(lines) {
+  return (lines || []).map((it) => {
+    let str = it.qty > 1 ? `${it.qty}x ${it.name}` : it.name;
+    if (it.unit_price > 0) str += ` @ ${Math.round(it.unit_price)}`;
+    return str;
+  }).join(', ');
+}
+
+function resolveSaleLineItemsFromBody(body) {
+  let lines = normalizeSaleLineItems(body && body.line_items);
+  if (!lines.length) lines = normalizeSaleLineItems(body && body.sale_items);
+  if (!lines.length && body && body.items) lines = parseLegacySaleItemsText(body.items);
+  return lines;
+}
+
+function replaceSaleItems(saleId, lines) {
+  db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(saleId);
+  if (!lines || !lines.length) return;
+  const ins = db.prepare(
+    'INSERT INTO sale_items (sale_id, name, qty, unit_price, sort_order) VALUES (?, ?, ?, ?, ?)'
+  );
+  lines.forEach((it, idx) => {
+    ins.run(saleId, it.name, it.qty, it.unit_price, it.sort_order != null ? it.sort_order : idx);
+  });
+}
+
+function getSaleLineItems(saleId) {
+  return db.prepare(
+    'SELECT id, name, qty, unit_price, sort_order FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC'
+  ).all(saleId);
+}
+
+function attachSaleLineItems(sales) {
+  const list = Array.isArray(sales) ? sales : (sales ? [sales] : []);
+  if (!list.length) return Array.isArray(sales) ? [] : sales;
+  const ids = list.map((s) => s.id).filter(Boolean);
+  if (!ids.length) {
+    return Array.isArray(sales)
+      ? list.map((s) => ({ ...s, line_items: [] }))
+      : { ...sales, line_items: [] };
+  }
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = db.prepare(
+    `SELECT id, sale_id, name, qty, unit_price, sort_order FROM sale_items WHERE sale_id IN (${placeholders}) ORDER BY sort_order ASC, id ASC`
+  ).all(...ids);
+  const bySale = new Map();
+  for (const r of rows) {
+    if (!bySale.has(r.sale_id)) bySale.set(r.sale_id, []);
+    bySale.get(r.sale_id).push({
+      id: r.id,
+      name: r.name,
+      qty: r.qty,
+      unit_price: r.unit_price,
+      sort_order: r.sort_order
+    });
+  }
+  const mapped = list.map((s) => ({ ...s, line_items: bySale.get(s.id) || [] }));
+  return Array.isArray(sales) ? mapped : mapped[0];
+}
+
+// Shared sales list filters — screen, Excel and PDF must use the same rules
+function buildSalesListQuery(filters = {}) {
+  const { search, staff, status, startDate, endDate } = filters;
+  let query = 'SELECT * FROM sales WHERE COALESCE(is_cancelled, 0) = 0';
+  const params = [];
+
+  if (search) {
+    query += ' AND (receipt_no LIKE ? OR customer_name LIKE ? OR phone LIKE ? OR items LIKE ?)';
+    const term = `%${search}%`;
+    params.push(term, term, term, term);
+  }
+  if (staff && staff !== 'ALL') {
+    query += ' AND sales_staff = ?';
+    params.push(staff);
+  }
+  if (status && status !== 'ALL') {
+    if (status === 'WITH_BALANCE') {
+      query += ' AND balance > 0';
+    } else if (status === 'PAID_IN_FULL') {
+      query += ' AND balance <= 0';
+    } else if (status === 'DELIVERED') {
+      query += " AND UPPER(TRIM(status)) IN ('DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ')";
+    } else if (status === 'PENDING_DELIVERY') {
+      query += " AND UPPER(TRIM(status)) NOT IN ('DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ')";
+    } else {
+      query += ' AND UPPER(TRIM(status)) = ?';
+      params.push(String(status).trim().toUpperCase());
+    }
+  }
+  if (startDate) {
+    const sClean = String(startDate).replace(/-/g, '').replace(/\./g, '');
+    const sVal = sClean.length === 8 && String(startDate).includes('.')
+      ? String(startDate).split('.').reverse().join('')
+      : sClean;
+    query += ' AND (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) >= ?';
+    params.push(sVal);
+  }
+  if (endDate) {
+    const eClean = String(endDate).replace(/-/g, '').replace(/\./g, '');
+    const eVal = eClean.length === 8 && String(endDate).includes('.')
+      ? String(endDate).split('.').reverse().join('')
+      : eClean;
+    query += ' AND (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) <= ?';
+    params.push(eVal);
+  }
+
+  query += " ORDER BY CAST(substr(receipt_no, instr(receipt_no, '/') + 1) AS INTEGER) DESC, (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) DESC, id DESC";
+  return { query, params };
+}
+
+function fetchSalesByFilters(filters = {}) {
+  const { query, params } = buildSalesListQuery(filters);
+  return db.prepare(query).all(...params);
+}
+
+function formatSalesStatusFilterLabel(status, lang = 'en') {
+  const isTr = lang === 'tr';
+  const s = String(status || 'ALL');
+  if (!s || s === 'ALL') return isTr ? 'Tüm Durumlar' : 'All Statuses';
+  if (s === 'WITH_BALANCE') return isTr ? 'Bakiyeli' : 'With Balance';
+  if (s === 'PAID_IN_FULL') return isTr ? 'Tam Ödendi' : 'Paid in Full';
+  if (s === 'DELIVERED') return isTr ? 'Teslim Edildi' : 'Delivered';
+  if (s === 'PENDING_DELIVERY') return isTr ? 'Teslim Bekleyen' : 'Pending Delivery';
+  return s;
+}
+
+app.use(express.json({ limit: '25mb' }));
+
+// Global 5-second duplicate-POST shield (blocks accidental double-clicks / retries across all POST endpoints)
+const recentPostSubmissions = new Map();
+app.use('/api', (req, res, next) => {
+  if (req.method !== 'POST') return next();
+  if (/\/(copy-pdf|reload|backup|restore|update|check)/i.test(req.path)) return next();
+  try {
+    const now = Date.now();
+    if (recentPostSubmissions.size > 200) {
+      for (const [k, ts] of recentPostSubmissions.entries()) {
+        if (now - ts > 6000) recentPostSubmissions.delete(k);
+      }
+    }
+    const sig = `${req.path}|${JSON.stringify(req.body || {})}`;
+    const lastTs = recentPostSubmissions.get(sig);
+    if (lastTs && (now - lastTs) < 5000) {
+      return res.status(409).json({
+        code: 'DUPLICATE_SUBMIT',
+        error: 'Bu kayıt az önce gönderildi, mükerrer kayıt engellendi. / Duplicate submission blocked.'
+      });
+    }
+    recentPostSubmissions.set(sig, now);
+  } catch (_) {}
+  next();
+});
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else if (filePath.endsWith('.js')) {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else if (filePath.endsWith('.css')) {
+      res.setHeader('Content-Type', 'text/css; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    }
+  }
+}));
+
+// Network IP Helper
+function getLocalIp() {
+  const interfaces = os.networkInterfaces();
+  for (const name of Object.keys(interfaces)) {
+    for (const iface of interfaces[name]) {
+      if (iface.family === 'IPv4' && !iface.internal) {
+        return iface.address;
+      }
+    }
+  }
+  return 'localhost';
+}
+
+function getTodayStr() {
+  const now = new Date();
+  const d = String(now.getDate()).padStart(2, '0');
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const y = now.getFullYear();
+  return `${d}.${m}.${y}`;
+}
+
+// WebSocket Real-time Broadcast
+function broadcast(type, payload) {
+  const msg = JSON.stringify({ type, payload, timestamp: new Date().toISOString() });
+  wss.clients.forEach(client => {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(msg);
+    }
+  });
+}
+
+function getRemoteClientsSnapshot() {
+  const byIp = new Map();
+  wss.clients.forEach(client => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    const meta = client._clientMeta;
+    if (!meta || meta.isLocal) return;
+    if (!byIp.has(meta.ip)) {
+      byIp.set(meta.ip, { ip: meta.ip, device: meta.device, connectedAt: meta.connectedAt, tabs: 1 });
+    } else {
+      byIp.get(meta.ip).tabs += 1;
+    }
+  });
+  const clients = Array.from(byIp.values());
+  return { count: clients.length, clients };
+}
+
+function broadcastRemoteClients() {
+  broadcast('REMOTE_CLIENTS_UPDATED', getRemoteClientsSnapshot());
+}
+
+wss.on('connection', (ws, req) => {
+  const rawIp = String((req && req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+  const isLocal = !rawIp || rawIp === '127.0.0.1' || rawIp === '::1';
+  const ua = String((req && req.headers && req.headers['user-agent']) || '');
+  const device = /Android|iPhone|iPad|Mobile/i.test(ua) ? 'Mobile' : 'PC';
+  ws._clientMeta = {
+    ip: rawIp || 'unknown',
+    device,
+    isLocal,
+    connectedAt: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+  };
+  ws.send(JSON.stringify({
+    type: 'CONNECTED',
+    message: 'AykarLite Real-time Sync Bağlandı',
+    localIp: getLocalIp(),
+    remoteClients: getRemoteClientsSnapshot()
+  }));
+  if (!isLocal) broadcastRemoteClients();
+  ws.on('close', () => {
+    if (!isLocal) setTimeout(broadcastRemoteClients, 150);
+  });
+});
+
+function getConfiguredManagerPin() {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('manager_pin');
+    return row && row.value ? String(row.value).trim() : '';
+  } catch (_) {
+    return '';
+  }
+}
+
+function hasAnyOverridePin() {
+  if (getConfiguredManagerPin()) return true;
+  try {
+    const r = db.prepare("SELECT COUNT(*) as c FROM staff WHERE active = 1 AND TRIM(COALESCE(pin, '')) != ''").get();
+    return Boolean(r && r.c > 0);
+  } catch (_) {
+    return false;
+  }
+}
+
+function resolvePinActor(suppliedPin) {
+  const clean = String(suppliedPin || '').trim();
+  if (!clean) return null;
+  try {
+    const staffMatch = db.prepare("SELECT id, name, role FROM staff WHERE active = 1 AND TRIM(COALESCE(pin, '')) = ? LIMIT 1").get(clean);
+    if (staffMatch) {
+      return { name: staffMatch.name, role: staffMatch.role || 'ASSISTANT', source: 'STAFF_PIN' };
+    }
+  } catch (_) {}
+  const sharedPin = getConfiguredManagerPin();
+  if (sharedPin && clean === sharedPin) {
+    return { name: 'Manager (Shared PIN)', role: 'MANAGER', source: 'SHARED_PIN' };
+  }
+  return null;
+}
+
+function getAuditModuleAndSummary(req) {
+  const p = String(req.path || '').replace(/^\/api(?=\/|$)/i, '');
+  const b = (req.body && typeof req.body === 'object') ? req.body : {};
+  const before = req._auditBefore || null;
+  let module = 'System';
+  if (/^\/sales\/\d+\/payments/i.test(p) || /^\/sale-payments/i.test(p)) module = 'Payments';
+  else if (/^\/sales/i.test(p)) module = 'Sales';
+  else if (/^\/deliveries/i.test(p)) module = 'Deliveries';
+  else if (/^\/reservations/i.test(p)) module = 'Item Reservation';
+  else if (/^\/production-forms/i.test(p)) module = 'Production Form';
+  else if (/^\/item-requests/i.test(p)) module = 'Item Request';
+  else if (/^\/customer-followups/i.test(p)) module = 'Daily Follow-up';
+  else if (/^\/sale-followups/i.test(p)) module = 'Delivery & Balance';
+  else if (/^\/expenses|^\/petty-cash/i.test(p)) module = 'Expenses / Cash';
+  else if (/^\/offers/i.test(p)) module = 'Quotes & Offers';
+  else if (/^\/complaints/i.test(p)) module = 'Complaints';
+  else if (/^\/pr/i.test(p)) module = 'PR & Outreach';
+  else if (/^\/staff/i.test(p)) module = 'Staff';
+  else if (/^\/products|^\/stock/i.test(p)) module = 'Inventory / Stock';
+  else if (/^\/tasks/i.test(p)) module = 'Tasks';
+  else if (/^\/banks/i.test(p)) module = 'Banks';
+  else if (/^\/settings|^\/security|^\/preferences/i.test(p)) module = 'Settings';
+  else if (/^\/database|^\/backup/i.test(p)) module = 'Database';
+
+  // Rich, human-readable action summaries by module
+  if (module === 'Staff') {
+    const staffName = String(b.name || (before && before.name) || '').trim() || 'Staff';
+    if (req.method === 'POST') {
+      const roleStr = b.role ? ` (${String(b.role).trim()})` : '';
+      const pinNote = b.pin ? ' • PIN set' : '';
+      return { module, summary: `Added ${staffName}${roleStr}${pinNote}`.slice(0, 220) };
+    }
+    if (req.method === 'DELETE') {
+      return { module, summary: `Removed staff: ${staffName}`.slice(0, 220) };
+    }
+    const changes = [];
+    if (before) {
+      const oldPin = String(before.pin || '').trim();
+      const hasPinKey = Object.prototype.hasOwnProperty.call(b, 'pin');
+      const newPin = hasPinKey ? String(b.pin || '').trim() : oldPin;
+      if (hasPinKey && newPin !== oldPin) {
+        if (!oldPin && newPin) changes.push('Personal PIN set');
+        else if (oldPin && !newPin) changes.push('Personal PIN removed');
+        else changes.push('Personal PIN changed');
+      }
+      if (b.active !== undefined && Number(b.active) !== Number(before.active)) {
+        changes.push(Number(b.active) === 1 ? 'Set to Active' : 'Set to Inactive');
+      }
+      if (b.role && String(b.role).trim() !== String(before.role || '').trim()) {
+        changes.push(`Role: ${before.role || '-'} → ${String(b.role).trim()}`);
+      }
+      if (b.name && String(b.name).trim() !== String(before.name || '').trim()) {
+        changes.push(`Renamed: ${before.name} → ${String(b.name).trim()}`);
+      }
+      if (b.avatar && String(b.avatar) !== String(before.avatar || '')) {
+        changes.push('Profile photo updated');
+      }
+    }
+    const detail = changes.length ? changes.join(', ') : 'Profile updated';
+    return { module, summary: `${staffName} — ${detail}`.slice(0, 220) };
+  }
+
+  if (/^\/security\/pin/i.test(p)) {
+    const rawPin = String(b.pin || '').trim();
+    return { module: 'Settings', summary: rawPin ? 'Shared Manager Override PIN updated' : 'Shared Manager Override PIN disabled' };
+  }
+
+  if (/^\/settings/i.test(p)) {
+    const labelMap = {
+      store_name: 'Store Name', store_sub: 'Store Subtitle', store_phone: 'Phone',
+      store_address: 'Address', monthly_sales_target: 'Monthly Target',
+      store_logo_image: 'Store Logo', app_lang: 'Language', app_theme: 'Theme',
+      invoice_footer: 'Invoice Footer', waybill_footer: 'Waybill Footer'
+    };
+    const keys = Object.keys(b).filter(k => b[k] !== undefined).map(k => labelMap[k] || k);
+    const desc = keys.length ? `Updated: ${keys.slice(0, 5).join(', ')}${keys.length > 5 ? '…' : ''}` : 'Updated store settings';
+    return { module: 'Settings', summary: desc.slice(0, 220) };
+  }
+
+  if (/^\/preferences/i.test(p)) {
+    const prefParts = [];
+    if (b.lang) prefParts.push(`Language: ${String(b.lang).toUpperCase()}`);
+    if (b.theme) prefParts.push(`Theme: ${String(b.theme)}`);
+    return { module: 'Settings', summary: prefParts.length ? `Preferences (${prefParts.join(', ')})` : 'Preferences updated' };
+  }
+
+  if (module === 'Database') {
+    if (/restore/i.test(p)) return { module, summary: 'Database restored from backup' };
+    return { module, summary: 'Manual database backup created' };
+  }
+
+  if (module === 'Payments') {
+    const amt = parseFloat(b.amount);
+    const amtStr = !isNaN(amt) && amt > 0 ? `₦ ${Math.round(amt).toLocaleString('en-US')}` : '';
+    const ch = b.payment_channel ? ` (${String(b.payment_channel).trim()})` : '';
+    const rcpt = (before && before.receipt_no) || b.receipt_no || '';
+    const cust = (before && before.customer_name) || '';
+    const pArr = [rcpt, cust, amtStr ? `Payment ${amtStr}${ch}` : 'Payment recorded'].filter(Boolean);
+    return { module, summary: pArr.join(' • ').slice(0, 220) };
+  }
+
+  if (module === 'Sales') {
+    const rcpt = String(b.receipt_no || (before && before.receipt_no) || '').trim();
+    const cust = String(b.customer_name || (before && before.customer_name) || '').trim();
+    const amt = parseFloat(b.total_amount ?? b.amount ?? (before && before.total_amount));
+    const amtStr = !isNaN(amt) && amt > 0 ? `₦ ${Math.round(amt).toLocaleString('en-US')}` : '';
+    if (req.method === 'DELETE') {
+      return { module, summary: [`Deleted Sale ${rcpt}`.trim(), cust, amtStr].filter(Boolean).join(' • ').slice(0, 220) };
+    }
+    if (req.method === 'PUT' && before) {
+      const ch = [];
+      if (b.status && String(b.status).trim() !== String(before.status || '').trim()) ch.push(`Status: ${before.status || '-'} → ${String(b.status).trim()}`);
+      if (b.total_amount !== undefined && Number(b.total_amount) !== Number(before.total_amount)) ch.push(`Total: ₦ ${Math.round(Number(b.total_amount)).toLocaleString('en-US')}`);
+      if (b.paid_amount !== undefined && Number(b.paid_amount) !== Number(before.paid_amount)) ch.push(`Paid: ₦ ${Math.round(Number(b.paid_amount)).toLocaleString('en-US')}`);
+      const note = ch.length ? ` — ${ch.join(', ')}` : ' — Updated';
+      return { module, summary: (`${rcpt}${cust ? ' • ' + cust : ''}${note}`).slice(0, 220) };
+    }
+    return { module, summary: [rcpt, cust, amtStr].filter(Boolean).join(' • ').slice(0, 220) };
+  }
+
+  if (module === 'Expenses / Cash') {
+    const kind = String(b.type || (before && before.type) || 'EXPENSE').toUpperCase() === 'INFLOW' ? 'Cash Inflow' : 'Expense';
+    const desc = String(b.description || b.category || (before && before.description) || '').trim();
+    const amt = parseFloat(b.amount ?? (before && before.amount));
+    const amtStr = !isNaN(amt) && amt > 0 ? `₦ ${Math.round(amt).toLocaleString('en-US')}` : '';
+    const prefix = req.method === 'DELETE' ? `Deleted ${kind}` : kind;
+    return { module, summary: [`${prefix}${desc ? ': ' + desc : ''}`, amtStr].filter(Boolean).join(' • ').slice(0, 220) };
+  }
+
+  if (module === 'Item Reservation') {
+    const rcpt = String(b.receipt_no || (before && before.receipt_no) || '').trim();
+    const cust = String(b.customer_name || (before && before.customer_name) || '').trim();
+    const pCount = Array.isArray(b.photos) ? b.photos.length : 0;
+    const extra = pCount > 0 ? ` (${pCount} photo${pCount > 1 ? 's' : ''})` : '';
+    return { module, summary: [rcpt, cust, `Warehouse reservation updated${extra}`].filter(Boolean).join(' • ').slice(0, 220) };
+  }
+
+  if (module === 'Production Form') {
+    const rcpt = String(b.receipt_no || (before && before.receipt_no) || '').trim();
+    const cust = String(b.customer_name || (before && before.customer_name) || '').trim();
+    const verb = req.method === 'DELETE' ? 'Deleted production form' : (req.method === 'POST' ? 'Created production form' : 'Production form updated');
+    return { module, summary: [rcpt, cust, verb].filter(Boolean).join(' • ').slice(0, 220) };
+  }
+
+  if (module === 'Item Request') {
+    const by = String(b.requested_by || '').trim();
+    const dt = String(b.request_date || '').trim();
+    const verb = req.method === 'DELETE' ? 'Deleted item request' : (req.method === 'POST' ? 'Created item request' : 'Item request updated');
+    return { module, summary: [dt, by, verb].filter(Boolean).join(' • ').slice(0, 220) };
+  }
+
+  const parts = [];
+  if (b.receipt_no) parts.push(String(b.receipt_no).trim());
+  if (b.customer_name) parts.push(String(b.customer_name).trim());
+  if (b.name && (module === 'Banks' || module === 'Inventory / Stock')) parts.push(String(b.name).trim());
+  if (b.title && module === 'Tasks') parts.push(String(b.title).trim());
+  const amt = parseFloat(b.amount ?? b.total_amount);
+  if (!isNaN(amt) && amt > 0) parts.push(`₦ ${Math.round(amt).toLocaleString('en-US')}`);
+  const idMatch = p.match(/\/(\d+)(?:\/|$)/);
+  if (parts.length === 0 && idMatch) parts.push(`Record #${idMatch[1]}`);
+  if (parts.length === 0) parts.push(p);
+  return { module, summary: parts.join(' • ').slice(0, 220) };
+}
+
+function recordAuditEvent(req) {
+  try {
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return;
+    if (/\/(copy-pdf|reload|check|verify-pin)/i.test(req.path)) return;
+    const isHost = isLocalClientReq(req);
+    let actorName = 'Manager (Terminal PC)';
+    let actorRole = 'MANAGER';
+    let source = 'TERMINAL';
+
+    if (isHost) {
+      try {
+        const mgr = db.prepare("SELECT name, role FROM staff WHERE active = 1 AND (UPPER(role) = 'MANAGER' OR UPPER(role) LIKE '%MÜDÜR%') ORDER BY id ASC LIMIT 1").get();
+        if (mgr && mgr.name) actorName = `${mgr.name} (Terminal PC)`;
+      } catch (_) {}
+    } else if (req._pinActor) {
+      actorName = req._pinActor.name;
+      actorRole = req._pinActor.role || 'ASSISTANT';
+      source = req._pinActor.source || 'STAFF_PIN';
+    } else {
+      const b = req.body || {};
+      const ipShort = String(req.ip || (req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+      const candidate = String(b.sales_staff || b.staff || '').trim();
+      let matchedStaff = null;
+      if (candidate) {
+        try {
+          matchedStaff = db.prepare('SELECT name, role FROM staff WHERE LOWER(name) = LOWER(?) LIMIT 1').get(candidate);
+        } catch (_) {}
+      }
+      if (matchedStaff && matchedStaff.name) {
+        actorName = matchedStaff.name;
+        actorRole = matchedStaff.role || 'STAFF';
+      } else {
+        actorName = ipShort ? `Remote PC (${ipShort})` : 'Remote Staff PC';
+        actorRole = 'STAFF';
+      }
+      source = 'REMOTE_PC';
+    }
+
+    const action = req.method === 'POST' ? 'CREATE' : (req.method === 'DELETE' ? 'DELETE' : 'UPDATE');
+    const { module, summary } = getAuditModuleAndSummary(req);
+    const ip = String(req.ip || (req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+
+    db.prepare(`
+      INSERT INTO audit_logs (actor_name, actor_role, source, action, module, summary, ip_address)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(actorName, actorRole, source, action, module, summary, ip);
+
+    // Also append to permanent human-readable log file on Terminal PC
+    try {
+      const logDir = path.join(__dirname, 'backups');
+      if (!fs.existsSync(logDir)) fs.mkdirSync(logDir, { recursive: true });
+      const ts = new Date().toLocaleString('sv-SE');
+      const line = `[${ts}] [${action}] [${module}] ${actorName} (${source}, ${ip}) -> ${summary}\n`;
+      fs.appendFileSync(path.join(logDir, 'activity_audit.log'), line, 'utf8');
+    } catch (_) {}
+  } catch (e) {
+    console.warn('[AuditLog] error:', e.message);
+  }
+}
+
+// Host-PC-Only Guard + Per-Staff / Shared PIN One-Time Override + Auto Audit Logger + Silent Local Downloads
+app.use('/api', (req, res, next) => {
+  // Capture before-state for human-readable Audit Log diffs (Staff, Sales, Payments, Expenses)
+  try {
+    if (['PUT', 'PATCH', 'DELETE', 'POST'].includes(req.method)) {
+      const mStaff = req.path.match(/^\/staff\/(\d+)$/i);
+      const mSale = req.path.match(/^\/sales\/(\d+)(?:\/payments)?$/i);
+      const mExp = req.path.match(/^\/(?:expenses|petty-cash)\/(\d+)$/i);
+      const mRes = req.path.match(/^\/reservations\/(\d+)$/i);
+      if (mStaff) {
+        req._auditBefore = db.prepare('SELECT id, name, role, active, pin, avatar FROM staff WHERE id = ?').get(parseInt(mStaff[1], 10));
+      } else if (mSale) {
+        req._auditBefore = db.prepare('SELECT id, receipt_no, customer_name, total_amount, paid_amount, status FROM sales WHERE id = ?').get(parseInt(mSale[1], 10));
+      } else if (mExp) {
+        req._auditBefore = db.prepare('SELECT id, type, description, amount FROM expenses WHERE id = ?').get(parseInt(mExp[1], 10));
+      } else if (mRes) {
+        req._auditBefore = db.prepare('SELECT id, receipt_no, customer_name FROM warehouse_reservations WHERE id = ?').get(parseInt(mRes[1], 10));
+      }
+    }
+  } catch (_) {}
+
+  res.on('finish', () => {
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      recordAuditEvent(req);
+    }
+  });
+
+  if (!isLocalClientReq(req)) {
+    const isAdminPostOnly = req.method === 'POST' && /^\/(settings|banks|staff$|security\/pin|database\/restore|backup|update\/apply)/i.test(req.path);
+    if (isAdminPostOnly) {
+      return res.status(403).json({
+        error: "Yönetici ayarları yalnızca Ana Terminal PC üzerinden değiştirilebilir. / Admin settings can only be changed on the Main Terminal PC.",
+        hostOnly: true,
+        pinRequired: false
+      });
+    }
+    const isProtectedMethod = ['PUT', 'PATCH', 'DELETE'].includes(req.method) || req.path === '/monthly-report/excel';
+    if (isProtectedMethod) {
+      const anyPinEnabled = hasAnyOverridePin();
+      const suppliedPin = String(req.headers['x-manager-pin'] || '').trim();
+      const isHostAbsoluteOnly = /\/(security\/pin|database\/restore|update\/apply|audit-logs)/i.test(req.path);
+
+      if (!isHostAbsoluteOnly && anyPinEnabled && suppliedPin) {
+        const actor = resolvePinActor(suppliedPin);
+        if (actor) {
+          req._pinActor = actor;
+          return next();
+        }
+      }
+      if (!isHostAbsoluteOnly && anyPinEnabled) {
+        return res.status(403).json({
+          error: suppliedPin
+            ? 'Hatalı Yönetici PIN kodu! / Incorrect Manager PIN!'
+            : 'Bu işlem için Yetkili / Müdür Yardımcısı PIN onayı gereklidir. / Manager PIN authorization is required for this action.',
+          hostOnly: true,
+          pinRequired: true,
+          invalidPin: Boolean(suppliedPin)
+        });
+      }
+      return res.status(403).json({
+        error: "Bu işlem yalnızca Ana Terminal PC üzerinden yapılabilir. / This action is restricted to the Main Terminal PC.",
+        hostOnly: true,
+        pinRequired: false
+      });
+    }
+    return next();
+  }
+  if (req.query && req.query.saveLocal === '1') {
+    const origSend = res.send.bind(res);
+    res.send = (body) => {
+      try {
+        const disp = String(res.getHeader('Content-Disposition') || '');
+        const m = disp.match(/filename="?([^";]+)"?/i);
+        if (m && Buffer.isBuffer(body)) {
+          const downloadsDir = path.join(os.homedir(), 'Downloads');
+          if (!fs.existsSync(downloadsDir)) fs.mkdirSync(downloadsDir, { recursive: true });
+          const origName = m[1].trim();
+          const ext = path.extname(origName);
+          const base = path.basename(origName, ext);
+          let dest = path.join(downloadsDir, origName);
+          let counter = 1;
+          while (fs.existsSync(dest)) {
+            dest = path.join(downloadsDir, `${base} (${counter++})${ext}`);
+          }
+          fs.writeFileSync(dest, body);
+          res.removeHeader('Content-Disposition');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          return origSend(JSON.stringify({ success: true, fileName: path.basename(dest), savedPath: dest }));
+        }
+      } catch (e) {
+        console.error('saveLocal error:', e);
+      }
+      return origSend(body);
+    };
+  }
+  next();
+});
+
+// Save UI preferences (language / theme) directly to SQLite settings so they persist permanently
+app.post('/api/preferences', (req, res) => {
+  try {
+    const { app_lang, app_theme } = req.body || {};
+    if (app_lang === 'tr' || app_lang === 'en') {
+      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('app_lang', app_lang);
+    }
+    if (app_theme === 'light' || app_theme === 'dark') {
+      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('app_theme', app_theme);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Connected Remote PCs Status (Host PC only)
+app.get('/api/system/clients', (req, res) => {
+  res.json(getRemoteClientsSnapshot());
+});
+
+// System Info
+app.get('/api/system/info', (req, res) => {
+  res.json({
+    localIp: getLocalIp(),
+    port: PORT,
+    hostname: os.hostname(),
+    currentTime: new Date().toISOString(),
+    isHostPc: isLocalClientReq(req),
+    managerPinEnabled: hasAnyOverridePin()
+  });
+});
+
+// Manager / Assistant Override PIN Endpoints (Host PC sets PIN; remote PCs never see the PIN value)
+app.get('/api/security/pin-status', (req, res) => {
+  res.json({
+    enabled: hasAnyOverridePin(),
+    sharedPinEnabled: Boolean(getConfiguredManagerPin()),
+    isHostPc: isLocalClientReq(req)
+  });
+});
+
+// Audit Log Endpoint (Terminal / Host PC ONLY)
+app.get('/api/audit-logs', (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Denetim kayıtları yalnızca Ana Terminal PC üzerinden görüntülenebilir.' });
+  }
+  try {
+    const action = String(req.query.action || '').trim().toUpperCase();
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const limit = Math.min(300, Math.max(20, parseInt(req.query.limit, 10) || 120));
+    let rows = action && ['CREATE', 'UPDATE', 'DELETE'].includes(action)
+      ? db.prepare('SELECT * FROM audit_logs WHERE action = ? ORDER BY id DESC LIMIT ?').all(action, limit)
+      : db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(limit);
+    if (q) {
+      rows = rows.filter(r =>
+        `${r.actor_name} ${r.actor_role} ${r.action} ${r.module} ${r.summary} ${r.created_at}`.toLowerCase().includes(q)
+      );
+    }
+    res.json({
+      logs: rows,
+      logFile: path.join(__dirname, 'backups', 'activity_audit.log')
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/security/pin', (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'PIN yalnızca Ana Terminal PC üzerinden değiştirilebilir. / PIN can only be changed on the Main Terminal PC.' });
+  }
+  try {
+    const rawPin = String((req.body && req.body.pin) || '').trim();
+    if (rawPin && !/^\d{4,8}$/.test(rawPin)) {
+      return res.status(400).json({ error: 'PIN 4 ile 8 hane arasında sadece rakamlardan oluşmalıdır. / PIN must be 4 to 8 digits.' });
+    }
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('manager_pin', rawPin);
+    broadcast('PIN_STATUS_UPDATED', { enabled: Boolean(rawPin) });
+    res.json({ ok: true, enabled: Boolean(rawPin) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Dashboard Stats (Automatic Current-Month Reset for Sales KPIs & Staff Ranking; Carry-Over for Deliveries, Balances & Cash Float)
+app.get('/api/dashboard/stats', (req, res) => {
+  try {
+    const now = new Date();
+    const currentMonth = now.getMonth() + 1;
+    const currentYear = now.getFullYear();
+    const currentDay = now.getDate();
+    const monthStr = String(currentMonth).padStart(2, '0');
+    const monthPattern = `%.${monthStr}.${currentYear}`;
+
+    const prevMonth = currentMonth === 1 ? 12 : currentMonth - 1;
+    const prevYear = currentMonth === 1 ? currentYear - 1 : currentYear;
+    const prevMonthStr = String(prevMonth).padStart(2, '0');
+    const prevMonthPattern = `%.${prevMonthStr}.${prevYear}`;
+
+    // 1. Current-Month Sales KPIs (automatically resets to 0 on the 1st of every new month)
+    const salesSummary = db.prepare(`
+      SELECT 
+        COUNT(*) as totalOrders,
+        COALESCE(SUM(total_amount), 0) as totalSales,
+        COALESCE(SUM(paid_amount), 0) as totalPaid,
+        COALESCE(SUM(balance), 0) as totalBalance
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ?
+    `).get(monthPattern);
+
+    // Total open customer receivables across ALL months (so prior-month unpaid debts are never hidden)
+    const allOpenBalanceRow = db.prepare(`
+      SELECT COALESCE(SUM(CASE WHEN (COALESCE(total_amount, 0) - COALESCE(paid_amount, 0)) > 0.01 THEN (COALESCE(total_amount, 0) - COALESCE(paid_amount, 0)) ELSE 0 END), 0) as allTimeBalance
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0
+    `).get();
+    salesSummary.monthBalance = salesSummary.totalBalance || 0;
+    salesSummary.totalBalance = allOpenBalanceRow ? (allOpenBalanceRow.allTimeBalance || 0) : (salesSummary.totalBalance || 0);
+
+    const todayDate = getTodayStr();
+    
+    const todaySales = db.prepare(`
+      SELECT COALESCE(SUM(paid_amount), 0) as todayPaid, COUNT(*) as todayCount
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0 AND date = ?
+    `).get(todayDate);
+
+    const expensesSummary = db.prepare(`
+      SELECT COALESCE(SUM(amount), 0) as totalExpenses
+      FROM expenses
+      WHERE date LIKE ?
+    `).get(monthPattern);
+
+    const todayExpenses = db.prepare(`
+      SELECT COALESCE(SUM(amount), 0) as todayAmount
+      FROM expenses
+      WHERE date = ?
+    `).get(todayDate);
+
+    const deliveryStats = db.prepare(`
+      SELECT 
+        COUNT(*) as total,
+        SUM(CASE WHEN status = 'TESLİM EDİLDİ' OR status = 'DELIVERED' THEN 1 ELSE 0 END) as delivered,
+        SUM(CASE WHEN status != 'TESLİM EDİLDİ' AND status != 'DELIVERED' THEN 1 ELSE 0 END) as pending
+      FROM deliveries
+    `).get();
+
+    const pendingTasks = db.prepare(`
+      SELECT COUNT(*) as count FROM tasks WHERE is_completed = 0
+    `).get().count;
+
+    // 2. Current-Month Staff Sales Ranking (resets automatically every new month; seeds active sales staff at 0)
+    const rawMonthStaffStats = db.prepare(`
+      SELECT UPPER(TRIM(sales_staff)) as sales_staff, COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
+      GROUP BY UPPER(TRIM(sales_staff))
+      ORDER BY total DESC
+    `).all(monthPattern);
+
+    const staffMap = new Map();
+    // Seed active sales representatives at 0 so the new month starts clean & structured
+    const activeStaffRows = db.prepare(`SELECT name, role FROM staff WHERE active = 1`).all();
+    activeStaffRows.forEach(s => {
+      const r = (s.role || '').toUpperCase();
+      const n = (s.name || '').trim().toUpperCase();
+      if (!n) return;
+      if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ASISTANT') || r.includes('ASİSTAN') ||
+          r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
+          r.includes('MONTAJ') || r.includes('ASSEMBLY') || n.includes('MÜDÜR') || n.includes('MANAGER')) {
+        return;
+      }
+      staffMap.set(n, { sales_staff: n, count: 0, total: 0 });
+    });
+
+    rawMonthStaffStats.forEach(row => {
+      const n = (row.sales_staff || '').trim().toUpperCase();
+      if (!n) return;
+      staffMap.set(n, { sales_staff: n, count: row.count || 0, total: row.total || 0 });
+    });
+
+    const prevMonthFull = db.prepare(`
+      SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total
+      FROM sales WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ?
+    `).get(prevMonthPattern);
+
+    const prevMonthMtd = db.prepare(`
+      SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ?
+        AND CAST(substr(date, 1, 2) AS INTEGER) <= ?
+    `).get(prevMonthPattern, currentDay);
+
+    const prevStaffRows = db.prepare(`
+      SELECT UPPER(TRIM(sales_staff)) as sales_staff,
+             COALESCE(SUM(total_amount), 0) as prev_full_total,
+             COALESCE(SUM(CASE WHEN CAST(substr(date, 1, 2) AS INTEGER) <= ? THEN total_amount ELSE 0 END), 0) as prev_mtd_total
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
+      GROUP BY UPPER(TRIM(sales_staff))
+    `).all(currentDay, prevMonthPattern);
+    const prevStaffMap = new Map();
+    prevStaffRows.forEach(r => {
+      const n = (r.sales_staff || '').trim().toUpperCase();
+      if (n) prevStaffMap.set(n, { prevMtdTotal: r.prev_mtd_total || 0, prevFullTotal: r.prev_full_total || 0 });
+    });
+
+    const staffStats = Array.from(staffMap.values()).map(st => {
+      const prev = prevStaffMap.get(st.sales_staff) || { prevMtdTotal: 0, prevFullTotal: 0 };
+      return { ...st, prevMtdTotal: prev.prevMtdTotal, prevFullTotal: prev.prevFullTotal };
+    }).sort((a, b) => {
+      if (b.total !== a.total) return b.total - a.total;
+      return a.sales_staff.localeCompare(b.sales_staff);
+    });
+
+    // 3. Current-Month Recent Sales (Dashboard shows only current month; all history stays in Sales & Receipts menu)
+    const recentSales = db.prepare(`
+      SELECT * FROM sales WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ?
+      ORDER BY CAST(substr(receipt_no, instr(receipt_no, '/') + 1) AS INTEGER) DESC, id DESC
+      LIMIT 10
+    `).all(monthPattern);
+
+    // 4. Carry-Over: Yaklaşan & Bekleyen Teslimatlar (Exclude sales already marked Delivered in sales OR deliveries!)
+    const upcomingDeliveries = db.prepare(`
+      SELECT id, receipt_no, date, customer_name, phone, sales_staff, items, status, total_amount, balance, promised_delivery_date, agreement_note, notes
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0
+        AND UPPER(TRIM(status)) NOT IN ('DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ', 'CANCELLED', 'İPTAL', 'IPTAL')
+        AND UPPER(TRIM(receipt_no)) NOT IN (
+          SELECT UPPER(TRIM(receipt_no)) FROM deliveries
+          WHERE receipt_no IS NOT NULL AND TRIM(receipt_no) != ''
+            AND (
+              UPPER(status) LIKE '%DELIVER%'
+              OR UPPER(status) LIKE '%GİTTİ%'
+              OR UPPER(status) LIKE '%GITTI%'
+              OR UPPER(status) LIKE '%TESLİM%'
+              OR UPPER(status) LIKE '%TESLIM%'
+            )
+            AND UPPER(status) NOT LIKE '%PARTIAL%'
+            AND UPPER(status) NOT LIKE '%PARÇA%'
+        )
+      ORDER BY (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) ASC, id ASC
+      LIMIT 8
+    `).all();
+
+    // 5. Carry-Over: Kalan Bakiye & Vade Takibi (Grouped by customer -> combined total debt across all invoices!)
+    const rawPendingBalances = db.prepare(`
+      SELECT id, receipt_no, date, customer_name, phone, total_amount, paid_amount, balance, sales_staff, status, promised_delivery_date, agreement_note, notes
+      FROM sales
+      WHERE balance > 0 AND COALESCE(is_cancelled, 0) = 0
+      ORDER BY (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) ASC, id ASC
+    `).all();
+
+    const balByCustomer = new Map();
+    rawPendingBalances.forEach(row => {
+      const key = (row.customer_name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+      if (!balByCustomer.has(key)) {
+        balByCustomer.set(key, {
+          id: row.id,
+          customer_name: (row.customer_name || '').trim(),
+          phone: (row.phone || '').trim(),
+          date: row.date,
+          receipt_no: row.receipt_no,
+          receipts: [row.receipt_no],
+          invoice_count: 1,
+          total_amount: parseFloat(row.total_amount) || 0,
+          paid_amount: parseFloat(row.paid_amount) || 0,
+          balance: parseFloat(row.balance) || 0,
+          sales_staff: row.sales_staff,
+          status: row.status,
+          promised_delivery_date: row.promised_delivery_date || '',
+          agreement_note: row.agreement_note || '',
+          notes: row.notes || ''
+        });
+      } else {
+        const entry = balByCustomer.get(key);
+        if (!entry.phone && row.phone) entry.phone = row.phone.trim();
+        if (!entry.promised_delivery_date && row.promised_delivery_date) entry.promised_delivery_date = row.promised_delivery_date;
+        if (row.agreement_note) entry.agreement_note = [entry.agreement_note, row.agreement_note].filter(Boolean).join(' | ');
+        if (row.notes) entry.notes = [entry.notes, row.notes].filter(Boolean).join(' | ');
+        entry.receipts.push(row.receipt_no);
+        entry.receipt_no = entry.receipts.join(', ');
+        entry.invoice_count += 1;
+        entry.total_amount += parseFloat(row.total_amount) || 0;
+        entry.paid_amount += parseFloat(row.paid_amount) || 0;
+        entry.balance += parseFloat(row.balance) || 0;
+      }
+    });
+    const pendingBalances = Array.from(balByCustomer.values());
+
+    const pendingDeliveries = db.prepare(`
+      SELECT * FROM deliveries WHERE status != 'TESLİM EDİLDİ' AND status != 'DELIVERED' ORDER BY id ASC LIMIT 5
+    `).all();
+
+    const targetRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('monthly_sales_target');
+    const parsedDashTarget = targetRow ? parseFloat(targetRow.value) : 0;
+    const monthlyTarget = Number.isFinite(parsedDashTarget) && parsedDashTarget >= 0 ? parsedDashTarget : 0;
+
+    res.json({
+      currentPeriod: {
+        month: currentMonth,
+        year: currentYear,
+        day: currentDay,
+        pattern: monthPattern
+      },
+      prevPeriodComparison: {
+        month: prevMonth,
+        year: prevYear,
+        day: currentDay,
+        prevFullTotal: prevMonthFull ? (prevMonthFull.total || 0) : 0,
+        prevFullOrders: prevMonthFull ? (prevMonthFull.count || 0) : 0,
+        prevMtdTotal: prevMonthMtd ? (prevMonthMtd.total || 0) : 0,
+        prevMtdOrders: prevMonthMtd ? (prevMonthMtd.count || 0) : 0
+      },
+      salesSummary,
+      todaySales,
+      expensesSummary,
+      todayExpenses,
+      deliveryStats,
+      pendingTasks,
+      staffStats,
+      monthlyTarget,
+      recentSales,
+      upcomingDeliveries,
+      pendingBalances,
+      pendingDeliveries
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Sales Endpoints
+app.get('/api/sales', (req, res) => {
+  const sales = fetchSalesByFilters(req.query);
+  res.json(attachSaleLineItems(sales));
+});
+
+// Sales Excel (.xlsx) Native Export
+app.get('/api/sales/excel', async (req, res) => {
+  try {
+    const { search, staff, status, startDate, endDate } = req.query;
+    const sales = fetchSalesByFilters({ search, staff, status, startDate, endDate });
+
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const buffer = await salesReportService.generateSalesExcel(sales, {
+      storeName,
+      startDate: startDate || '',
+      endDate: endDate || '',
+      staff: staff || 'ALL',
+      status: formatSalesStatusFilterLabel(status, lang),
+      lang
+    });
+
+    const fileSuffix = startDate && endDate ? `${startDate}_${endDate}` : (lang === 'tr' ? 'Tum_Kayitlar' : 'All_Records');
+    const filePrefix = lang === 'tr' ? 'Satis_Raporu' : 'Sales_Report';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}_${fileSuffix}.xlsx"`);
+    res.send(buffer);
+  } catch (err) {
+    res.status(500).send(`Excel export error: ${err.message}`);
+  }
+});
+
+// Sales Clean Landscape Print / PDF HTML
+app.get('/api/sales/print-html', (req, res) => {
+  try {
+    const { search, staff, status, startDate, endDate } = req.query;
+    const sales = fetchSalesByFilters({ search, staff, status, startDate, endDate });
+
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const html = salesReportService.generateSalesPrintHtml(sales, {
+      storeName,
+      startDate: startDate || '',
+      endDate: endDate || '',
+      staff: staff || 'ALL',
+      status: formatSalesStatusFilterLabel(status, lang),
+      lang,
+      autoPrint: req.query.autoprint !== '0'
+    });
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Print HTML error: ${err.message}`);
+  }
+});
+
+app.post('/api/sales', (req, res) => {
+  try {
+    const { receipt_no, date, customer_name, phone, total_amount, paid_amount, payment_method, status, sales_staff, notes } = req.body;
+    const normReceipt = (receipt_no || '').toUpperCase().trim();
+    if (!normReceipt) {
+      return res.status(400).json({ error: 'Receipt number is required.' });
+    }
+    const duplicate = db.prepare('SELECT id, receipt_no, customer_name, date FROM sales WHERE UPPER(TRIM(receipt_no)) = ?').get(normReceipt);
+    if (duplicate) {
+      return res.status(409).json({
+        code: 'DUPLICATE_RECEIPT',
+        error: `Receipt ${duplicate.receipt_no} already exists (${duplicate.customer_name}, ${duplicate.date}).`,
+        existing: duplicate
+      });
+    }
+
+    const lineItems = resolveSaleLineItemsFromBody(req.body);
+    if (!lineItems.length) {
+      return res.status(400).json({ error: 'At least one product line is required (name, qty, price).' });
+    }
+    const itemsSummary = buildSaleItemsSummaryText(lineItems);
+
+    const total = parseFloat(total_amount) || 0;
+    const paid = parseFloat(paid_amount) || 0;
+    const balance = total - paid;
+
+    const stmt = db.prepare(`
+      INSERT INTO sales (receipt_no, date, customer_name, phone, total_amount, paid_amount, balance, payment_method, status, sales_staff, items, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    stmt.run(
+      normReceipt,
+      date || new Date().toLocaleDateString('tr-TR'),
+      customer_name.trim(),
+      phone || '',
+      total,
+      paid,
+      balance,
+      payment_method || '',
+      status || '',
+      sales_staff || '',
+      itemsSummary,
+      notes || ''
+    );
+
+    const newSale = db.prepare('SELECT * FROM sales WHERE receipt_no = ?').get(normReceipt);
+    replaceSaleItems(newSale.id, lineItems);
+    const newSaleWithLines = attachSaleLineItems(newSale);
+
+    // Optional Stock Deduction when products are picked from Inventory
+    const stockItems = Array.isArray(req.body.stock_items) ? req.body.stock_items : [];
+    if (stockItems.length > 0) {
+      let anyDeducted = false;
+      for (const si of stockItems) {
+        const pid = parseInt(si.product_id, 10);
+        const qty = Math.max(1, parseInt(si.qty, 10) || 1);
+        if (!pid) continue;
+        const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(pid);
+        if (!prod) continue;
+        const nextQty = Math.max(0, (parseInt(prod.stock_qty, 10) || 0) - qty);
+        db.prepare("UPDATE products SET stock_qty = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(nextQty, pid);
+        db.prepare(`
+          INSERT INTO stock_movements (product_id, product_name, movement_type, qty_change, balance_after, ref_no, note)
+          VALUES (?, ?, 'SALE', ?, ?, ?, ?)
+        `).run(pid, prod.name, -qty, nextQty, normReceipt, customer_name.trim());
+        anyDeducted = true;
+      }
+      if (anyDeducted) broadcast('STOCK_UPDATED', { receipt_no: normReceipt });
+    }
+
+    // Auto-create Warehouse Item Reservation form (zero prices) + Production Form if status/items mention PRODUCTION/FACTORY
+    try {
+      const resRec = warehouseFormService.syncSaleToReservation(db, newSaleWithLines);
+      if (resRec) broadcast('RESERVATIONS_UPDATED', { id: resRec.id, sale_id: newSale.id });
+      const prodRec = warehouseFormService.syncSaleToProduction(db, newSaleWithLines);
+      if (prodRec) broadcast('PRODUCTION_UPDATED', { id: prodRec.id, sale_id: newSale.id });
+    } catch (re) {
+      console.warn('[Reservations/Production] auto-create warning:', re.message);
+    }
+
+    broadcast('SALE_CREATED', newSaleWithLines);
+    res.status(201).json(newSaleWithLines);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/sales/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const { receipt_no, date, customer_name, phone, total_amount, paid_amount, payment_method, status, sales_staff, notes } = req.body;
+    const normReceipt = (receipt_no || '').toUpperCase().trim();
+    const duplicate = db.prepare('SELECT id, receipt_no, customer_name, date FROM sales WHERE UPPER(TRIM(receipt_no)) = ? AND id != ?').get(normReceipt, id);
+    if (duplicate) {
+      return res.status(409).json({
+        code: 'DUPLICATE_RECEIPT',
+        error: `Receipt ${duplicate.receipt_no} already exists (${duplicate.customer_name}, ${duplicate.date}).`,
+        existing: duplicate
+      });
+    }
+
+    const lineItems = resolveSaleLineItemsFromBody(req.body);
+    if (!lineItems.length) {
+      return res.status(400).json({ error: 'At least one product line is required (name, qty, price).' });
+    }
+    const itemsSummary = buildSaleItemsSummaryText(lineItems);
+
+    const total = parseFloat(total_amount) || 0;
+    const paid = parseFloat(paid_amount) || 0;
+    const balance = total - paid;
+
+    db.prepare(`
+      UPDATE sales SET
+        receipt_no = ?, date = ?, customer_name = ?, phone = ?, total_amount = ?, paid_amount = ?, balance = ?, payment_method = ?, status = ?, sales_staff = ?, items = ?, notes = ?
+      WHERE id = ?
+    `).run(normReceipt, date, customer_name, phone, total, paid, balance, payment_method || '', status || '', sales_staff || '', itemsSummary, notes, id);
+
+    replaceSaleItems(parseInt(id, 10), lineItems);
+    const updated = attachSaleLineItems(db.prepare('SELECT * FROM sales WHERE id = ?').get(id));
+    try {
+      const resRec = warehouseFormService.syncSaleToReservation(db, updated);
+      if (resRec) broadcast('RESERVATIONS_UPDATED', { id: resRec.id, sale_id: updated.id });
+      const prodRec = warehouseFormService.syncSaleToProduction(db, updated);
+      if (prodRec) broadcast('PRODUCTION_UPDATED', { id: prodRec.id, sale_id: updated.id });
+    } catch (_) {}
+    broadcast('SALE_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/sales/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+    try { db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(id); } catch (_) {}
+    db.prepare('DELETE FROM sales WHERE id = ?').run(id);
+    try {
+      db.prepare('DELETE FROM warehouse_reservations WHERE sale_id = ?').run(id);
+      db.prepare('DELETE FROM production_forms WHERE sale_id = ?').run(id);
+      broadcast('RESERVATIONS_UPDATED', { deleted_sale_id: id });
+    } catch (_) {}
+    broadcast('SALE_DELETED', { id, existing });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+function resolveDeliverySalesStaff(receiptNo, requested) {
+  const raw = String(requested || '').trim();
+  if (raw && !/^store\s*staff$/i.test(raw)) return raw;
+  const rn = String(receiptNo || '').trim().toUpperCase();
+  if (!rn) return raw;
+  const sale = db.prepare(`
+    SELECT sales_staff FROM sales
+    WHERE UPPER(TRIM(receipt_no)) = ? AND COALESCE(is_cancelled, 0) = 0
+    LIMIT 1
+  `).get(rn);
+  const fromSale = sale ? String(sale.sales_staff || '').trim() : '';
+  if (fromSale && !/^store\s*staff$/i.test(fromSale)) return fromSale;
+  return fromSale || raw || '';
+}
+
+// Deliveries Endpoints
+app.get('/api/deliveries', (req, res) => {
+  const deliveries = db.prepare(`
+    SELECT d.*,
+           COALESCE(NULLIF(d.customer_name, ''), s.customer_name, '') as customer_name,
+           COALESCE(NULLIF(d.phone, ''), s.phone, '') as phone,
+           CASE
+             WHEN TRIM(COALESCE(d.sales_staff, '')) = '' OR UPPER(TRIM(d.sales_staff)) = 'STORE STAFF'
+             THEN COALESCE(NULLIF(TRIM(s.sales_staff), ''), d.sales_staff, '')
+             ELSE d.sales_staff
+           END as sales_staff,
+           s.notes as sale_notes
+    FROM deliveries d
+    LEFT JOIN sales s ON UPPER(TRIM(d.receipt_no)) = UPPER(TRIM(s.receipt_no))
+    ORDER BY (substr(d.delivery_date, 7, 4) || substr(d.delivery_date, 4, 2) || substr(d.delivery_date, 1, 2)) ASC, d.id ASC
+  `).all();
+  res.json(deliveries);
+});
+
+app.post('/api/deliveries', (req, res) => {
+  try {
+    const { receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, status } = req.body;
+    const normReceipt = String(receipt_no || '').trim().toUpperCase();
+    const resolvedStaff = resolveDeliverySalesStaff(normReceipt, sales_staff);
+    if (normReceipt) {
+      const dup = db.prepare(`SELECT id FROM deliveries WHERE UPPER(TRIM(receipt_no)) = ?`).get(normReceipt);
+      if (dup) {
+        return res.status(409).json({
+          code: 'DUPLICATE_DELIVERY',
+          error: `Bu makbuz numarası (${normReceipt}) için zaten teslimat kaydı oluşturulmuş! / A delivery record already exists for receipt ${normReceipt}.`
+        });
+      }
+      // Block delivery creation if the linked sale still has an unpaid balance
+      const linkedSale = db.prepare(`
+        SELECT id, receipt_no, customer_name, total_amount, paid_amount
+        FROM sales
+        WHERE UPPER(TRIM(receipt_no)) = ? AND COALESCE(is_cancelled, 0) = 0
+      `).get(normReceipt);
+      if (linkedSale) {
+        const remaining = Math.max(0, (parseFloat(linkedSale.total_amount) || 0) - (parseFloat(linkedSale.paid_amount) || 0));
+        if (remaining > 0.01) {
+          const fmtRem = Math.round(remaining).toLocaleString('en-US');
+          return res.status(400).json({
+            code: 'UNPAID_BALANCE',
+            remaining: Math.round(remaining),
+            error: `Müşterinin ₦ ${fmtRem} kalan bakiyesi var! Bakiye tamamen ödenmeden teslimat kaydı oluşturulamaz. / Customer still has an unpaid balance of ₦ ${fmtRem}! Delivery cannot be created until full payment is completed.`
+          });
+        }
+      }
+    }
+    const stmt = db.prepare(`
+      INSERT INTO deliveries (receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    stmt.run(normReceipt || receipt_no, customer_name || '', phone || '', delivery_date, items, team, in_charge, resolvedStaff, picture_uploaded ? 1 : 0, feedback || '', status || 'DELIVERED');
+    const delivStatusUpper = String(status || 'DELIVERED').toUpperCase();
+    if (normReceipt && (delivStatusUpper.includes('DELIVER') || delivStatusUpper.includes('GİTTİ') || delivStatusUpper.includes('GITTI') || delivStatusUpper.includes('TESLİM')) && !delivStatusUpper.includes('PARTIAL') && !delivStatusUpper.includes('PARÇA')) {
+      try {
+        db.prepare(`UPDATE sales SET status = 'DELIVERED' WHERE UPPER(TRIM(receipt_no)) = ?`).run(normReceipt);
+      } catch (_) {}
+    }
+    const created = db.prepare('SELECT * FROM deliveries ORDER BY id DESC LIMIT 1').get();
+    broadcast('DELIVERY_CREATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/deliveries/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const { receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, status } = req.body;
+    const normReceipt = String(receipt_no || '').trim().toUpperCase();
+    const resolvedStaff = resolveDeliverySalesStaff(normReceipt, sales_staff);
+    db.prepare(`
+      UPDATE deliveries SET
+        receipt_no = ?, customer_name = COALESCE(?, customer_name), phone = COALESCE(?, phone),
+        delivery_date = ?, items = ?, team = ?, in_charge = ?, sales_staff = ?, picture_uploaded = ?, feedback = ?, status = ?
+      WHERE id = ?
+    `).run(normReceipt || receipt_no, customer_name ?? null, phone ?? null, delivery_date, items, team, in_charge, resolvedStaff, picture_uploaded ? 1 : 0, feedback || '', status, id);
+    const delivStatusUpper = String(status || '').toUpperCase();
+    if (normReceipt && (delivStatusUpper.includes('DELIVER') || delivStatusUpper.includes('GİTTİ') || delivStatusUpper.includes('GITTI') || delivStatusUpper.includes('TESLİM')) && !delivStatusUpper.includes('PARTIAL') && !delivStatusUpper.includes('PARÇA')) {
+      try {
+        db.prepare(`UPDATE sales SET status = 'DELIVERED' WHERE UPPER(TRIM(receipt_no)) = ?`).run(normReceipt);
+      } catch (_) {}
+    }
+    const updated = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(id);
+    broadcast('DELIVERY_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/deliveries/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Delivery not found' });
+    db.prepare('DELETE FROM deliveries WHERE id = ?').run(id);
+    broadcast('DELIVERY_DELETED', { id, receipt_no: existing.receipt_no });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.patch('/api/deliveries/:id/photo', (req, res) => {
+  try {
+    const id = req.params.id;
+    const val = req.body && req.body.picture_uploaded ? 1 : 0;
+    db.prepare('UPDATE deliveries SET picture_uploaded = ? WHERE id = ?').run(val, id);
+    const updated = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(id);
+    if (!updated) return res.status(404).json({ error: 'Delivery not found' });
+    broadcast('DELIVERY_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+function updateDailyClosingForDate(dateStr) {
+  if (!dateStr) return;
+  try {
+    const todayExp = db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE date = ?').get(dateStr).total;
+    const existingClosing = db.prepare('SELECT * FROM daily_closing_summary WHERE date = ?').get(dateStr);
+    let prevBal = 0;
+    if (existingClosing && existingClosing.previous_balance !== undefined) {
+      prevBal = existingClosing.previous_balance;
+    } else {
+      const allSummaries = db.prepare('SELECT date, closing_balance FROM daily_closing_summary').all();
+      const parts = dateStr.split('.');
+      const targetIso = parts.length === 3 ? `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}` : dateStr;
+      const prior = allSummaries
+        .filter(s => {
+          const sp = s.date.split('.');
+          const sIso = sp.length === 3 ? `${sp[2]}-${sp[1].padStart(2, '0')}-${sp[0].padStart(2, '0')}` : s.date;
+          return sIso < targetIso;
+        })
+        .sort((a, b) => {
+          const ap = a.date.split('.');
+          const aIso = ap.length === 3 ? `${ap[2]}-${ap[1].padStart(2, '0')}-${ap[0].padStart(2, '0')}` : a.date;
+          const bp = b.date.split('.');
+          const bIso = bp.length === 3 ? `${bp[2]}-${bp[1].padStart(2, '0')}-${bp[0].padStart(2, '0')}` : b.date;
+          return bIso.localeCompare(aIso);
+        });
+      prevBal = prior.length > 0 ? prior[0].closing_balance : 0;
+    }
+    const inflows = db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM petty_cash_inflows WHERE date = ?').get(dateStr).total;
+    const newClosing = prevBal + inflows - todayExp;
+    db.prepare(`
+      INSERT OR REPLACE INTO daily_closing_summary (date, previous_balance, today_expense, closing_balance, notes)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(dateStr, prevBal, todayExp, newClosing, 'Güncellenen Kasa Durumu');
+  } catch (e) {
+    console.error('updateDailyClosingForDate error:', e);
+  }
+}
+
+// Expenses Endpoints
+function fetchExpensesByFilters(filters = {}) {
+  const { period, date, startDate, endDate, category, search } = filters;
+  let query = 'SELECT * FROM expenses WHERE 1=1';
+  const params = [];
+  const now = new Date();
+  const currMonthPattern = `.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
+
+  if (period === 'today' || date) {
+    const targetDate = date || getTodayStr();
+    query += ' AND date = ?';
+    params.push(targetDate);
+  } else if (period === 'custom' && startDate && endDate) {
+    query += " AND (substr(date,7,4)||'-'||substr(date,4,2)||'-'||substr(date,1,2)) BETWEEN ? AND ?";
+    const s = String(startDate).split('.').reverse().join('-');
+    const e = String(endDate).split('.').reverse().join('-');
+    params.push(s, e);
+  } else if (period === 'month') {
+    query += ' AND date LIKE ?';
+    params.push(`%${currMonthPattern}`);
+  }
+
+  if (category && category !== 'ALL') {
+    query += ' AND category = ?';
+    params.push(category);
+  }
+
+  if (search) {
+    query += ' AND (description LIKE ? OR staff LIKE ? OR category LIKE ?)';
+    const sTerm = `%${search}%`;
+    params.push(sTerm, sTerm, sTerm);
+  }
+
+  query += ' ORDER BY substr(date,7,4) DESC, substr(date,4,2) DESC, substr(date,1,2) DESC, id DESC';
+  return db.prepare(query).all(...params);
+}
+
+function buildExpensesPeriodLabel(filters = {}, lang = 'en') {
+  const isTr = lang === 'tr';
+  const { period, date, startDate, endDate } = filters;
+  if (period === 'today' || date) {
+    const d = date || getTodayStr();
+    return isTr ? `Bugün (${d})` : `Today (${d})`;
+  }
+  if (period === 'custom' && startDate && endDate) {
+    return isTr ? `${startDate} ile ${endDate} arası` : `${startDate} to ${endDate}`;
+  }
+  if (period === 'month') {
+    const now = new Date();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const y = now.getFullYear();
+    return isTr ? `Bu Ay (${m}.${y})` : `This Month (${m}.${y})`;
+  }
+  return isTr ? 'Tüm Kayıtlar' : 'All Records';
+}
+
+app.get('/api/expenses', (req, res) => {
+  try {
+    const { period, date, startDate, endDate, category, search } = req.query;
+    const now = new Date();
+    const currMonthPattern = `.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
+    const expenses = fetchExpensesByFilters({ period, date, startDate, endDate, category, search });
+
+    const monthTotal = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE date LIKE ?").get(`%${currMonthPattern}`).total;
+    const allExpensesTotal = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM expenses").get().total;
+    const todayTotal = db.prepare("SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE date = ?").get(getTodayStr()).total;
+    const filteredTotal = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+
+    const inflows = db.prepare('SELECT * FROM petty_cash_inflows ORDER BY id DESC').all();
+    const totalInflows = inflows.reduce((sum, inf) => sum + (inf.amount || 0), 0);
+    const currentBalance = totalInflows - allExpensesTotal;
+
+    const todayClosing = {
+      previous_balance: totalInflows,
+      today_expense: allExpensesTotal,
+      closing_balance: currentBalance
+    };
+
+    res.json({
+      expenses,
+      totalExpenses: filteredTotal,
+      monthTotal,
+      allExpensesTotal,
+      todayTotal,
+      todayClosing,
+      currentBalance,
+      inflows,
+      totalInflows
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/expenses/excel', async (req, res) => {
+  try {
+    const { period, date, startDate, endDate, category, search } = req.query;
+    const expenses = fetchExpensesByFilters({ period, date, startDate, endDate, category, search });
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const buffer = await salesReportService.generateExpensesExcel(expenses, {
+      storeName,
+      periodLabel: buildExpensesPeriodLabel({ period, date, startDate, endDate }, lang),
+      category: category || 'ALL',
+      lang
+    });
+    const filePrefix = lang === 'tr' ? 'Masraf_Raporu' : 'Expenses_Report';
+    const fileSuffix = (period === 'custom' && startDate && endDate)
+      ? `${startDate}_${endDate}`
+      : (period === 'today' || date)
+        ? (date || getTodayStr())
+        : (period === 'month' ? 'Ay' : (lang === 'tr' ? 'Tum_Kayitlar' : 'All_Records'));
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}_${fileSuffix}.xlsx"`);
+    res.send(buffer);
+  } catch (err) {
+    res.status(500).send(`Excel export error: ${err.message}`);
+  }
+});
+
+app.get('/api/expenses/print-html', (req, res) => {
+  try {
+    const { period, date, startDate, endDate, category, search } = req.query;
+    const expenses = fetchExpensesByFilters({ period, date, startDate, endDate, category, search });
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const html = salesReportService.generateExpensesPrintHtml(expenses, {
+      storeName,
+      periodLabel: buildExpensesPeriodLabel({ period, date, startDate, endDate }, lang),
+      category: category || 'ALL',
+      lang,
+      autoPrint: req.query.autoprint !== '0'
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Print HTML error: ${err.message}`);
+  }
+});
+
+app.post('/api/expenses', (req, res) => {
+  try {
+    const { date, description, amount, category, staff } = req.body;
+    const targetDate = date || getTodayStr();
+    const expenseAmt = parseFloat(amount) || 0;
+    // Petty cash only — independent from bank/POS collections
+    const payment_type = 'NAKİT';
+    db.prepare(`
+      INSERT INTO expenses (date, description, amount, payment_type, category, staff)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      targetDate,
+      description,
+      expenseAmt,
+      payment_type,
+      category || 'GENEL',
+      staff || 'Müdür'
+    );
+    const created = db.prepare('SELECT * FROM expenses ORDER BY id DESC LIMIT 1').get();
+    updateDailyClosingForDate(targetDate);
+    broadcast('EXPENSE_CREATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/expenses/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const { date, description, amount, category, staff } = req.body;
+    const existing = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Masraf kaydı bulunamadı' });
+
+    db.prepare(`
+      UPDATE expenses
+      SET date = ?, description = ?, amount = ?, payment_type = ?, category = ?, staff = ?
+      WHERE id = ?
+    `).run(
+      date || existing.date,
+      description !== undefined ? description : existing.description,
+      amount !== undefined ? parseFloat(amount) : existing.amount,
+      'NAKİT',
+      category || existing.category,
+      staff || existing.staff,
+      id
+    );
+
+    const updated = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+    updateDailyClosingForDate(updated.date);
+    if (existing.date !== updated.date) updateDailyClosingForDate(existing.date);
+
+    broadcast('EXPENSE_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/expenses/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM expenses WHERE id = ?').get(id);
+    db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+    if (existing) updateDailyClosingForDate(existing.date);
+    broadcast('EXPENSE_DELETED', { id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Accounting Budget Inflows (Muhasebeden Gelen Kasa Avansı / Bütçe Girişi)
+app.get('/api/petty-cash-inflows', (req, res) => {
+  try {
+    const inflows = db.prepare('SELECT * FROM petty_cash_inflows ORDER BY id DESC').all();
+    const total = inflows.reduce((sum, i) => sum + (i.amount || 0), 0);
+    res.json({ inflows, total });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/petty-cash-inflows', (req, res) => {
+  try {
+    const { date, amount, source, notes } = req.body;
+    const amt = parseFloat(amount) || 0;
+    const targetDate = date || getTodayStr();
+    db.prepare(`
+      INSERT INTO petty_cash_inflows (date, amount, source, notes)
+      VALUES (?, ?, ?, ?)
+    `).run(targetDate, amt, source || 'Muhasebe / Merkez', notes || 'Mağaza Gider Avansı');
+    const created = db.prepare('SELECT * FROM petty_cash_inflows ORDER BY id DESC LIMIT 1').get();
+    updateDailyClosingForDate(targetDate);
+    broadcast('PETTY_CASH_UPDATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/petty-cash-inflows/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM petty_cash_inflows WHERE id = ?').get(id);
+    db.prepare('DELETE FROM petty_cash_inflows WHERE id = ?').run(id);
+    if (existing) updateDailyClosingForDate(existing.date);
+    broadcast('PETTY_CASH_UPDATED', { id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Offers Endpoints
+app.get('/api/offers', (req, res) => {
+  const { status, staff, search, startDate, endDate } = req.query;
+  let query = 'SELECT * FROM offers WHERE 1=1';
+  const params = [];
+
+  if (status && status !== 'ALL') {
+    if (status === 'ACTIVE') {
+      query += " AND status NOT IN ('SATILDI', 'SOLD', 'SATIŞ') AND (offer_no NOT LIKE 'T/0%' OR status = 'GÖRÜŞÜLÜYOR' OR status = 'PAZARLIK')";
+    } else if (status === 'SOLD') {
+      query += " AND (status IN ('SATILDI', 'SOLD', 'SATIŞ') OR (offer_no LIKE 'T/0%' AND status NOT IN ('GÖRÜŞÜLÜYOR', 'PAZARLIK')))";
+    } else {
+      query += ' AND status = ?';
+      params.push(status);
+    }
+  }
+
+  if (staff && staff !== 'ALL') {
+    query += ' AND sales_staff = ?';
+    params.push(staff);
+  }
+
+  if (search) {
+    query += ' AND (offer_no LIKE ? OR customer_name LIKE ? OR phone LIKE ? OR items LIKE ?)';
+    const term = `%${search}%`;
+    params.push(term, term, term, term);
+  }
+
+  query += ' ORDER BY id DESC';
+  const offers = db.prepare(query).all(...params);
+  res.json(offers);
+});
+
+app.post('/api/offers', (req, res) => {
+  try {
+    const { offer_no, date, customer_name, phone, sales_staff, visiting_to, items, baffi_price, customer_price, call_date, status, notes } = req.body;
+    db.prepare(`
+      INSERT INTO offers (offer_no, date, customer_name, phone, sales_staff, visiting_to, items, baffi_price, customer_price, call_date, status, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      offer_no || 'TEKLİF',
+      date || new Date().toLocaleDateString('tr-TR'),
+      customer_name,
+      phone || '',
+      sales_staff,
+      visiting_to || 'OFFER',
+      items,
+      parseFloat(baffi_price) || 0,
+      parseFloat(customer_price) || 0,
+      call_date || '',
+      status || 'BEKLİYOR',
+      notes || ''
+    );
+    const created = db.prepare('SELECT * FROM offers ORDER BY id DESC LIMIT 1').get();
+    broadcast('OFFER_CREATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Complaints Endpoints
+function filterComplaintsRows(rows, search, status) {
+  const q = (search || '').trim().toLowerCase();
+  const sel = (status || 'ALL').toUpperCase();
+  return rows.filter(c => {
+    if (q) {
+      const match =
+        (c.receipt_no && c.receipt_no.toLowerCase().includes(q)) ||
+        (c.customer_name && c.customer_name.toLowerCase().includes(q)) ||
+        (c.phone && c.phone.toLowerCase().includes(q)) ||
+        (c.item_name && c.item_name.toLowerCase().includes(q)) ||
+        (c.complaint && c.complaint.toLowerCase().includes(q)) ||
+        (c.description && c.description.toLowerCase().includes(q)) ||
+        (c.resolution_note && c.resolution_note.toLowerCase().includes(q));
+      if (!match) return false;
+    }
+    if (sel !== 'ALL') {
+      const s = (c.status || '').toUpperCase();
+      const isRes = s.includes('RESOLV') || s.includes('ÇÖZÜL') || s.includes('TAMİR EDİLDİ') || s.includes('REPAIRED');
+      const isProg = s.includes('PROGRESS') || s.includes('TAMİRDE') || s.includes('İŞLEMDE') || s.includes('IN REPAIR');
+      if (sel === 'RESOLVED' && !isRes) return false;
+      if (sel === 'IN PROGRESS' && !isProg) return false;
+      if (sel === 'PENDING' && (isRes || isProg)) return false;
+    }
+    return true;
+  });
+}
+
+function formatComplaintStatusLabel(status, lang) {
+  const s = (status || '').toUpperCase();
+  const isTr = lang === 'tr';
+  if (s.includes('RESOLV') || s.includes('ÇÖZÜL') || s.includes('TAMİR EDİLDİ') || s.includes('REPAIRED')) {
+    return isTr ? 'TAMİR EDİLDİ / ÇÖZÜLDÜ' : 'REPAIRED / RESOLVED';
+  }
+  if (s.includes('PROGRESS') || s.includes('TAMİRDE') || s.includes('İŞLEMDE') || s.includes('IN REPAIR')) {
+    return isTr ? 'TAMİRDE / İŞLEMDE' : 'IN REPAIR';
+  }
+  return isTr ? 'BEKLEMEDE' : 'PENDING';
+}
+
+app.get('/api/complaints', (req, res) => {
+  const complaints = db.prepare('SELECT * FROM complaints ORDER BY id DESC').all();
+  res.json(complaints);
+});
+
+app.post('/api/complaints', (req, res) => {
+  try {
+    const { customer_name, phone, purchase_date, receipt_no, item_name, complaint, status, description, resolution_note, resolved_date } = req.body;
+    if (!customer_name || !complaint) {
+      return res.status(400).json({ error: 'Customer name and defect/issue are required.' });
+    }
+    const info = db.prepare(`
+      INSERT INTO complaints (customer_name, phone, purchase_date, receipt_no, item_name, complaint, status, description, resolution_note, resolved_date)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      customer_name.trim(),
+      (phone || '').trim(),
+      (purchase_date || '').trim(),
+      (receipt_no || '').trim(),
+      (item_name || '').trim(),
+      complaint.trim(),
+      (status || 'PENDING').trim(),
+      (description || '').trim(),
+      (resolution_note || '').trim(),
+      (resolved_date || '').trim()
+    );
+    const created = db.prepare('SELECT * FROM complaints WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('COMPLAINT_CREATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/complaints/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Complaint record not found' });
+
+    const {
+      customer_name,
+      phone,
+      purchase_date,
+      receipt_no,
+      item_name,
+      complaint,
+      status,
+      description,
+      resolution_note,
+      resolved_date
+    } = req.body;
+
+    db.prepare(`
+      UPDATE complaints
+      SET customer_name = ?, phone = ?, purchase_date = ?, receipt_no = ?, item_name = ?,
+          complaint = ?, status = ?, description = ?, resolution_note = ?, resolved_date = ?
+      WHERE id = ?
+    `).run(
+      customer_name !== undefined ? customer_name.trim() : existing.customer_name,
+      phone !== undefined ? phone.trim() : (existing.phone || ''),
+      purchase_date !== undefined ? purchase_date.trim() : (existing.purchase_date || ''),
+      receipt_no !== undefined ? receipt_no.trim() : (existing.receipt_no || ''),
+      item_name !== undefined ? item_name.trim() : (existing.item_name || ''),
+      complaint !== undefined ? complaint.trim() : existing.complaint,
+      status !== undefined ? status.trim() : (existing.status || 'PENDING'),
+      description !== undefined ? description.trim() : (existing.description || ''),
+      resolution_note !== undefined ? resolution_note.trim() : (existing.resolution_note || ''),
+      resolved_date !== undefined ? resolved_date.trim() : (existing.resolved_date || ''),
+      id
+    );
+    const updated = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
+    broadcast('COMPLAINT_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/complaints/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    db.prepare('DELETE FROM complaints WHERE id = ?').run(id);
+    broadcast('COMPLAINT_DELETED', { id });
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/complaints/excel', async (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const allRows = db.prepare('SELECT * FROM complaints ORDER BY id DESC').all();
+    const rows = filterComplaintsRows(allRows, req.query.search, req.query.status);
+
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(isTr ? 'Sikayet ve Servis' : 'Complaints & Service');
+
+    ws.mergeCells('A1:J1');
+    const titleCell = ws.getCell('A1');
+    titleCell.value = isTr
+      ? `${storeName} — MÜŞTERİ ŞİKAYETLERİ VE SERVİS RAPORU`
+      : `${storeName} — COMPLAINTS & AFTER-SALES SERVICE REPORT`;
+    titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+    titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getRow(1).height = 28;
+
+    const headers = isTr
+      ? ['#', 'Tarih', 'Müşteri Adı', 'Telefon', 'Makbuz No', 'Ürün', 'Şikayet / Arıza', 'Açıklama', 'Tamir / Servis Cevabı', 'Durum & Çözüm Tarihi']
+      : ['#', 'Date', 'Customer Name', 'Phone', 'Receipt No', 'Product / Item', 'Defect / Issue', 'Description', 'Repair / Service Response', 'Status & Resolved Date'];
+
+    const headerRow = ws.addRow(headers);
+    headerRow.height = 22;
+    headerRow.eachCell(cell => {
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD97706' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+    });
+
+    rows.forEach((c, idx) => {
+      const desc = (!isTr && c.description === 'Servis kaydı inceleniyor') ? 'Service record under review' : (c.description || '-');
+      const statusText = formatComplaintStatusLabel(c.status, lang) + (c.resolved_date ? ` (${c.resolved_date})` : '');
+      const r = ws.addRow([
+        idx + 1,
+        c.purchase_date || '-',
+        c.customer_name || '-',
+        c.phone || '-',
+        c.receipt_no || '-',
+        c.item_name || '-',
+        c.complaint || '-',
+        desc,
+        c.resolution_note || '-',
+        statusText
+      ]);
+      r.eachCell((cell, colNumber) => {
+        cell.font = { name: 'Calibri', size: 10 };
+        cell.alignment = { vertical: 'middle', horizontal: colNumber === 1 || colNumber === 2 || colNumber === 5 ? 'center' : 'left', wrapText: true };
+        cell.border = { top: { style: 'thin', color: { argb: 'FFE2E8F0' } }, bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } }, left: { style: 'thin', color: { argb: 'FFE2E8F0' } }, right: { style: 'thin', color: { argb: 'FFE2E8F0' } } };
+      });
+    });
+
+    ws.columns = [
+      { width: 5 }, { width: 13 }, { width: 24 }, { width: 16 }, { width: 13 },
+      { width: 24 }, { width: 24 }, { width: 26 }, { width: 30 }, { width: 24 }
+    ];
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const filename = isTr ? 'Sikayet_ve_Servis_Raporu.xlsx' : 'Complaints_Service_Report.xlsx';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(Buffer.from(buffer));
+  } catch (err) {
+    res.status(500).send(`Complaints Excel export error: ${err.message}`);
+  }
+});
+
+app.get('/api/complaints/print-html', (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const autoPrint = req.query.autoprint !== '0';
+    const allRows = db.prepare('SELECT * FROM complaints ORDER BY id DESC').all();
+    const rows = filterComplaintsRows(allRows, req.query.search, req.query.status);
+
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+
+    let resolvedCount = 0;
+    let inProgressCount = 0;
+    let pendingCount = 0;
+    rows.forEach(c => {
+      const s = (c.status || '').toUpperCase();
+      if (s.includes('RESOLV') || s.includes('ÇÖZÜL') || s.includes('TAMİR EDİLDİ') || s.includes('REPAIRED')) resolvedCount++;
+      else if (s.includes('PROGRESS') || s.includes('TAMİRDE') || s.includes('İŞLEMDE') || s.includes('IN REPAIR')) inProgressCount++;
+      else pendingCount++;
+    });
+
+    const esc = (v) => String(v || '-').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const nowStr = new Date().toLocaleDateString(isTr ? 'tr-TR' : 'en-GB');
+
+    const tbodyHtml = rows.map((c, idx) => {
+      const s = (c.status || '').toUpperCase();
+      const isRes = s.includes('RESOLV') || s.includes('ÇÖZÜL') || s.includes('TAMİR EDİLDİ') || s.includes('REPAIRED');
+      const isProg = s.includes('PROGRESS') || s.includes('TAMİRDE') || s.includes('İŞLEMDE') || s.includes('IN REPAIR');
+      const badgeColor = isRes ? '#059669' : (isProg ? '#d97706' : '#dc2626');
+      const badgeBg = isRes ? '#ecfdf5' : (isProg ? '#fffbeb' : '#fef2f2');
+      const desc = (!isTr && c.description === 'Servis kaydı inceleniyor') ? 'Service record under review' : (c.description || '-');
+      const resNote = c.resolution_note ? esc(c.resolution_note) : '-';
+      const resDate = c.resolved_date ? `<div style="font-size:9px;color:#059669;margin-top:2px;">${esc(c.resolved_date)}</div>` : '';
+
+      return `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td style="white-space:nowrap;">${esc(c.purchase_date)}</td>
+          <td><strong>${esc(c.customer_name)}</strong>${c.phone ? `<div style="font-size:9.5px;color:#64748b;">${esc(c.phone)}</div>` : ''}</td>
+          <td style="font-weight:700;color:#b45309;white-space:nowrap;">${esc(c.receipt_no)}</td>
+          <td>${esc(c.item_name)}</td>
+          <td style="color:#b91c1c;font-weight:600;">${esc(c.complaint)}</td>
+          <td>${esc(desc)}</td>
+          <td style="color:#047857;">${resNote}</td>
+          <td style="text-align:center;">
+            <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:9.5px;font-weight:700;color:${badgeColor};background:${badgeBg};border:1px solid ${badgeColor}33;">
+              ${esc(formatComplaintStatusLabel(c.status, lang))}
+            </span>
+            ${resDate}
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="${lang}">
+<head>
+  <meta charset="UTF-8">
+  <title>${isTr ? 'Şikayet ve Servis Raporu' : 'Complaints & Service Report'}</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; padding: 12px; font-size: 11px; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; }
+    .header h1 { margin: 0; font-size: 16px; letter-spacing: 0.3px; }
+    .header .sub { font-size: 11px; color: #475569; margin-top: 2px; }
+    .summary { display: flex; gap: 10px; margin-bottom: 12px; }
+    .card { flex: 1; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; background: #f8fafc; }
+    .card .lbl { font-size: 9.5px; color: #64748b; text-transform: uppercase; font-weight: 700; }
+    .card .val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: #1e293b; color: #fff; text-align: left; padding: 6px 7px; font-size: 10px; text-transform: uppercase; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 6px 7px; vertical-align: top; font-size: 10.5px; }
+    tr:nth-child(even) td { background: #f8fafc; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${esc(storeName)} — ${isTr ? 'MÜŞTERİ ŞİKAYETLERİ & SATIŞ SONRASI SERVİS RAPORU' : 'COMPLAINTS & AFTER-SALES SERVICE REPORT'}</h1>
+      <div class="sub">${isTr ? 'Rapor Tarihi' : 'Report Date'}: ${nowStr}</div>
+    </div>
+    <div style="font-size:10.5px;color:#475569;font-weight:700;">${rows.length} ${isTr ? 'Kayıt' : 'Records'}</div>
+  </div>
+  <div class="summary">
+    <div class="card"><div class="lbl">${isTr ? 'Toplam Kayıt' : 'Total Records'}</div><div class="val">${rows.length}</div></div>
+    <div class="card"><div class="lbl">${isTr ? 'Beklemede' : 'Pending'}</div><div class="val" style="color:#dc2626;">${pendingCount}</div></div>
+    <div class="card"><div class="lbl">${isTr ? 'Tamirde / İşlemde' : 'In Repair'}</div><div class="val" style="color:#d97706;">${inProgressCount}</div></div>
+    <div class="card"><div class="lbl">${isTr ? 'Tamir Edildi / Çözüldü' : 'Repaired / Resolved'}</div><div class="val" style="color:#059669;">${resolvedCount}</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:28px;text-align:center;">#</th>
+        <th style="width:74px;">${isTr ? 'Tarih' : 'Date'}</th>
+        <th>${isTr ? 'Müşteri & Telefon' : 'Customer & Phone'}</th>
+        <th style="width:76px;">${isTr ? 'Makbuz No' : 'Receipt No'}</th>
+        <th>${isTr ? 'Ürün' : 'Product / Item'}</th>
+        <th>${isTr ? 'Şikayet / Arıza' : 'Defect / Issue'}</th>
+        <th>${isTr ? 'Açıklama' : 'Description'}</th>
+        <th>${isTr ? 'Tamir / Servis Cevabı' : 'Repair / Service Response'}</th>
+        <th style="width:110px;text-align:center;">${isTr ? 'Durum' : 'Status'}</th>
+      </tr>
+    </thead>
+    <tbody>${tbodyHtml || `<tr><td colspan="9" style="text-align:center;padding:16px;color:#64748b;">${isTr ? 'Kayıt bulunamadı.' : 'No records found.'}</td></tr>`}</tbody>
+  </table>
+  ${autoPrint ? '<script>window.onload = () => setTimeout(() => window.print(), 300);</script>' : ''}
+</body>
+</html>`;
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Complaints print HTML error: ${err.message}`);
+  }
+});
+
+// Tasks & Reminders Endpoints
+app.get('/api/tasks', (req, res) => {
+  const tasks = db.prepare('SELECT * FROM tasks ORDER BY is_completed ASC, id DESC').all();
+  res.json(tasks);
+});
+
+app.post('/api/tasks', (req, res) => {
+  try {
+    const { title, due_date, priority, category, assigned_to } = req.body;
+    db.prepare(`
+      INSERT INTO tasks (title, due_date, priority, category, assigned_to, is_completed)
+      VALUES (?, ?, ?, ?, ?, 0)
+    `).run(title, due_date || '', priority || 'NORMAL', category || 'GENEL', assigned_to || 'Müdür');
+    const created = db.prepare('SELECT * FROM tasks ORDER BY id DESC LIMIT 1').get();
+    broadcast('TASK_CREATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/tasks/:id/toggle', (req, res) => {
+  try {
+    const id = req.params.id;
+    const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    const newStatus = task.is_completed ? 0 : 1;
+    db.prepare('UPDATE tasks SET is_completed = ? WHERE id = ?').run(newStatus, id);
+    const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    broadcast('TASK_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/tasks/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
+    broadcast('TASK_DELETED', { id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Staff Endpoints
+app.get('/api/staff', (req, res) => {
+  const onlyActive = req.query.active === '1';
+  const sql = onlyActive
+    ? 'SELECT * FROM staff WHERE active = 1 ORDER BY id ASC'
+    : 'SELECT * FROM staff ORDER BY active DESC, id ASC';
+  const isHost = isLocalClientReq(req);
+  const staff = db.prepare(sql).all().map(s => {
+    const hasPin = Boolean(s.pin && String(s.pin).trim());
+    if (!isHost) {
+      const { pin, ...safe } = s;
+      return { ...safe, has_pin: hasPin };
+    }
+    return { ...s, has_pin: hasPin };
+  });
+  res.json(staff);
+});
+
+app.post('/api/staff', (req, res) => {
+  try {
+    const { name, role, phone, email, address, start_date, avatar } = req.body;
+    if (!name || !name.trim()) return res.status(400).json({ error: 'Name is required' });
+    const stmt = db.prepare('INSERT INTO staff (name, role, phone, email, address, start_date, avatar, active) VALUES (?, ?, ?, ?, ?, ?, ?, 1)');
+    const result = stmt.run(
+      name.trim(),
+      (role || 'SALES').trim(),
+      String(phone || '').trim(),
+      String(email || '').trim(),
+      String(address || '').trim(),
+      String(start_date || '').trim(),
+      String(avatar || '')
+    );
+    const newStaff = db.prepare('SELECT * FROM staff WHERE id = ?').get(result.lastInsertRowid);
+    broadcast('STAFF_UPDATED', newStaff);
+    res.status(201).json(newStaff);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/staff/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    db.prepare('DELETE FROM staff WHERE id = ?').run(id);
+    broadcast('STAFF_UPDATED', { id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/staff/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const { name, role, active, phone, email, address, start_date, avatar, pin } = req.body;
+    let pinParam = null;
+    if (pin !== undefined && isLocalClientReq(req)) {
+      const cleanPin = String(pin || '').trim();
+      if (cleanPin && !/^\d{4,8}$/.test(cleanPin)) {
+        return res.status(400).json({ error: 'PIN 4 ile 8 hane arasında sadece rakamlardan oluşmalıdır. / PIN must be 4 to 8 digits.' });
+      }
+      if (cleanPin) {
+        const dupPin = db.prepare("SELECT name FROM staff WHERE id != ? AND active = 1 AND TRIM(COALESCE(pin, '')) = ?").get(id, cleanPin);
+        if (dupPin) {
+          return res.status(409).json({ error: `Bu PIN zaten "${dupPin.name}" tarafından kullanılıyor! Her yetkiliye farklı PIN verin. / This PIN is already assigned to "${dupPin.name}".` });
+        }
+      }
+      pinParam = cleanPin;
+    }
+    db.prepare(`
+      UPDATE staff SET
+        name = COALESCE(?, name),
+        role = COALESCE(?, role),
+        phone = COALESCE(?, phone),
+        email = COALESCE(?, email),
+        address = COALESCE(?, address),
+        start_date = COALESCE(?, start_date),
+        avatar = COALESCE(?, avatar),
+        pin = COALESCE(?, pin),
+        active = COALESCE(?, active)
+      WHERE id = ?
+    `).run(
+      name !== undefined ? String(name || '').trim() : null,
+      role !== undefined ? String(role || '').trim() : null,
+      phone !== undefined ? String(phone || '').trim() : null,
+      email !== undefined ? String(email || '').trim() : null,
+      address !== undefined ? String(address || '').trim() : null,
+      start_date !== undefined ? String(start_date || '').trim() : null,
+      avatar !== undefined ? String(avatar || '') : null,
+      pinParam,
+      active !== undefined ? (active ? 1 : 0) : null,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM staff WHERE id = ?').get(id);
+    broadcast('STAFF_UPDATED', updated);
+    if (pinParam !== null) {
+      broadcast('PIN_STATUS_UPDATED', { enabled: hasAnyOverridePin() });
+    }
+    res.json({ ...updated, has_pin: Boolean(updated && updated.pin && String(updated.pin).trim()) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+// Daily End-of-Day Report API (Matching Excel Gün Sonu Raporu)
+app.get('/api/daily-report', (req, res) => {
+  try {
+    const reportDate = req.query.date || getTodayStr();
+    const endDate = req.query.endDate || null;
+    const data = dailyReportService.getDailyReportData(db, reportDate, endDate);
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Native .xlsx (OpenXML) Export for Gün Sonu Raporu
+app.get('/api/daily-report/excel', async (req, res) => {
+  try {
+    const reportDate = req.query.date || getTodayStr();
+    const endDate = req.query.endDate || null;
+    const lang = req.query.lang || 'en';
+    const data = dailyReportService.getDailyReportData(db, reportDate, endDate);
+    const buffer = await dailyReportService.generateExcelXlsx(data, lang);
+    const safeDate = reportDate.replace(/\./g, '_');
+    const storePrefix = (data.storeName || 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
+    const excelFileName = lang === 'tr' ? `${storePrefix}_Gun_Sonu_Raporu_${safeDate}.xlsx` : `${storePrefix}_Daily_Closing_Report_${safeDate}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${excelFileName}"`);
+    res.send(buffer);
+  } catch (err) {
+    res.status(500).send(`Excel export error: ${err.message}`);
+  }
+});
+
+// Standalone Isolated HTML for PDF Print (Clean Landscape, NO Sidebar, NO App Chrome)
+
+// Force client reload
+app.post('/api/system/reload', (req, res) => {
+  broadcast('FORCE_RELOAD', {});
+  res.json({ ok: true, message: 'Reload signal broadcasted' });
+});
+app.get('/api/system/reload', (req, res) => {
+  broadcast('FORCE_RELOAD', {});
+  res.json({ ok: true, message: 'Reload signal broadcasted' });
+});
+
+app.get('/api/daily-report/print-html', (req, res) => {
+  try {
+    const reportDate = req.query.date || getTodayStr();
+    const endDate = req.query.endDate || null;
+    const data = dailyReportService.getDailyReportData(db, reportDate, endDate);
+    const lang = req.query.lang || 'en';
+    const autoPrint = req.query.autoprint !== '0';
+    const html = dailyReportService.generateReportPrintHtml(data, lang, autoPrint);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Print HTML error: ${err.message}`);
+  }
+});
+
+function isLocalClientReq(req) {
+  const ip = String(req.ip || (req.socket && req.socket.remoteAddress) || '');
+  const host = String(req.hostname || '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+app.get('/api/pdf-file/:name', (req, res) => {
+  try {
+    const found = pdfClipboardService.getSafePdfPath(req.params.name);
+    if (!found) return res.status(404).send('PDF not found');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${found.safeName}"`);
+    res.sendFile(found.full);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.post('/api/daily-report/copy-pdf', (req, res) => {
+  try {
+    const reportDate = (req.body && req.body.date) || req.query.date || getTodayStr();
+    const endDate = (req.body && req.body.endDate) || req.query.endDate || null;
+    const lang = ((req.body && req.body.lang) || req.query.lang) === 'tr' ? 'tr' : 'en';
+    const data = dailyReportService.getDailyReportData(db, reportDate, endDate);
+    const html = dailyReportService.generateReportPrintHtml(data, lang, false);
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storePrefix = ((storeRow && storeRow.value) || 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
+    const cleanStart = String(reportDate).replace(/[\.\/\\]/g, '_');
+    const cleanEnd = endDate ? String(endDate).replace(/[\.\/\\]/g, '_') : '';
+    const dateSuffix = cleanEnd && cleanEnd !== cleanStart ? `${cleanStart}_${cleanEnd}` : cleanStart;
+    const targetName = lang === 'tr'
+      ? `${storePrefix}_Gun_Sonu_Raporu_${dateSuffix}.pdf`
+      : `${storePrefix}_Daily_Closing_Report_${dateSuffix}.pdf`;
+
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    res.json({
+      success: true,
+      fileName,
+      copiedToClipboard,
+      downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Product Tracking endpoints for Gün Sonu Raporu
+app.post('/api/daily-product', (req, res) => {
+  try {
+    const { date, item_name, from_location, to_location, waybill_no, notes } = req.body;
+    const reportDate = date || getTodayStr();
+    const lastSn = db.prepare(`SELECT MAX(sn) as maxSn FROM daily_product_tracking WHERE date = ?`).get(reportDate);
+    const sn = (lastSn && lastSn.maxSn ? lastSn.maxSn : 0) + 1;
+    const info = db.prepare(`
+      INSERT INTO daily_product_tracking (date, sn, item_name, from_location, to_location, waybill_no, notes, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    `).run(reportDate, sn, item_name, from_location || '', to_location || '', waybill_no || '', notes || '');
+    const created = db.prepare(`SELECT * FROM daily_product_tracking WHERE id = ?`).get(info.lastInsertRowid);
+    broadcast('DAILY_REPORT_UPDATED', { date: reportDate });
+    res.json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/daily-product/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const { item_name, from_location, to_location, waybill_no, notes } = req.body;
+    const existing = db.prepare(`SELECT * FROM daily_product_tracking WHERE id = ?`).get(id);
+    if (!existing) return res.status(404).json({ error: 'Not found' });
+    db.prepare(`
+      UPDATE daily_product_tracking
+      SET item_name = ?, from_location = ?, to_location = ?, waybill_no = ?, notes = ?
+      WHERE id = ?
+    `).run(item_name, from_location || '', to_location || '', waybill_no || '', notes || '', id);
+    const updated = db.prepare(`SELECT * FROM daily_product_tracking WHERE id = ?`).get(id);
+    broadcast('DAILY_REPORT_UPDATED', { date: existing.date });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/daily-product/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare(`SELECT * FROM daily_product_tracking WHERE id = ?`).get(id);
+    db.prepare(`DELETE FROM daily_product_tracking WHERE id = ?`).run(id);
+    broadcast('DAILY_REPORT_UPDATED', { date: existing ? existing.date : '' });
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Update Petty Cash Budget
+app.post('/api/petty-cash', (req, res) => {
+  try {
+    const { initial_budget, notes } = req.body;
+    const current = db.prepare('SELECT * FROM petty_cash ORDER BY id DESC LIMIT 1').get();
+    const newBudget = parseFloat(initial_budget) || 200000;
+    const spentToday = db.prepare(`SELECT COALESCE(SUM(amount), 0) as total FROM expenses WHERE date = ?`).get(getTodayStr()).total;
+    const newBalance = newBudget - spentToday;
+
+    db.prepare('INSERT INTO petty_cash (date, initial_budget, current_balance, notes) VALUES (?, ?, ?, ?)').run(
+      new Date().toLocaleDateString('tr-TR'),
+      newBudget,
+      newBalance,
+      notes || 'Güncellenen Mağaza Nakit Bütçesi'
+    );
+
+    const updated = db.prepare('SELECT * FROM petty_cash ORDER BY id DESC LIMIT 1').get();
+    broadcast('PETTY_CASH_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+// Store Settings Endpoints
+app.get('/api/settings', (req, res) => {
+  try {
+    const rows = db.prepare('SELECT key, value FROM settings').all();
+    const settings = {
+      store_name: 'AykarLite',
+      store_sub: 'Software',
+      store_logo: 'A',
+      store_logo_image: '',
+      store_phone: '',
+      store_email: '',
+      store_address: '',
+      monthly_sales_target: 0
+    };
+    rows.forEach(r => { 
+      if (r.key === 'monthly_sales_target') {
+        const parsed = parseFloat(r.value);
+        settings[r.key] = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+      } else {
+        settings[r.key] = r.value; 
+      }
+    });
+    res.json(settings);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/settings', (req, res) => {
+  try {
+    const { store_name, store_sub, store_logo, store_logo_image, store_phone, store_email, store_address, monthly_sales_target } = req.body;
+    const name = (store_name !== undefined ? store_name : 'AykarLite').trim();
+    const sub = (store_sub !== undefined ? store_sub : 'Software').trim();
+    let logo = (store_logo !== undefined ? String(store_logo) : (name.charAt(0) || 'A')).trim();
+    if (!logo) logo = (name.charAt(0) || 'A').toUpperCase();
+    if (logo.length > 16) logo = logo.substring(0, 16);
+
+    if (store_name !== undefined) db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('store_name', name);
+    if (store_sub !== undefined) db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('store_sub', sub);
+    if (store_logo !== undefined) db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('store_logo', logo);
+    if (store_logo_image !== undefined) db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('store_logo_image', store_logo_image || '');
+    if (store_phone !== undefined) db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('store_phone', String(store_phone || '').trim());
+    if (store_email !== undefined) db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('store_email', String(store_email || '').trim());
+    if (store_address !== undefined) db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('store_address', String(store_address || '').trim());
+    if (monthly_sales_target !== undefined) {
+      const parsed = parseFloat(monthly_sales_target);
+      const targetVal = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('monthly_sales_target', String(targetVal));
+    }
+
+    // Regenerate icon with store logo initial live
+    const { exec } = require('node:child_process');
+    const psScript = path.join(__dirname, 'generate_icon.ps1');
+    exec(`powershell -ExecutionPolicy Bypass -File "${psScript}" -Letter "${logo}"`, (err, stdout, stderr) => {
+      if (err) console.error('[Server] Icon regeneration error:', err);
+      else console.log('[Server] Live Icon regenerated successfully:', stdout.trim());
+    });
+
+    // Automatically update Desktop shortcut to match the new store name live
+    const shortcutScript = path.join(__dirname, 'update_desktop_shortcut.ps1');
+    exec(`powershell -ExecutionPolicy Bypass -File "${shortcutScript}" -StoreName "${name}"`, (err, stdout, stderr) => {
+      if (err) console.error('[Server] Desktop shortcut update error:', err);
+      else console.log('[Server] Live Desktop shortcut updated successfully:', stdout.trim());
+    });
+
+    const currentTargetRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('monthly_sales_target');
+    const parsedCurTarget = currentTargetRow ? parseFloat(currentTargetRow.value) : 0;
+    const fullSettings = {
+      store_name: name,
+      store_sub: sub,
+      store_logo: logo,
+      store_logo_image: store_logo_image !== undefined ? store_logo_image : (db.prepare('SELECT value FROM settings WHERE key = ?').get('store_logo_image')?.value || ''),
+      monthly_sales_target: Number.isFinite(parsedCurTarget) && parsedCurTarget >= 0 ? parsedCurTarget : 0
+    };
+
+    broadcast('SETTINGS_UPDATED', fullSettings);
+    res.json({ success: true, ...fullSettings });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Database Backup Download Endpoint
+app.get('/api/database/backup', (req, res) => {
+  const dbFile = db.dbFilePath || path.resolve(__dirname, 'aykarlite.db');
+  const dateStr = new Date().toISOString().slice(0, 10);
+  if (fs.existsSync(dbFile)) {
+    try {
+      try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
+      const data = fs.readFileSync(dbFile);
+      res.setHeader('Content-Type', 'application/x-sqlite3');
+      res.setHeader('Content-Disposition', `attachment; filename="AykarLite_Database_Backup_${dateStr}.db"`);
+      res.setHeader('Content-Length', data.length);
+      res.send(data);
+    } catch (e) {
+      res.status(500).send('Error reading database file: ' + e.message);
+    }
+  } else {
+    res.status(404).send('Database file not found');
+  }
+});
+
+// Safe Database Restore Endpoint (validates SQLite header, auto-backs up current DB, swaps & restarts)
+app.post('/api/database/restore', (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) {
+      return res.status(403).json({ error: 'Yedek geri yükleme yalnızca Ana Terminal PC üzerinden yapılabilir. / Restore is restricted to the Main Terminal PC.' });
+    }
+    const b64 = String((req.body && req.body.data) || '').trim();
+    if (!b64) return res.status(400).json({ error: 'No backup file provided.' });
+    const raw = Buffer.from(b64, 'base64');
+    if (raw.length < 100 || raw.subarray(0, 16).toString('utf8') !== 'SQLite format 3\0') {
+      return res.status(400).json({ error: 'Geçersiz SQLite veritabanı dosyası (.db)! / Invalid SQLite database (.db) file!' });
+    }
+
+    const dbFile = db.dbFilePath || path.resolve(__dirname, 'aykarlite.db');
+    try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
+
+    try {
+      const backupDir = path.join(__dirname, 'backups');
+      if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      if (fs.existsSync(dbFile)) {
+        fs.copyFileSync(dbFile, path.join(backupDir, `aykarlite_pre_restore_${stamp}.db`));
+      }
+    } catch (_) {}
+
+    const tmpFile = `${dbFile}.restore_tmp`;
+    fs.writeFileSync(tmpFile, raw);
+
+    try { db.close(); } catch (_) {}
+    try { if (fs.existsSync(dbFile + '-wal')) fs.unlinkSync(dbFile + '-wal'); } catch (_) {}
+    try { if (fs.existsSync(dbFile + '-shm')) fs.unlinkSync(dbFile + '-shm'); } catch (_) {}
+    fs.copyFileSync(tmpFile, dbFile);
+    try { fs.unlinkSync(tmpFile); } catch (_) {}
+
+    broadcast('APP_UPDATING', { version: 'restore' });
+    res.json({ ok: true, message: 'Database restored. Restarting server...' });
+
+    setTimeout(() => {
+      try {
+        const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
+          cwd: __dirname,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        });
+        child.unref();
+      } catch (e) {
+        console.error('Failed to respawn server after restore:', e);
+      }
+      try { server.close(() => process.exit(0)); } catch (_) { process.exit(0); }
+      setTimeout(() => process.exit(0), 1000);
+    }, 400);
+  } catch (err) {
+    console.error('[DB Restore] Error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// CUSTOMIZABLE OPTIONS API (Categories, Delivery Teams, Statuses)
+// ============================================================
+app.get('/api/custom-options', (req, res) => {
+  try {
+    const kind = (req.query.kind || '').trim();
+    const rows = kind
+      ? db.prepare('SELECT * FROM custom_options WHERE kind = ? AND active = 1 ORDER BY sort_order ASC, id ASC').all(kind)
+      : db.prepare('SELECT * FROM custom_options WHERE active = 1 ORDER BY kind ASC, sort_order ASC, id ASC').all();
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/custom-options', (req, res) => {
+  try {
+    const kind = String(req.body.kind || '').trim();
+    const rawName = String(req.body.name || '').trim();
+    if (!kind || !rawName) return res.status(400).json({ error: 'Kind and name are required' });
+    const name = rawName.toUpperCase();
+    const existing = db.prepare('SELECT * FROM custom_options WHERE kind = ? AND UPPER(name) = ?').get(kind, name);
+    if (existing) {
+      db.prepare('UPDATE custom_options SET active = 1 WHERE id = ?').run(existing.id);
+      const reactivated = db.prepare('SELECT * FROM custom_options WHERE id = ?').get(existing.id);
+      broadcast('CUSTOM_OPTIONS_UPDATED', reactivated);
+      return res.status(200).json(reactivated);
+    }
+    const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) as m FROM custom_options WHERE kind = ?').get(kind).m;
+    const info = db.prepare('INSERT INTO custom_options (kind, name, active, sort_order) VALUES (?, ?, 1, ?)').run(kind, name, maxOrder + 1);
+    const created = db.prepare('SELECT * FROM custom_options WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('CUSTOM_OPTIONS_UPDATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/custom-options/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM custom_options WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Option not found' });
+    const rawName = String(req.body.name || '').trim();
+    if (!rawName) return res.status(400).json({ error: 'Name is required' });
+    const newName = rawName.toUpperCase();
+    const oldName = existing.name;
+
+    db.prepare('UPDATE custom_options SET name = ? WHERE id = ?').run(newName, id);
+    if (existing.kind === 'product_category' && oldName && oldName !== newName) {
+      try { db.prepare('UPDATE product_evaluations SET category = ? WHERE UPPER(category) = UPPER(?)').run(newName, oldName); } catch (e) {}
+      try { db.prepare('UPDATE products SET category = ? WHERE UPPER(category) = UPPER(?)').run(newName, oldName); } catch (e) {}
+    }
+    const updated = db.prepare('SELECT * FROM custom_options WHERE id = ?').get(id);
+    broadcast('CUSTOM_OPTIONS_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/custom-options/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM custom_options WHERE id = ?').get(id);
+    db.prepare('DELETE FROM custom_options WHERE id = ?').run(id);
+    broadcast('CUSTOM_OPTIONS_UPDATED', { id, kind: existing ? existing.kind : '' });
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// PRODUCT EVALUATION (ÜRÜN DEĞERLENDİRME) - 100% USER-DEFINED CATEGORIES
+// ============================================================
+function getProductEvalCategories() {
+  try {
+    const rows = db.prepare("SELECT name FROM custom_options WHERE kind = 'product_category' AND active = 1 ORDER BY sort_order ASC, id ASC").all();
+    return rows.map(r => r.name);
+  } catch (e) {
+    return [];
+  }
+}
+
+function classifyProductItem(rawName, activeCategories) {
+  const s = String(rawName || '').toUpperCase().trim();
+  const cats = Array.isArray(activeCategories) ? activeCategories : [];
+  const pickCat = (target) => {
+    const found = cats.find(c => c && c.toUpperCase() === target);
+    return found || null;
+  };
+  if (s) {
+    // 1. Check user's own inventory products table first
+    try {
+      const prod = db.prepare("SELECT category FROM products WHERE UPPER(name) = ? AND category IS NOT NULL AND TRIM(category) != '' LIMIT 1").get(s);
+      if (prod && prod.category) return String(prod.category).toUpperCase().trim();
+    } catch (e) {}
+
+    // 2. Direct match against user-defined categories
+    for (const c of cats) {
+      if (c && s.includes(c.toUpperCase())) return c;
+    }
+
+    // 3. Smart keyword rules mapped to user's active categories
+    if (/(ROYAL|CHESTER)/i.test(s) && pickCat('ROYAL SET')) return pickCat('ROYAL SET');
+    if (/(L-SHAPE|L SHAPE|CORNER)/i.test(s) && pickCat('L-SHAPE')) return pickCat('L-SHAPE');
+    if (/(TV STAND|TV UNIT|WALL UNIT|TV ÜNİTE)/i.test(s) && pickCat('TV STAND')) return pickCat('TV STAND');
+    if (/(DINING|DINNING|CHAIR|CONSOLE|YEMEK)/i.test(s) && pickCat('DINING SET')) return pickCat('DINING SET');
+    if (/(BED|MATTRESS|WARDROBE|DRESSING|YATAK)/i.test(s) && pickCat('BED SET')) return pickCat('BED SET');
+    if (/(COFFEE TABLE|CENTER TABLE|CENTRE TABLE|SIDE TABLE|STOOL|ZIGON|SEHPA|DRESSUAR)/i.test(s) && pickCat('CENTER TABLE / SIDE')) return pickCat('CENTER TABLE / SIDE');
+    if (/(SOFA|SEATER|SINGLE|KOLTUK)/i.test(s) && pickCat('SOFA SET')) return pickCat('SOFA SET');
+  }
+  return pickCat('OTHERS') || pickCat('OTHER') || pickCat('GENERAL') || 'GENERAL';
+}
+
+function parseItemWithQty(part) {
+  let clean = String(part || '').trim();
+  if (!clean) return null;
+  clean = clean.replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
+  if (!clean) return null;
+  let qty = 1;
+  // Detect "(2PCS)", "(4 PCS.)", "2 PCS", "x2"
+  const mParen = clean.match(/\((\d+)\s*(?:PCS?\.?|ADET)?\)/i);
+  if (mParen) {
+    qty = Math.max(1, parseInt(mParen[1], 10) || 1);
+    clean = clean.replace(mParen[0], '').trim();
+  } else {
+    const mTrail = clean.match(/\b(\d+)\s*(?:PCS?\.?|ADET)\b/i);
+    if (mTrail) {
+      qty = Math.max(1, parseInt(mTrail[1], 10) || 1);
+      clean = clean.replace(mTrail[0], '').trim();
+    }
+  }
+  clean = clean.replace(/\s+/g, ' ').replace(/^[+\-,&\s]+|[+\-,&\s]+$/g, '').toUpperCase();
+  if (!clean || clean.length < 2) return null;
+  return { name: clean, qty };
+}
+
+app.get('/api/product-evaluation', (req, res) => {
+  try {
+    const now = new Date();
+    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const selectedMonth = (req.query.month || defaultMonth).trim();
+    const search = (req.query.search || '').trim().toUpperCase();
+    const categoryFilter = (req.query.category || 'ALL').trim().toUpperCase();
+
+    // Build list of available months from sales + product_evaluations + current month
+    const monthSet = new Set([defaultMonth]);
+    const evalMonths = db.prepare('SELECT DISTINCT month FROM product_evaluations').all();
+    evalMonths.forEach(r => { if (r.month) monthSet.add(r.month); });
+    const saleDates = db.prepare("SELECT DISTINCT substr(date, 7, 4) || '-' || substr(date, 4, 2) as ym FROM sales WHERE length(date) >= 10").all();
+    saleDates.forEach(r => { if (r.ym && /^\d{4}-\d{2}$/.test(r.ym)) monthSet.add(r.ym); });
+    const availableMonths = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+
+    // 1. Fetch manual entries from product_evaluations
+    let manualRows = [];
+    if (selectedMonth === 'ALL') {
+      manualRows = db.prepare('SELECT * FROM product_evaluations ORDER BY category ASC, quantity DESC, product_name ASC').all();
+    } else {
+      manualRows = db.prepare('SELECT * FROM product_evaluations WHERE month = ? ORDER BY category ASC, quantity DESC, product_name ASC').all(selectedMonth);
+    }
+
+    // Track which months already have seeded sheet entries (so we don't double-count Nov seeded items with Nov sales)
+    const seededMonths = new Set(
+      db.prepare("SELECT DISTINCT month FROM product_evaluations WHERE notes LIKE '%Google Sheet%'").all().map(r => r.month)
+    );
+
+    const activeCategories = getProductEvalCategories();
+    const mergedItems = [];
+    // Add manual entries
+    manualRows.forEach(r => {
+      const cat = String(r.category || '').trim().toUpperCase() || 'OTHER';
+      if (!activeCategories.includes(cat)) activeCategories.push(cat);
+      mergedItems.push({
+        id: r.id,
+        month: r.month,
+        category: cat,
+        product_name: r.product_name,
+        quantity: Number(r.quantity) || 0,
+        notes: r.notes || '',
+        source: 'manual'
+      });
+    });
+
+    // 2. Auto-aggregate from sales table for non-seeded months
+    const monthsToAutoParse = selectedMonth === 'ALL'
+      ? availableMonths.filter(m => !seededMonths.has(m))
+      : (seededMonths.has(selectedMonth) ? [] : [selectedMonth]);
+
+function normalizeProductEvalName(rawName, category) {
+  let s = String(rawName || '').toUpperCase().trim();
+  // Strip status/production/payment/gift noise suffixes & stray punctuation
+  s = s
+    .replace(/\(\s*(PAID|GIFT|HEDİYE|PRODUCTION)\s*\)/gi, ' ')
+    .replace(/\bWILL\s+BE\s+PRODUCE[D]?\b/gi, ' ')
+    .replace(/\bPRODUCTION\b/gi, ' ')
+    .replace(/\bREFURBISHMENT\b/gi, ' ')
+    .replace(/\bGIFT\b/gi, ' ')
+    .replace(/\bHEDİYE\b/gi, ' ')
+    .replace(/\bTHROW\s+SMALL\s+PILLOW\b/gi, 'THROW PILLOW')
+    .replace(/[\.\-_,/:;]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (category === 'SOFA SET' && /\bSOFA$/.test(s)) {
+    s = `${s} SET`;
+  }
+  return s || String(rawName || '').toUpperCase().trim();
+}
+
+    const autoMap = new Map();
+    for (const ym of monthsToAutoParse) {
+      const [y, m] = ym.split('-');
+      const pattern = `%.${m}.${y}`;
+      const salesRows = db.prepare("SELECT receipt_no, items FROM sales WHERE date LIKE ? AND items IS NOT NULL AND TRIM(items) != ''").all(pattern);
+      for (const sr of salesRows) {
+        const parts = String(sr.items).split(/[,+\n]+/);
+        for (const p of parts) {
+          const parsed = parseItemWithQty(p);
+          if (!parsed) continue;
+          const cat = classifyProductItem(parsed.name, activeCategories);
+          const cleanName = normalizeProductEvalName(parsed.name, cat);
+          const key = `${cat}|||${cleanName}`;
+          if (!autoMap.has(key)) {
+            autoMap.set(key, {
+              id: null,
+              month: ym,
+              category: cat,
+              product_name: cleanName,
+              quantity: 0,
+              receipts: new Set(),
+              source: 'auto'
+            });
+          }
+          const entry = autoMap.get(key);
+          entry.quantity += parsed.qty;
+          if (sr.receipt_no) entry.receipts.add(sr.receipt_no);
+        }
+      }
+    }
+
+    autoMap.forEach(entry => {
+      mergedItems.push({
+        id: null,
+        month: entry.month,
+        category: entry.category,
+        product_name: entry.product_name,
+        quantity: entry.quantity,
+        notes: Array.from(entry.receipts).join(', '),
+        source: 'auto'
+      });
+    });
+
+    // Apply search & category filters
+    const filtered = mergedItems.filter(it => {
+      if (categoryFilter !== 'ALL' && it.category.toUpperCase() !== categoryFilter) return false;
+      if (search && !it.product_name.toUpperCase().includes(search) && !it.category.toUpperCase().includes(search)) return false;
+      return it.quantity > 0;
+    });
+
+    // Group by active categories (+ any category present in items)
+    const byCategory = {};
+    activeCategories.forEach(c => { byCategory[c] = []; });
+    filtered.forEach(it => {
+      if (!byCategory[it.category]) {
+        byCategory[it.category] = [];
+        if (!activeCategories.includes(it.category)) activeCategories.push(it.category);
+      }
+      byCategory[it.category].push(it);
+    });
+    Object.keys(byCategory).forEach(cat => {
+      byCategory[cat].sort((a, b) => b.quantity - a.quantity || a.product_name.localeCompare(b.product_name));
+    });
+
+    // Compute executive summary
+    let totalUnits = 0;
+    let topCategory = '-';
+    let topCategoryQty = 0;
+    let topProduct = '-';
+    let topProductQty = 0;
+
+    Object.entries(byCategory).forEach(([cat, list]) => {
+      const catSum = list.reduce((acc, x) => acc + x.quantity, 0);
+      totalUnits += catSum;
+      if (catSum > topCategoryQty) {
+        topCategoryQty = catSum;
+        topCategory = cat;
+      }
+      list.forEach(x => {
+        if (x.quantity > topProductQty) {
+          topProductQty = x.quantity;
+          topProduct = x.product_name;
+        }
+      });
+    });
+
+    const categoryRows = db.prepare("SELECT id, name FROM custom_options WHERE kind = 'product_category' AND active = 1 ORDER BY sort_order ASC, id ASC").all();
+    res.json({
+      month: selectedMonth,
+      defaultMonth,
+      availableMonths,
+      categories: activeCategories,
+      categoryItems: categoryRows,
+      byCategory,
+      summary: {
+        totalUnits,
+        totalModels: filtered.length,
+        topCategory,
+        topCategoryQty,
+        topProduct,
+        topProductQty
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/product-evaluation', (req, res) => {
+  try {
+    const now = new Date();
+    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const month = (req.body.month || defaultMonth).trim();
+    const category = String(req.body.category || 'GENERAL').trim().toUpperCase() || 'GENERAL';
+    const product_name = String(req.body.product_name || '').trim().toUpperCase();
+    const quantity = Math.max(1, parseInt(req.body.quantity, 10) || 1);
+    const notes = String(req.body.notes || '').trim();
+
+    if (!product_name) return res.status(400).json({ error: 'Product name is required' });
+
+    // Ensure category exists in custom_options so it persists cleanly
+    try {
+      const maxOrder = db.prepare("SELECT COALESCE(MAX(sort_order), 0) as m FROM custom_options WHERE kind = 'product_category'").get().m;
+      db.prepare("INSERT OR IGNORE INTO custom_options (kind, name, active, sort_order) VALUES ('product_category', ?, 1, ?)").run(category, maxOrder + 1);
+    } catch (e) {}
+
+    // If same month + category + product_name exists, increment quantity cleanly
+    const existing = db.prepare('SELECT * FROM product_evaluations WHERE month = ? AND category = ? AND UPPER(product_name) = ?').get(month, category, product_name);
+    let record;
+    if (existing) {
+      db.prepare("UPDATE product_evaluations SET quantity = quantity + ?, notes = COALESCE(NULLIF(?, ''), notes) WHERE id = ?")
+        .run(quantity, notes, existing.id);
+      record = db.prepare('SELECT * FROM product_evaluations WHERE id = ?').get(existing.id);
+    } else {
+      const info = db.prepare('INSERT INTO product_evaluations (month, category, product_name, quantity, notes) VALUES (?, ?, ?, ?, ?)')
+        .run(month, category, product_name, quantity, notes);
+      record = db.prepare('SELECT * FROM product_evaluations WHERE id = ?').get(info.lastInsertRowid);
+    }
+
+    broadcast('PRODUCT_EVAL_UPDATED', record);
+    res.status(201).json(record);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/product-evaluation/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM product_evaluations WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Record not found' });
+
+    const quantity = req.body.quantity !== undefined ? parseInt(req.body.quantity, 10) : existing.quantity;
+    if (quantity <= 0) {
+      db.prepare('DELETE FROM product_evaluations WHERE id = ?').run(id);
+      broadcast('PRODUCT_EVAL_UPDATED', { id, deleted: true });
+      return res.json({ deleted: true, id });
+    }
+
+    const category = req.body.category ? String(req.body.category).trim().toUpperCase() : existing.category;
+    const product_name = req.body.product_name ? String(req.body.product_name).trim().toUpperCase() : existing.product_name;
+    const notes = req.body.notes !== undefined ? String(req.body.notes).trim() : existing.notes;
+
+    db.prepare('UPDATE product_evaluations SET category = ?, product_name = ?, quantity = ?, notes = ? WHERE id = ?')
+      .run(category, product_name, quantity, notes, id);
+    const updated = db.prepare('SELECT * FROM product_evaluations WHERE id = ?').get(id);
+    broadcast('PRODUCT_EVAL_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/product-evaluation/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    db.prepare('DELETE FROM product_evaluations WHERE id = ?').run(id);
+    broadcast('PRODUCT_EVAL_UPDATED', { id, deleted: true });
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// BANK & PAYMENT ACCOUNTS (DİNAMİK BANKA / ÖDEME HESAPLARI)
+// ============================================================
+app.get('/api/banks', (req, res) => {
+  try {
+    const activeOnly = req.query.activeOnly === 'true';
+    const sql = activeOnly
+      ? 'SELECT * FROM bank_accounts WHERE active = 1 ORDER BY id ASC'
+      : 'SELECT * FROM bank_accounts ORDER BY active DESC, id ASC';
+    res.json(db.prepare(sql).all());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/banks', (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    const account_type = String(req.body.account_type || 'BANK').trim().toUpperCase();
+    if (!name) return res.status(400).json({ error: 'Account name is required' });
+    const info = db.prepare('INSERT INTO bank_accounts (name, account_type, active) VALUES (?, ?, 1)').run(name, account_type);
+    const created = db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('BANKS_UPDATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/banks/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Bank account not found' });
+
+    const name = req.body.name !== undefined ? String(req.body.name).trim() : existing.name;
+    const account_type = req.body.account_type !== undefined ? String(req.body.account_type).trim().toUpperCase() : existing.account_type;
+    const active = req.body.active !== undefined ? (req.body.active ? 1 : 0) : existing.active;
+    if (!name) return res.status(400).json({ error: 'Account name is required' });
+
+    db.prepare('UPDATE bank_accounts SET name = ?, account_type = ?, active = ? WHERE id = ?')
+      .run(name, account_type, active, id);
+    const updated = db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(id);
+    broadcast('BANKS_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/banks/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    db.prepare('DELETE FROM bank_accounts WHERE id = ?').run(id);
+    broadcast('BANKS_UPDATED', { id });
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Customers (CRM / Grouped Customer Balances & History) Endpoints
+function buildCustomersSummary() {
+  const sales = db.prepare(`
+    SELECT * FROM sales
+    WHERE COALESCE(is_cancelled, 0) = 0
+    ORDER BY (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) DESC,
+             CAST(substr(receipt_no, instr(receipt_no, '/') + 1) AS INTEGER) DESC, id DESC
+  `).all();
+  const offers = db.prepare('SELECT * FROM offers ORDER BY id DESC').all();
+  const complaints = db.prepare('SELECT * FROM complaints ORDER BY id DESC').all();
+  let allPayments = [];
+  try {
+    allPayments = db.prepare('SELECT * FROM sale_payments ORDER BY id DESC').all();
+  } catch (_) {}
+  const paymentsBySale = new Map();
+  allPayments.forEach(p => {
+    if (!paymentsBySale.has(p.sale_id)) paymentsBySale.set(p.sale_id, []);
+    paymentsBySale.get(p.sale_id).push(p);
+  });
+
+  const map = new Map();
+  const normKey = (name) => (name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+
+  sales.forEach(s => {
+    const key = normKey(s.customer_name);
+    if (!key) return;
+    if (!map.has(key)) {
+      map.set(key, {
+        key,
+        customer_name: (s.customer_name || '').trim(),
+        phone: (s.phone || '').trim(),
+        order_count: 0,
+        unpaid_count: 0,
+        total_spent: 0,
+        total_paid: 0,
+        total_balance: 0,
+        last_order_date: s.date || '-',
+        staff_set: new Set(),
+        invoices: [],
+        offers: [],
+        complaints: []
+      });
+    }
+    const c = map.get(key);
+    if (!c.phone && s.phone) c.phone = s.phone.trim();
+    c.order_count += 1;
+    const total = parseFloat(s.total_amount) || 0;
+    const paid = parseFloat(s.paid_amount) || 0;
+    const bal = parseFloat(s.balance) || 0;
+    if (bal > 0) c.unpaid_count += 1;
+    c.total_spent += total;
+    c.total_paid += paid;
+    c.total_balance += bal;
+    if (s.sales_staff) c.staff_set.add(s.sales_staff.trim());
+    const saleBalPays = paymentsBySale.get(s.id) || [];
+    const balSum = saleBalPays.reduce((acc, p) => acc + (parseFloat(p.amount) || 0), 0);
+    const initialDeposit = Math.max(0, paid - balSum);
+    const invPayments = [];
+    if (initialDeposit > 0) {
+      invPayments.push({
+        date: s.date || '-',
+        amount: initialDeposit,
+        payment_method: s.payment_method || '-',
+        type: 'initial',
+        notes: ''
+      });
+    }
+    saleBalPays.forEach(p => {
+      invPayments.push({
+        date: p.payment_date || '-',
+        amount: parseFloat(p.amount) || 0,
+        payment_method: p.payment_method || '-',
+        type: 'balance',
+        notes: p.notes || ''
+      });
+    });
+    c.invoices.push({
+      id: s.id,
+      receipt_no: s.receipt_no,
+      date: s.date,
+      items: s.items || '',
+      total_amount: total,
+      paid_amount: paid,
+      balance: bal,
+      payment_method: s.payment_method || '',
+      sales_staff: s.sales_staff || '',
+      status: s.status || '',
+      payments: invPayments
+    });
+  });
+
+  offers.forEach(o => {
+    const key = normKey(o.customer_name);
+    if (map.has(key)) map.get(key).offers.push(o);
+  });
+
+  complaints.forEach(comp => {
+    const key = normKey(comp.customer_name);
+    if (map.has(key)) map.get(key).complaints.push(comp);
+  });
+
+  return Array.from(map.values())
+    .map(c => ({
+      key: c.key,
+      customer_name: c.customer_name,
+      phone: c.phone,
+      order_count: c.order_count,
+      unpaid_count: c.unpaid_count,
+      total_spent: c.total_spent,
+      total_paid: c.total_paid,
+      total_balance: c.total_balance,
+      last_order_date: c.last_order_date,
+      staff: Array.from(c.staff_set).join(', '),
+      receipts: c.invoices.map(i => i.receipt_no),
+      invoices: c.invoices,
+      offers: c.offers,
+      complaints: c.complaints
+    }))
+    .sort((a, b) => (b.total_balance - a.total_balance) || (b.total_spent - a.total_spent));
+}
+
+function filterCustomersList(list, search, filter) {
+  const q = (search || '').trim().toLowerCase();
+  const f = (filter || 'ALL').toUpperCase();
+  return list.filter(c => {
+    if (f === 'DEBT' && c.total_balance <= 0) return false;
+    if (f === 'VIP' && c.order_count < 2) return false;
+    if (f === 'PAID' && c.total_balance > 0) return false;
+    if (q) {
+      const match =
+        c.customer_name.toLowerCase().includes(q) ||
+        (c.phone && c.phone.toLowerCase().includes(q)) ||
+        c.receipts.some(r => r && r.toLowerCase().includes(q)) ||
+        (c.staff && c.staff.toLowerCase().includes(q));
+      if (!match) return false;
+    }
+    return true;
+  });
+}
+
+app.get('/api/customers', (req, res) => {
+  try {
+    const list = buildCustomersSummary();
+    res.json(list);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/customers/excel', async (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const rows = filterCustomersList(buildCustomersSummary(), req.query.search, req.query.filter);
+
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(isTr ? 'Musteriler' : 'Customers');
+
+    ws.mergeCells('A1:I1');
+    const titleCell = ws.getCell('A1');
+    titleCell.value = isTr
+      ? `${storeName} — MÜŞTERİLER & TOPLAM BAKİYE RAPORU`
+      : `${storeName} — CUSTOMERS & TOTAL BALANCE REPORT`;
+    titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+    titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getRow(1).height = 28;
+
+    const headers = isTr
+      ? ['#', 'Müşteri Adı', 'Telefon', 'Sipariş Adedi', 'Makbuzlar', 'Toplam Alışveriş (₦)', 'Toplam Ödenen (₦)', 'Toplam Kalan Borç (₦)', 'Son Sipariş']
+      : ['#', 'Customer Name', 'Phone', 'Orders', 'Receipts', 'Total Spent (₦)', 'Total Paid (₦)', 'Total Balance (₦)', 'Last Order'];
+
+    const headerRow = ws.addRow(headers);
+    headerRow.height = 22;
+    headerRow.eachCell(cell => {
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    });
+
+    rows.forEach((c, idx) => {
+      const r = ws.addRow([
+        idx + 1,
+        c.customer_name,
+        c.phone || '-',
+        c.order_count,
+        c.receipts.join(', '),
+        c.total_spent,
+        c.total_paid,
+        c.total_balance,
+        c.last_order_date
+      ]);
+      [6, 7, 8].forEach(col => { r.getCell(col).numFmt = '#,##0'; });
+      if (c.total_balance > 0) {
+        r.getCell(8).font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFDC2626' } };
+      }
+    });
+
+    ws.columns = [
+      { width: 5 }, { width: 28 }, { width: 16 }, { width: 10 }, { width: 26 },
+      { width: 18 }, { width: 18 }, { width: 20 }, { width: 14 }
+    ];
+
+    const buffer = await wb.xlsx.writeBuffer();
+    const filename = isTr ? 'Musteriler_ve_Bakiyeler.xlsx' : 'Customers_Balance_Report.xlsx';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(Buffer.from(buffer));
+  } catch (err) {
+    res.status(500).send(`Customers Excel export error: ${err.message}`);
+  }
+});
+
+app.get('/api/customers/print-html', (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const autoPrint = req.query.autoprint !== '0';
+    const rows = filterCustomersList(buildCustomersSummary(), req.query.search, req.query.filter);
+
+    const storeNameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeNameRow ? storeNameRow.value : 'AykarLite';
+
+    const fmtN = (n) => '₦ ' + Math.round(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const esc = (v) => String(v || '-').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const nowStr = new Date().toLocaleDateString(isTr ? 'tr-TR' : 'en-GB');
+
+    const totalReceivable = rows.reduce((s, c) => s + (c.total_balance || 0), 0);
+    const totalSpentAll = rows.reduce((s, c) => s + (c.total_spent || 0), 0);
+    const debtCount = rows.filter(c => c.total_balance > 0).length;
+
+    const tbodyHtml = rows.map((c, idx) => `
+      <tr>
+        <td style="text-align:center;">${idx + 1}</td>
+        <td><strong>${esc(c.customer_name)}</strong>${c.phone ? `<div style="font-size:9.5px;color:#64748b;">${esc(c.phone)}</div>` : ''}</td>
+        <td style="text-align:center;font-weight:700;">${c.order_count}</td>
+        <td style="color:#b45309;font-weight:600;">${esc(c.receipts.join(', '))}</td>
+        <td style="text-align:right;font-weight:600;">${fmtN(c.total_spent)}</td>
+        <td style="text-align:right;color:#059669;font-weight:600;">${fmtN(c.total_paid)}</td>
+        <td style="text-align:right;font-weight:800;color:${c.total_balance > 0 ? '#dc2626' : '#059669'};">${fmtN(c.total_balance)}</td>
+        <td style="text-align:center;white-space:nowrap;">${esc(c.last_order_date)}</td>
+      </tr>
+    `).join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="${lang}">
+<head>
+  <meta charset="UTF-8">
+  <title>${isTr ? 'Müşteriler ve Bakiye Raporu' : 'Customers & Balance Report'}</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; margin: 0; padding: 12px; font-size: 11px; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; }
+    .header h1 { margin: 0; font-size: 16px; }
+    .summary { display: flex; gap: 10px; margin-bottom: 12px; }
+    .card { flex: 1; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; background: #f8fafc; }
+    .card .lbl { font-size: 9.5px; color: #64748b; text-transform: uppercase; font-weight: 700; }
+    .card .val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { background: #0f766e; color: #fff; text-align: left; padding: 6px 7px; font-size: 10px; text-transform: uppercase; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 6px 7px; vertical-align: top; font-size: 10.5px; }
+    tr:nth-child(even) td { background: #f8fafc; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${esc(storeName)} — ${isTr ? 'MÜŞTERİLER & TOPLAM CARİ BAKİYE RAPORU' : 'CUSTOMERS & COMBINED BALANCE REPORT'}</h1>
+      <div style="font-size:10.5px;color:#475569;margin-top:2px;">${isTr ? 'Rapor Tarihi' : 'Report Date'}: ${nowStr}</div>
+    </div>
+    <div style="font-weight:700;color:#475569;">${rows.length} ${isTr ? 'Müşteri' : 'Customers'}</div>
+  </div>
+  <div class="summary">
+    <div class="card"><div class="lbl">${isTr ? 'Toplam Müşteri' : 'Total Customers'}</div><div class="val">${rows.length}</div></div>
+    <div class="card"><div class="lbl">${isTr ? 'Toplam Alışveriş' : 'Total Sales Volume'}</div><div class="val">${fmtN(totalSpentAll)}</div></div>
+    <div class="card"><div class="lbl">${isTr ? 'Borçlu Müşteri' : 'Customers w/ Balance'}</div><div class="val" style="color:#d97706;">${debtCount}</div></div>
+    <div class="card"><div class="lbl">${isTr ? 'Toplam Alacak (Bakiye)' : 'Total Pending Balance'}</div><div class="val" style="color:#dc2626;">${fmtN(totalReceivable)}</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:28px;text-align:center;">#</th>
+        <th>${isTr ? 'Müşteri & Telefon' : 'Customer & Phone'}</th>
+        <th style="width:65px;text-align:center;">${isTr ? 'Sipariş' : 'Orders'}</th>
+        <th>${isTr ? 'Makbuzlar' : 'Receipts'}</th>
+        <th style="text-align:right;">${isTr ? 'Toplam Alışveriş' : 'Total Spent'}</th>
+        <th style="text-align:right;">${isTr ? 'Toplam Ödenen' : 'Total Paid'}</th>
+        <th style="text-align:right;">${isTr ? 'Toplam Borç' : 'Total Balance'}</th>
+        <th style="width:82px;text-align:center;">${isTr ? 'Son Sipariş' : 'Last Order'}</th>
+      </tr>
+    </thead>
+    <tbody>${tbodyHtml || `<tr><td colspan="8" style="text-align:center;padding:16px;">-</td></tr>`}</tbody>
+  </table>
+  ${autoPrint ? '<script>window.onload = () => setTimeout(() => window.print(), 300);</script>' : ''}
+</body>
+</html>`;
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Customers print HTML error: ${err.message}`);
+  }
+});
+
+// Balance Payment Endpoints (Collect Remaining Balance on Existing Receipt)
+app.get('/api/sales/:id/payments', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const rows = db.prepare('SELECT * FROM sale_payments WHERE sale_id = ? ORDER BY id DESC').all(id);
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/sales/:id/payments', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+    if (!sale) return res.status(404).json({ error: 'Sale record not found' });
+
+    const amount = parseFloat(req.body.amount) || 0;
+    if (amount <= 0) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+
+    // Block payment if sale has 0 remaining balance or amount exceeds remaining balance
+    const currentRemaining = Math.max(0, (parseFloat(sale.total_amount) || 0) - (parseFloat(sale.paid_amount) || 0));
+    if (currentRemaining <= 0.01) {
+      return res.status(400).json({
+        code: 'ZERO_BALANCE',
+        error: 'Bu satışın kalan bakiyesi ₦ 0 (tamamı ödenmiş)! Yeni tahsilat yapılamaz. / This sale has ₦ 0 remaining balance (fully paid). No further payment can be recorded.'
+      });
+    }
+    if (amount > currentRemaining + 0.01) {
+      const fmtRem = Math.round(currentRemaining).toLocaleString('en-US');
+      return res.status(400).json({
+        code: 'EXCEEDS_BALANCE',
+        remaining: Math.round(currentRemaining),
+        error: `Girilen tutar kalan bakiyeden (₦ ${fmtRem}) fazla olamaz! / Payment amount exceeds remaining balance (₦ ${fmtRem}).`
+      });
+    }
+
+    const paymentDate = (req.body.payment_date || '').trim() || new Date().toLocaleDateString('tr-TR');
+    const paymentMethod = (req.body.payment_method || sale.payment_method || '').trim();
+    const notes = (req.body.notes || '').trim();
+
+    db.prepare(`
+      INSERT INTO sale_payments (sale_id, receipt_no, customer_name, payment_date, amount, payment_method, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(sale.id, sale.receipt_no, sale.customer_name, paymentDate, amount, paymentMethod, notes);
+
+    const newPaid = (parseFloat(sale.paid_amount) || 0) + amount;
+    const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+
+    db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
+
+    const updatedSale = db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id);
+    const createdPayment = db.prepare('SELECT * FROM sale_payments ORDER BY id DESC LIMIT 1').get();
+    broadcast('SALE_UPDATED', updatedSale);
+    res.status(201).json({ sale: updatedSale, payment: createdPayment });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/sale-payments/:paymentId', (req, res) => {
+  try {
+    const paymentId = parseInt(req.params.paymentId, 10);
+    const existing = db.prepare('SELECT * FROM sale_payments WHERE id = ?').get(paymentId);
+    if (!existing) return res.status(404).json({ error: 'Payment record not found' });
+
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(existing.sale_id);
+    const newAmount = parseFloat(req.body.amount);
+    if (!(newAmount > 0)) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
+
+    const paymentDate = (req.body.payment_date || '').trim() || existing.payment_date;
+    const paymentMethod = (req.body.payment_method || '').trim() || existing.payment_method;
+    const notes = req.body.notes !== undefined ? String(req.body.notes).trim() : (existing.notes || '');
+
+    db.prepare(`
+      UPDATE sale_payments
+      SET payment_date = ?, amount = ?, payment_method = ?, notes = ?
+      WHERE id = ?
+    `).run(paymentDate, newAmount, paymentMethod, notes, paymentId);
+
+    if (sale) {
+      const diff = newAmount - (parseFloat(existing.amount) || 0);
+      const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) + diff);
+      const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+      db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
+    }
+
+    const updatedSale = sale ? db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id) : null;
+    const updatedPayment = db.prepare('SELECT * FROM sale_payments WHERE id = ?').get(paymentId);
+    if (updatedSale) broadcast('SALE_UPDATED', updatedSale);
+    res.json({ sale: updatedSale, payment: updatedPayment });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/sale-payments/:paymentId', (req, res) => {
+  try {
+    const paymentId = parseInt(req.params.paymentId, 10);
+    const existing = db.prepare('SELECT * FROM sale_payments WHERE id = ?').get(paymentId);
+    if (!existing) return res.status(404).json({ error: 'Payment record not found' });
+
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(existing.sale_id);
+    db.prepare('DELETE FROM sale_payments WHERE id = ?').run(paymentId);
+
+    if (sale) {
+      const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) - (parseFloat(existing.amount) || 0));
+      const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+      db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
+    }
+
+    const updatedSale = sale ? db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id) : null;
+    if (updatedSale) broadcast('SALE_UPDATED', updatedSale);
+    res.json({ success: true, sale: updatedSale });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Automatic Daily OneDrive Backup Service
+function getBackupDir() {
+  const oneDriveDir = path.join(os.homedir(), 'OneDrive');
+  if (fs.existsSync(oneDriveDir)) {
+    return path.join(oneDriveDir, 'AykarLite_Backups');
+  }
+  return path.join(__dirname, 'backups');
+}
+
+function runAutoBackup(force = false) {
+  try {
+    const backupDir = getBackupDir();
+    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const filename = `aykarlite_backup_${yyyy}-${mm}-${dd}.db`;
+    const destPath = path.join(backupDir, filename);
+    const srcPath = db.dbFilePath || path.join(__dirname, 'aykarlite.db');
+
+    if (!fs.existsSync(srcPath)) return { ok: false, error: 'Database file not found' };
+    if (force || !fs.existsSync(destPath)) {
+      try { db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch (_) {}
+      fs.copyFileSync(srcPath, destPath);
+    }
+
+    // Keep latest 30 daily backups
+    const files = fs.readdirSync(backupDir)
+      .filter(f => f.startsWith('aykarlite_backup_') && f.endsWith('.db'))
+      .sort()
+      .reverse();
+    files.slice(30).forEach(oldFile => {
+      try { fs.unlinkSync(path.join(backupDir, oldFile)); } catch (e) {}
+    });
+
+    const stat = fs.statSync(destPath);
+    return {
+      ok: true,
+      backupDir,
+      latestFile: filename,
+      latestTime: stat.mtime.toISOString(),
+      sizeBytes: stat.size,
+      totalBackups: Math.min(files.length, 30)
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+app.get('/api/backups/status', (req, res) => {
+  try {
+    const backupDir = getBackupDir();
+    let files = [];
+    if (fs.existsSync(backupDir)) {
+      files = fs.readdirSync(backupDir)
+        .filter(f => f.startsWith('aykarlite_backup_') && f.endsWith('.db'))
+        .sort()
+        .reverse();
+    }
+    let latestTime = null;
+    let sizeBytes = 0;
+    if (files.length > 0) {
+      const st = fs.statSync(path.join(backupDir, files[0]));
+      latestTime = st.mtime.toISOString();
+      sizeBytes = st.size;
+    }
+    res.json({
+      backupDir,
+      latestFile: files[0] || null,
+      latestTime,
+      sizeBytes,
+      totalBackups: files.length
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/backups/now', (req, res) => {
+  const result = runAutoBackup(true);
+  if (!result.ok) return res.status(500).json(result);
+  res.json(result);
+});
+
+// Run automatic daily backup on boot and every 6 hours
+runAutoBackup(false);
+setInterval(() => runAutoBackup(false), 6 * 60 * 60 * 1000);
+
+// ============================================================
+// EXECUTIVE A4 INVOICE (FATURA) & WAYBILL (SEVK İRSALİYESİ)
+// ============================================================
+const DOC_SETTING_KEYS = [
+  'store_phone', 'store_address', 'doc_vat_rate',
+  'doc_logo_image', 'doc_tax_id', 'doc_email_web', 'doc_invoice_title', 'doc_waybill_title',
+  'doc_receipt_prefix', 'doc_receipt_start',
+  'doc_waybill_prefix', 'doc_accent_color', 'doc_bank_details',
+  'doc_invoice_terms', 'doc_waybill_clause', 'doc_footer_note',
+  'doc_show_logo', 'doc_show_payments', 'doc_show_signatures', 'doc_show_waybill_checks'
+];
+
+app.get('/api/document-settings', (req, res) => {
+  try {
+    const rows = db.prepare('SELECT key, value FROM settings').all();
+    const map = {};
+    rows.forEach(r => { map[r.key] = r.value; });
+    const toBool = (v, def = true) => (v === undefined || v === null || v === '') ? def : (v === '1' || v === 'true');
+    res.json({
+      store_phone: map.store_phone || '',
+      store_address: map.store_address || '',
+      doc_vat_rate: (map.doc_vat_rate !== undefined && map.doc_vat_rate !== null && map.doc_vat_rate !== '') ? map.doc_vat_rate : '0',
+      doc_logo_image: map.doc_logo_image || '',
+      doc_tax_id: map.doc_tax_id || '',
+      doc_email_web: map.doc_email_web || '',
+      doc_invoice_title: map.doc_invoice_title || '',
+      doc_waybill_title: map.doc_waybill_title || '',
+      doc_receipt_prefix: map.doc_receipt_prefix || 'INV-',
+      doc_receipt_start: Math.max(1, parseInt(map.doc_receipt_start, 10) || 1),
+      doc_waybill_prefix: map.doc_waybill_prefix || 'WB-',
+      doc_accent_color: map.doc_accent_color || '#1e3a8a',
+      doc_bank_details: map.doc_bank_details || '',
+      doc_invoice_terms: map.doc_invoice_terms || '',
+      doc_waybill_clause: map.doc_waybill_clause || '',
+      doc_footer_note: map.doc_footer_note || '',
+      doc_show_logo: toBool(map.doc_show_logo, true),
+      doc_show_payments: toBool(map.doc_show_payments, true),
+      doc_show_signatures: toBool(map.doc_show_signatures, true),
+      doc_show_waybill_checks: toBool(map.doc_show_waybill_checks, true)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/document-settings', (req, res) => {
+  try {
+    const upsert = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+    DOC_SETTING_KEYS.forEach(key => {
+      if (req.body[key] !== undefined) {
+        const val = typeof req.body[key] === 'boolean'
+          ? (req.body[key] ? '1' : '0')
+          : String(req.body[key] == null ? '' : req.body[key]).trim();
+        upsert.run(key, val);
+      }
+    });
+    broadcast('SETTINGS_UPDATED', { documentSettings: true });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.patch('/api/sales/:id/item-prices', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!id) return res.status(400).json({ error: 'Invalid sale ID' });
+    const items = Array.isArray(req.body.items) ? req.body.items : [];
+    if (items.length === 0) return res.status(400).json({ error: 'No items provided' });
+    const lines = items.map((it, idx) => {
+      const name = String(it.name || '').trim();
+      if (!name) return null;
+      const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+      const unit_price = Math.max(0, Math.round(parseFloat(it.unitPrice ?? it.unit_price ?? it.price) || 0));
+      return { name, qty, unit_price, sort_order: idx };
+    }).filter(Boolean);
+    if (!lines.length) return res.status(400).json({ error: 'No valid items provided' });
+    const rebuilt = buildSaleItemsSummaryText(lines);
+    db.prepare('UPDATE sales SET items = ? WHERE id = ?').run(rebuilt, id);
+    replaceSaleItems(id, lines);
+    const updated = attachSaleLineItems(db.prepare('SELECT * FROM sales WHERE id = ?').get(id));
+    broadcast('SALE_UPDATED', updated);
+    res.json({ success: true, items: rebuilt, line_items: updated.line_items || [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/documents/preview/invoice', (req, res) => {
+  try {
+    const lang = req.query.lang === 'en' ? 'en' : 'tr';
+    const isTr = lang === 'tr';
+    const today = new Date().toLocaleDateString('tr-TR');
+    const sampleSale = {
+      id: 0,
+      receipt_no: 'INV-0001',
+      date: today,
+      customer_name: isTr ? 'Örnek Müşteri Ltd.' : 'Sample Customer Ltd.',
+      phone: '0800 123 4567',
+      items: isTr ? 'Örnek Ürün A (2 Adet) @ 500000, Örnek Ürün B (1 Adet) @ 500000' : 'Sample Product A (2 Pcs) @ 500000, Sample Product B (1 Pc) @ 500000',
+      total_amount: 1500000,
+      paid_amount: 1000000,
+      balance: 500000,
+      payment_method: isTr ? 'BANKA HAVALESİ' : 'BANK TRANSFER',
+      status: isTr ? 'ONAYLANDI' : 'CONFIRMED',
+      sales_staff: isTr ? 'Satış Temsilcisi' : 'Sales Representative',
+      notes: isTr ? 'Örnek fatura önizlemesidir. Ayarlarınız bu şablona otomatik yansır.' : 'Sample invoice preview. Your settings apply automatically to this layout.'
+    };
+    const samplePayments = [
+      { payment_date: today, payment_method: isTr ? 'BANKA HAVALESİ' : 'BANK TRANSFER', amount: 400000, notes: isTr ? 'İkinci Ödeme' : 'Second Installment' }
+    ];
+    const html = documentService.generateInvoiceHtml(db, sampleSale, samplePayments, lang, false);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Preview error: ${err.message}`);
+  }
+});
+
+app.get('/api/documents/preview/waybill', (req, res) => {
+  try {
+    const lang = req.query.lang === 'en' ? 'en' : 'tr';
+    const isTr = lang === 'tr';
+    const today = new Date().toLocaleDateString('tr-TR');
+    const sampleInfo = {
+      id: 1,
+      receipt_no: 'INV-0001',
+      date: today,
+      customer_name: isTr ? 'Örnek Müşteri Ltd.' : 'Sample Customer Ltd.',
+      phone: '0800 123 4567',
+      items: isTr ? 'Örnek Ürün A (2 Adet) @ 500000, Örnek Ürün B (1 Adet) @ 500000' : 'Sample Product A (2 Pcs) @ 500000, Sample Product B (1 Pc) @ 500000',
+      team: isTr ? 'Teslimat Aracı 1' : 'Delivery Vehicle 1',
+      in_charge: isTr ? 'Sevkiyat Sorumlusu' : 'Dispatch Officer',
+      status: isTr ? 'SEVK EDİLDİ' : 'DISPATCHED',
+      notes: isTr ? 'Örnek irsaliye önizlemesidir. Teslimat öncesi müşteri aranacaktır.' : 'Sample waybill preview. Please call recipient prior to arrival.'
+    };
+    const html = documentService.generateWaybillHtml(db, sampleInfo, lang, false);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Preview error: ${err.message}`);
+  }
+});
+
+app.get('/api/sales/:id/invoice-html', (req, res) => {
+  try {
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(req.params.id);
+    if (!sale) return res.status(404).send('Sale record not found');
+    let payments = [];
+    try {
+      payments = db.prepare('SELECT * FROM sale_payments WHERE sale_id = ? ORDER BY id ASC').all(sale.id);
+    } catch (e) {}
+    const lang = req.query.lang === 'en' ? 'en' : 'tr';
+    const autoPrint = req.query.autoprint === '1';
+    const html = documentService.generateInvoiceHtml(db, sale, payments, lang, autoPrint);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Invoice generation error: ${err.message}`);
+  }
+});
+
+app.get('/api/sales/:id/waybill-html', (req, res) => {
+  try {
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(req.params.id);
+    if (!sale) return res.status(404).send('Sale record not found');
+    let linkedDelivery = null;
+    try {
+      linkedDelivery = db.prepare('SELECT * FROM deliveries WHERE UPPER(TRIM(receipt_no)) = ? ORDER BY id DESC LIMIT 1').get(String(sale.receipt_no || '').toUpperCase().trim());
+    } catch (e) {}
+    const lang = req.query.lang === 'en' ? 'en' : 'tr';
+    const autoPrint = req.query.autoprint === '1';
+    const info = {
+      id: sale.id,
+      receipt_no: sale.receipt_no,
+      date: (linkedDelivery && linkedDelivery.delivery_date) || sale.date,
+      customer_name: sale.customer_name,
+      phone: sale.phone || (linkedDelivery ? linkedDelivery.phone : ''),
+      items: sale.items || (linkedDelivery ? linkedDelivery.items : ''),
+      team: linkedDelivery ? linkedDelivery.team : '',
+      in_charge: linkedDelivery ? linkedDelivery.in_charge : sale.sales_staff,
+      sales_staff: sale.sales_staff,
+      status: (linkedDelivery && linkedDelivery.status) || sale.status,
+      notes: (linkedDelivery && linkedDelivery.feedback) || sale.notes,
+      copyPdfEndpoint: `/api/sales/${sale.id}/copy-pdf`
+    };
+    const html = documentService.generateWaybillHtml(db, info, lang, autoPrint);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Waybill generation error: ${err.message}`);
+  }
+});
+
+app.get('/api/deliveries/:id/waybill-html', (req, res) => {
+  try {
+    const deliv = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(req.params.id);
+    if (!deliv) return res.status(404).send('Delivery record not found');
+    let linkedSale = null;
+    try {
+      if (deliv.receipt_no) {
+        linkedSale = db.prepare('SELECT * FROM sales WHERE UPPER(TRIM(receipt_no)) = ? LIMIT 1').get(String(deliv.receipt_no).toUpperCase().trim());
+      }
+    } catch (e) {}
+    const lang = req.query.lang === 'en' ? 'en' : 'tr';
+    const autoPrint = req.query.autoprint === '1';
+    const info = {
+      id: deliv.id,
+      receipt_no: deliv.receipt_no,
+      date: deliv.delivery_date || (linkedSale ? linkedSale.date : ''),
+      customer_name: deliv.customer_name || (linkedSale ? linkedSale.customer_name : ''),
+      phone: deliv.phone || (linkedSale ? linkedSale.phone : ''),
+      items: deliv.items || (linkedSale ? linkedSale.items : ''),
+      team: deliv.team || '',
+      in_charge: deliv.in_charge || deliv.sales_staff || '',
+      sales_staff: deliv.sales_staff || '',
+      status: deliv.status || '',
+      notes: deliv.feedback || (linkedSale ? linkedSale.notes : ''),
+      copyPdfEndpoint: `/api/deliveries/${deliv.id}/copy-pdf`
+    };
+    const html = documentService.generateWaybillHtml(db, info, lang, autoPrint);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(`Waybill generation error: ${err.message}`);
+  }
+});
+
+app.post('/api/sales/:id/copy-pdf', (req, res) => {
+  try {
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(req.params.id);
+    if (!sale) return res.status(404).json({ error: 'Sale record not found' });
+    const lang = ((req.body && req.body.lang) || req.query.lang) === 'en' ? 'en' : 'tr';
+    const docType = ((req.body && req.body.type) || req.query.type) === 'waybill' ? 'waybill' : 'invoice';
+    const cleanRec = String(sale.receipt_no || sale.id).replace(/[^a-zA-Z0-9]/g, '_');
+
+    let html = '';
+    let targetName = '';
+    if (docType === 'waybill') {
+      let linkedDelivery = null;
+      try {
+        linkedDelivery = db.prepare('SELECT * FROM deliveries WHERE UPPER(TRIM(receipt_no)) = ? ORDER BY id DESC LIMIT 1').get(String(sale.receipt_no || '').toUpperCase().trim());
+      } catch (e) {}
+      const info = {
+        id: sale.id,
+        receipt_no: sale.receipt_no,
+        date: (linkedDelivery && linkedDelivery.delivery_date) || sale.date,
+        customer_name: sale.customer_name,
+        phone: sale.phone || (linkedDelivery ? linkedDelivery.phone : ''),
+        items: sale.items || (linkedDelivery ? linkedDelivery.items : ''),
+        team: linkedDelivery ? linkedDelivery.team : '',
+        in_charge: linkedDelivery ? linkedDelivery.in_charge : sale.sales_staff,
+        sales_staff: sale.sales_staff,
+        status: (linkedDelivery && linkedDelivery.status) || sale.status,
+        notes: (linkedDelivery && linkedDelivery.feedback) || sale.notes
+      };
+      html = documentService.generateWaybillHtml(db, info, lang, false);
+      targetName = lang === 'tr' ? `Sevk_Irsaliyesi_${cleanRec}.pdf` : `Waybill_${cleanRec}.pdf`;
+    } else {
+      let payments = [];
+      try {
+        payments = db.prepare('SELECT * FROM sale_payments WHERE sale_id = ? ORDER BY id ASC').all(sale.id);
+      } catch (e) {}
+      html = documentService.generateInvoiceHtml(db, sale, payments, lang, false);
+      targetName = lang === 'tr' ? `Fatura_${cleanRec}.pdf` : `Invoice_${cleanRec}.pdf`;
+    }
+
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    res.json({
+      success: true,
+      fileName,
+      copiedToClipboard,
+      downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/deliveries/:id/copy-pdf', (req, res) => {
+  try {
+    const deliv = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(req.params.id);
+    if (!deliv) return res.status(404).json({ error: 'Delivery record not found' });
+    let linkedSale = null;
+    try {
+      if (deliv.receipt_no) {
+        linkedSale = db.prepare('SELECT * FROM sales WHERE UPPER(TRIM(receipt_no)) = ? LIMIT 1').get(String(deliv.receipt_no).toUpperCase().trim());
+      }
+    } catch (e) {}
+    const lang = ((req.body && req.body.lang) || req.query.lang) === 'en' ? 'en' : 'tr';
+    const cleanRec = String(deliv.receipt_no || deliv.id).replace(/[^a-zA-Z0-9]/g, '_');
+    const info = {
+      id: deliv.id,
+      receipt_no: deliv.receipt_no,
+      date: deliv.delivery_date || (linkedSale ? linkedSale.date : ''),
+      customer_name: deliv.customer_name || (linkedSale ? linkedSale.customer_name : ''),
+      phone: deliv.phone || (linkedSale ? linkedSale.phone : ''),
+      items: deliv.items || (linkedSale ? linkedSale.items : ''),
+      team: deliv.team || '',
+      in_charge: deliv.in_charge || deliv.sales_staff || '',
+      sales_staff: deliv.sales_staff || '',
+      status: deliv.status || '',
+      notes: deliv.feedback || (linkedSale ? linkedSale.notes : '')
+    };
+    const html = documentService.generateWaybillHtml(db, info, lang, false);
+    const targetName = lang === 'tr' ? `Sevk_Irsaliyesi_${cleanRec}.pdf` : `Waybill_${cleanRec}.pdf`;
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    res.json({
+      success: true,
+      fileName,
+      copiedToClipboard,
+      downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// INVENTORY & STOCK MANAGEMENT (STOKLAR)
+// ============================================================
+function generateNextSku() {
+  const rows = db.prepare('SELECT sku FROM products WHERE sku IS NOT NULL').all();
+  let maxNum = 0;
+  rows.forEach(r => {
+    const m = String(r.sku || '').match(/(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (!isNaN(n) && n > maxNum) maxNum = n;
+    }
+  });
+  return `STK-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+app.get('/api/stock', (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim().toUpperCase();
+    const category = String(req.query.category || 'ALL').trim().toUpperCase();
+    const stockFilter = String(req.query.stockFilter || 'ALL').trim().toUpperCase();
+
+    const allProducts = db.prepare('SELECT * FROM products WHERE active = 1 ORDER BY name ASC').all();
+
+    let totalUnits = 0;
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    let totalStockValue = 0;
+    let totalCostValue = 0;
+
+    allProducts.forEach(p => {
+      const qty = parseInt(p.stock_qty, 10) || 0;
+      const min = parseInt(p.min_stock, 10) || 0;
+      const sp = parseFloat(p.sale_price) || 0;
+      const cp = parseFloat(p.cost_price) || 0;
+      totalUnits += qty;
+      totalStockValue += qty * sp;
+      totalCostValue += qty * cp;
+      if (qty <= 0) outOfStockCount++;
+      else if (qty <= min) lowStockCount++;
+    });
+
+    const filtered = allProducts.filter(p => {
+      if (category !== 'ALL' && String(p.category || '').toUpperCase() !== category) return false;
+      const qty = parseInt(p.stock_qty, 10) || 0;
+      const min = parseInt(p.min_stock, 10) || 0;
+      if (stockFilter === 'IN_STOCK' && qty <= 0) return false;
+      if (stockFilter === 'LOW' && !(qty > 0 && qty <= min)) return false;
+      if (stockFilter === 'OUT' && qty > 0) return false;
+      if (search) {
+        const hay = `${p.sku || ''} ${p.name || ''} ${p.category || ''} ${p.notes || ''}`.toUpperCase();
+        if (!hay.includes(search)) return false;
+      }
+      return true;
+    });
+
+    res.json({
+      products: filtered,
+      allProducts,
+      summary: {
+        totalProducts: allProducts.length,
+        totalUnits,
+        lowStockCount,
+        outOfStockCount,
+        totalStockValue,
+        totalCostValue
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/stock', (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Product name is required' });
+    const sku = String(req.body.sku || '').trim().toUpperCase() || generateNextSku();
+    const category = String(req.body.category || 'GENERAL').trim().toUpperCase() || 'GENERAL';
+    const cost_price = parseFloat(req.body.cost_price) || 0;
+    const sale_price = parseFloat(req.body.sale_price) || 0;
+    const stock_qty = Math.max(0, parseInt(req.body.stock_qty, 10) || 0);
+    const min_stock = Math.max(0, parseInt(req.body.min_stock, 10) || 3);
+    const unit = String(req.body.unit || 'Adet').trim() || 'Adet';
+    const notes = String(req.body.notes || '').trim();
+
+    const dup = db.prepare('SELECT id FROM products WHERE UPPER(sku) = ?').get(sku);
+    if (dup) return res.status(409).json({ error: `SKU "${sku}" already exists.` });
+
+    // Ensure category exists in custom_options
+    try {
+      const maxOrder = db.prepare("SELECT COALESCE(MAX(sort_order), 0) as m FROM custom_options WHERE kind = 'product_category'").get().m;
+      db.prepare("INSERT OR IGNORE INTO custom_options (kind, name, active, sort_order) VALUES ('product_category', ?, 1, ?)").run(category, maxOrder + 1);
+    } catch (e) {}
+
+    const info = db.prepare(`
+      INSERT INTO products (sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes);
+
+    const created = db.prepare('SELECT * FROM products WHERE id = ?').get(info.lastInsertRowid);
+    if (stock_qty > 0) {
+      db.prepare(`
+        INSERT INTO stock_movements (product_id, product_name, movement_type, qty_change, balance_after, ref_no, note)
+        VALUES (?, ?, 'IN', ?, ?, ?, ?)
+      `).run(created.id, created.name, stock_qty, stock_qty, sku, 'Initial stock');
+    }
+
+    broadcast('STOCK_UPDATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/stock/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Product not found' });
+
+    const name = String(req.body.name || existing.name).trim();
+    const sku = String(req.body.sku || existing.sku).trim().toUpperCase();
+    const category = String(req.body.category || existing.category).trim().toUpperCase();
+    const cost_price = req.body.cost_price !== undefined ? (parseFloat(req.body.cost_price) || 0) : existing.cost_price;
+    const sale_price = req.body.sale_price !== undefined ? (parseFloat(req.body.sale_price) || 0) : existing.sale_price;
+    const stock_qty = req.body.stock_qty !== undefined ? Math.max(0, parseInt(req.body.stock_qty, 10) || 0) : existing.stock_qty;
+    const min_stock = req.body.min_stock !== undefined ? Math.max(0, parseInt(req.body.min_stock, 10) || 0) : existing.min_stock;
+    const unit = String(req.body.unit || existing.unit || 'Adet').trim();
+    const notes = req.body.notes !== undefined ? String(req.body.notes).trim() : existing.notes;
+
+    const dup = db.prepare('SELECT id FROM products WHERE UPPER(sku) = ? AND id != ?').get(sku, id);
+    if (dup) return res.status(409).json({ error: `SKU "${sku}" already exists.` });
+
+    const diff = stock_qty - (parseInt(existing.stock_qty, 10) || 0);
+    db.prepare(`
+      UPDATE products
+      SET sku = ?, name = ?, category = ?, cost_price = ?, sale_price = ?, stock_qty = ?, min_stock = ?, unit = ?, notes = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes, id);
+
+    if (diff !== 0) {
+      db.prepare(`
+        INSERT INTO stock_movements (product_id, product_name, movement_type, qty_change, balance_after, ref_no, note)
+        VALUES (?, ?, 'ADJUST', ?, ?, ?, ?)
+      `).run(id, name, diff, stock_qty, sku, 'Manual edit');
+    }
+
+    const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+    broadcast('STOCK_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.post('/api/stock/:id/adjust', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Product not found' });
+
+    const delta = parseInt(req.body.delta, 10) || 0;
+    const note = String(req.body.note || '').trim();
+    const mType = delta >= 0 ? 'IN' : 'OUT';
+    const nextQty = Math.max(0, (parseInt(existing.stock_qty, 10) || 0) + delta);
+
+    db.prepare("UPDATE products SET stock_qty = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(nextQty, id);
+    db.prepare(`
+      INSERT INTO stock_movements (product_id, product_name, movement_type, qty_change, balance_after, ref_no, note)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, existing.name, mType, delta, nextQty, existing.sku || '', note || (delta >= 0 ? 'Stock in' : 'Stock out'));
+
+    const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+    broadcast('STOCK_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.get('/api/stock/:id/movements', (req, res) => {
+  try {
+    const rows = db.prepare('SELECT * FROM stock_movements WHERE product_id = ? ORDER BY id DESC LIMIT 30').all(req.params.id);
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/stock/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    db.prepare('DELETE FROM stock_movements WHERE product_id = ?').run(id);
+    db.prepare('DELETE FROM products WHERE id = ?').run(id);
+    broadcast('STOCK_UPDATED', { id, deleted: true });
+    res.json({ success: true, id });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// AUTO-UPDATE SYSTEM (GitHub Releases — Zero Data Loss)
+// ============================================================
+function getAppPackageMeta() {
+  try {
+    const raw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+    const pkg = JSON.parse(raw);
+    return {
+      version: String(pkg.version || '1.2.0').replace(/^v/i, ''),
+      updateRepo: String(pkg.updateRepo || 'AliKarazeybek/aykarlite').trim()
+    };
+  } catch (e) {
+    return { version: '1.2.0', updateRepo: 'AliKarazeybek/aykarlite' };
+  }
+}
+
+function compareSemver(a, b) {
+  const pa = String(a || '0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b || '0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+function httpsGetJson(url, timeoutMs = 6000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, {
+      headers: {
+        'User-Agent': 'AykarLite-Updater/1.2',
+        'Accept': 'application/vnd.github+json'
+      }
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return httpsGetJson(res.headers.location, timeoutMs).then(resolve, reject);
+      }
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode !== 200) {
+          return reject(new Error(`HTTP ${res.statusCode}`));
+        }
+        try {
+          resolve(JSON.parse(data));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error('Request timeout'));
+    });
+  });
+}
+
+function httpsDownloadFile(url, destPath, redirectsLeft = 6) {
+  return new Promise((resolve, reject) => {
+    const client = url.startsWith('http://') ? http : https;
+    const req = client.get(url, {
+      headers: { 'User-Agent': 'AykarLite-Updater/1.2' }
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        if (redirectsLeft <= 0) return reject(new Error('Too many redirects'));
+        return httpsDownloadFile(res.headers.location, destPath, redirectsLeft - 1).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`Download failed with HTTP ${res.statusCode}`));
+      }
+      const file = fs.createWriteStream(destPath);
+      res.pipe(file);
+      file.on('finish', () => file.close(() => resolve(destPath)));
+      file.on('error', (err) => {
+        try { fs.unlinkSync(destPath); } catch (e) {}
+        reject(err);
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(60000, () => {
+      req.destroy(new Error('Download timeout'));
+    });
+  });
+}
+
+function copyUpdateFilesSafe(srcDir, destDir) {
+  const skipNames = new Set(['aykarlite.db', 'aykarlite.db-wal', 'aykarlite.db-shm', 'turco_store.db', 'turco_store.db-wal', 'turco_store.db-shm', 'node_modules']);
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (skipNames.has(entry.name)) continue;
+    if (entry.name.endsWith('.db') || entry.name.endsWith('.db-wal') || entry.name.endsWith('.db-shm') || entry.name.endsWith('.bak')) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      if (!fs.existsSync(destPath)) fs.mkdirSync(destPath, { recursive: true });
+      copyUpdateFilesSafe(srcPath, destPath);
+    } else {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+let updateCheckCache = { ts: 0, data: null };
+let updateInProgress = false;
+
+app.get('/api/system/check-update', async (req, res) => {
+  const meta = getAppPackageMeta();
+  const force = req.query.force === '1' || req.query.force === 'true';
+  if (!force && updateCheckCache.data && (Date.now() - updateCheckCache.ts) < 10 * 60 * 1000) {
+    return res.json(updateCheckCache.data);
+  }
+  try {
+    const apiUrl = `https://api.github.com/repos/${meta.updateRepo}/releases/latest`;
+    const release = await httpsGetJson(apiUrl, 6000);
+    const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '').trim();
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const updateAsset =
+      assets.find(a => /update\.zip$/i.test(a.name)) ||
+      assets.find(a => /setup.*\.zip$/i.test(a.name)) ||
+      assets.find(a => /\.zip$/i.test(a.name));
+    const updateAvailable = Boolean(latestVersion && compareSemver(latestVersion, meta.version) > 0 && updateAsset);
+
+    const payload = {
+      currentVersion: meta.version,
+      latestVersion: latestVersion || meta.version,
+      updateAvailable,
+      releaseName: release.name || `v${latestVersion}`,
+      releaseNotes: String(release.body || '').trim(),
+      publishedAt: release.published_at || null,
+      downloadUrl: updateAsset ? updateAsset.browser_download_url : null,
+      assetName: updateAsset ? updateAsset.name : null,
+      releaseUrl: release.html_url || `https://github.com/${meta.updateRepo}/releases`,
+      repo: meta.updateRepo,
+      offline: false,
+      checkedAt: new Date().toISOString()
+    };
+    updateCheckCache = { ts: Date.now(), data: payload };
+    res.json(payload);
+  } catch (err) {
+    res.json({
+      currentVersion: meta.version,
+      latestVersion: meta.version,
+      updateAvailable: false,
+      offline: true,
+      error: err.message,
+      repo: meta.updateRepo,
+      checkedAt: new Date().toISOString()
+    });
+  }
+});
+
+app.post('/api/system/apply-update', async (req, res) => {
+  if (updateInProgress) {
+    return res.status(409).json({ ok: false, error: 'Update already in progress' });
+  }
+  updateInProgress = true;
+  const meta = getAppPackageMeta();
+  const tmpBase = path.join(os.tmpdir(), `aykarlite_update_${Date.now()}`);
+  const zipFile = path.join(tmpBase, 'update.zip');
+  const extractDir = path.join(tmpBase, 'extracted');
+
+  try {
+    // 1. Always fetch fresh release metadata from our configured GitHub repo (never trust arbitrary URLs)
+    const apiUrl = `https://api.github.com/repos/${meta.updateRepo}/releases/latest`;
+    const release = await httpsGetJson(apiUrl, 8000);
+    const latestVersion = String(release.tag_name || release.name || '').replace(/^v/i, '').trim();
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const updateAsset =
+      assets.find(a => /update\.zip$/i.test(a.name)) ||
+      assets.find(a => /setup.*\.zip$/i.test(a.name)) ||
+      assets.find(a => /\.zip$/i.test(a.name));
+
+    if (!updateAsset || !updateAsset.browser_download_url) {
+      throw new Error('No update ZIP asset found in latest release.');
+    }
+
+    // 2. Safety backup of local SQLite database BEFORE updating any files
+    try { runAutoBackup(true); } catch (e) {}
+    const dbFile = db.dbFilePath || path.join(__dirname, 'aykarlite.db');
+    if (fs.existsSync(dbFile)) {
+      try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
+      const safeBak = path.join(__dirname, `aykarlite.pre_update_v${meta.version}.bak`);
+      fs.copyFileSync(dbFile, safeBak);
+    }
+
+    // 3. Download and extract update ZIP
+    fs.mkdirSync(extractDir, { recursive: true });
+    await httpsDownloadFile(updateAsset.browser_download_url, zipFile);
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Expand-Archive -Path '${zipFile.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`
+    ], { stdio: 'ignore', timeout: 60000 });
+
+    // Support both flat update ZIP (server.js at root) and full setup ZIP (app/server.js)
+    const sourceAppDir = fs.existsSync(path.join(extractDir, 'app', 'server.js'))
+      ? path.join(extractDir, 'app')
+      : extractDir;
+
+    if (!fs.existsSync(path.join(sourceAppDir, 'server.js'))) {
+      throw new Error('Invalid update package: server.js not found.');
+    }
+
+    // 4. Copy application files safely (never touches turco_store.db or node_modules)
+    copyUpdateFilesSafe(sourceAppDir, __dirname);
+
+    // Cleanup temp folder
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (e) {}
+
+    updateCheckCache = { ts: 0, data: null };
+    broadcast('APP_UPDATING', { version: latestVersion });
+    res.json({ ok: true, version: latestVersion, message: 'Update installed. Restarting server...' });
+
+    // 5. Gracefully release port and spawn updated server.js
+    setTimeout(() => {
+      try {
+        const child = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
+          cwd: __dirname,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        });
+        child.unref();
+      } catch (e) {
+        console.error('Failed to spawn updated server:', e);
+      }
+      try { server.close(() => process.exit(0)); } catch (e) { process.exit(0); }
+      setTimeout(() => process.exit(0), 1000);
+    }, 500);
+  } catch (err) {
+    updateInProgress = false;
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (e) {}
+    console.error('[AutoUpdate] Error:', err);
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// ============================================================
+// OPERATIONS -> DELIVERY & BALANCE (Carry-Over + Follow-up Messages)
+// ============================================================
+function parseDmyDate(str) {
+  const parts = String(str || '').trim().split('.');
+  if (parts.length !== 3) return null;
+  const d = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10) - 1;
+  const y = parseInt(parts[2], 10);
+  if (!y || isNaN(m) || isNaN(d)) return null;
+  return new Date(y, m, d);
+}
+
+function formatDmyDate(dt) {
+  if (!dt || isNaN(dt.getTime())) return '-';
+  return `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}.${dt.getFullYear()}`;
+}
+
+function buildDeliveryBalanceRows() {
+  const sales = db.prepare(`
+    SELECT * FROM sales
+    ORDER BY (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) ASC, id ASC
+  `).all();
+
+  const deliveredSet = new Set();
+  try {
+    db.prepare(`
+      SELECT receipt_no, status FROM deliveries
+      WHERE receipt_no IS NOT NULL AND TRIM(receipt_no) != ''
+    `).all().forEach(d => {
+      const st = String(d.status || '').toUpperCase();
+      if ((st.includes('DELIVER') || st.includes('GİTTİ') || st.includes('GITTI') || st.includes('TESLİM') || st.includes('TESLIM'))
+          && !st.includes('PARTIAL') && !st.includes('PARÇA')) {
+        deliveredSet.add(String(d.receipt_no).trim().toUpperCase());
+      }
+    });
+  } catch (_) {}
+
+  let allFollowups = [];
+  try {
+    allFollowups = db.prepare('SELECT * FROM sale_followups ORDER BY id ASC').all();
+  } catch (_) {}
+  const followupsBySale = new Map();
+  allFollowups.forEach(f => {
+    const key = String(f.receipt_no || '').trim().toUpperCase();
+    if (!followupsBySale.has(key)) followupsBySale.set(key, []);
+    followupsBySale.get(key).push(f);
+  });
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const rows = [];
+  sales.forEach(s => {
+    const recKey = String(s.receipt_no || '').trim().toUpperCase();
+    const stUp = String(s.status || '').trim().toUpperCase();
+    const isCancelled = Number(s.is_cancelled) === 1 || ['CANCELLED', 'İPTAL', 'IPTAL'].includes(stUp);
+    const isSaleDelivered = ['DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ'].includes(stUp) || deliveredSet.has(recKey);
+    const bal = parseFloat(s.balance) || 0;
+    if (!isCancelled && isSaleDelivered && bal <= 0) return;
+
+    let delivDateStr = (s.promised_delivery_date || '').trim();
+    let delivDt = parseDmyDate(delivDateStr);
+    if (!delivDt) {
+      const orderDt = parseDmyDate(s.date);
+      if (orderDt) {
+        delivDt = new Date(orderDt.getTime() + 30 * 24 * 60 * 60 * 1000);
+        delivDateStr = formatDmyDate(delivDt);
+      } else {
+        delivDateStr = '-';
+      }
+    }
+    const dayBalance = delivDt ? Math.ceil((delivDt.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)) : 0;
+    const fList = followupsBySale.get(recKey) || [];
+    const byType = (t) => fList.filter(f => f.msg_type === t);
+
+    rows.push({
+      id: s.id,
+      receipt_no: s.receipt_no,
+      date: s.date,
+      customer_name: s.customer_name || '',
+      phone: s.phone || '',
+      sales_staff: s.sales_staff || '',
+      total_amount: parseFloat(s.total_amount) || 0,
+      paid_amount: parseFloat(s.paid_amount) || 0,
+      balance: bal,
+      status: s.status || '',
+      is_delivered: isSaleDelivered,
+      is_cancelled: isCancelled,
+      delivery_date: delivDateStr,
+      promised_delivery_date: s.promised_delivery_date || '',
+      day_balance: dayBalance,
+      items: s.items || '',
+      agreement_note: s.agreement_note || '',
+      followups: fList,
+      delivery_msgs: byType('DELIVERY'),
+      balance_msgs: byType('BALANCE'),
+      storage_msgs: byType('STORAGE'),
+      cancel_msgs: byType('CANCEL'),
+      promo_msgs: byType('PROMO'),
+      notes_msgs: byType('NOTE')
+    });
+  });
+
+  return rows;
+}
+
+app.get('/api/delivery-balance', (req, res) => {
+  try {
+    res.json(buildDeliveryBalanceRows());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/sale-followups', (req, res) => {
+  try {
+    const { sale_id, receipt_no, msg_type, sent_date, note, staff } = req.body;
+    const rec = String(receipt_no || '').trim().toUpperCase();
+    const saleIdNum = parseInt(sale_id, 10) || 0;
+    if (!rec && !saleIdNum) return res.status(400).json({ error: 'Sale ID or receipt_no required' });
+    const type = String(msg_type || 'NOTE').toUpperCase();
+    const dateStr = (sent_date || '').trim() || getTodayStr();
+    const info = db.prepare(`
+      INSERT INTO sale_followups (sale_id, receipt_no, msg_type, sent_date, note, staff)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(saleIdNum, rec, type, dateStr, String(note || '').trim(), String(staff || '').trim());
+    const created = db.prepare('SELECT * FROM sale_followups WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('SALE_UPDATED', { id: saleIdNum });
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/sale-followups/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    db.prepare('DELETE FROM sale_followups WHERE id = ?').run(id);
+    broadcast('SALE_UPDATED', {});
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/sales/:id/delivery-tracking', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const { promised_delivery_date, agreement_note } = req.body;
+    db.prepare(`
+      UPDATE sales SET
+        promised_delivery_date = COALESCE(?, promised_delivery_date),
+        agreement_note = COALESCE(?, agreement_note)
+      WHERE id = ?
+    `).run(promised_delivery_date !== undefined ? String(promised_delivery_date).trim() : null,
+           agreement_note !== undefined ? String(agreement_note).trim() : null, id);
+    const updated = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+    broadcast('SALE_UPDATED', updated || { id });
+    res.json(updated || { success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/sales/:id/cancel-toggle', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+    if (!sale) return res.status(404).json({ error: 'Sale not found' });
+    const cancel = !!(req.body && req.body.cancel);
+    if (cancel) {
+      const prev = sale.status && !['CANCELLED', 'İPTAL', 'IPTAL'].includes(String(sale.status).toUpperCase())
+        ? sale.status
+        : (sale.prev_status || 'PENDING');
+      db.prepare(`UPDATE sales SET is_cancelled = 1, prev_status = ?, status = 'CANCELLED' WHERE id = ?`).run(prev, id);
+    } else {
+      const restoredStatus = sale.prev_status || 'PENDING';
+      db.prepare(`UPDATE sales SET is_cancelled = 0, status = ? WHERE id = ?`).run(restoredStatus, id);
+    }
+    const updated = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+    try {
+      const resRec = warehouseFormService.syncSaleToReservation(db, updated);
+      if (resRec) broadcast('RESERVATIONS_UPDATED', { id: resRec.id, sale_id: updated.id });
+      const prodRec = warehouseFormService.syncSaleToProduction(db, updated);
+      if (prodRec) broadcast('PRODUCTION_UPDATED', { id: prodRec.id, sale_id: updated.id });
+    } catch (_) {}
+    broadcast('SALE_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.get('/api/delivery-balance/excel', async (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const rows = buildDeliveryBalanceRows();
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeRow ? storeRow.value : 'AykarLite';
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Delivery & Balance', { pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1 } });
+
+    ws.mergeCells('A1:T1');
+    const titleCell = ws.getCell('A1');
+    titleCell.value = isTr ? `${storeName} — TESLİMAT & BAKİYE TAKİP LİSTESİ (DELIVERY & BALANCE)` : `${storeName} — DELIVERY & BALANCE TRACKING`;
+    titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+    titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getRow(1).height = 26;
+
+    const headers = [
+      'S/N', 'RECEIPT NO', 'DATE', 'NAME', 'PHONE', 'STAFF',
+      'TOTAL', 'PAYMENT', 'BALANCE', 'STATU', 'DELIVERY DATE', 'DAY BALANCE',
+      'ITEMS', 'DELIVERY MESSAGE', 'BALANCE MESSAGE', 'STORAGE FEE MESSAGE',
+      'ITEM CANCELLATION MESSAGE', 'PROMO CALL/MSG', 'DESCRIPTION', 'AGREEMENTS'
+    ];
+    const hdrRow = ws.addRow(headers);
+    hdrRow.height = 22;
+    hdrRow.eachCell(cell => {
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    });
+
+    const cleanItems = (s) => String(s || '').replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
+    const joinDates = (arr) => arr.map(x => x.sent_date).join('\n');
+    const joinNotes = (arr) => arr.map(x => `${x.sent_date}: ${x.note || x.msg_type}`).join('\n');
+
+    rows.forEach((r, idx) => {
+      const row = ws.addRow([
+        idx + 1, r.receipt_no, r.date, r.customer_name, r.phone, r.sales_staff,
+        r.total_amount, r.paid_amount, r.balance, r.status, r.delivery_date, r.day_balance,
+        cleanItems(r.items), joinDates(r.delivery_msgs), joinDates(r.balance_msgs), joinDates(r.storage_msgs),
+        joinDates(r.cancel_msgs), joinDates(r.promo_msgs), joinNotes(r.notes_msgs), r.agreement_note || ''
+      ]);
+      [7, 8, 9].forEach(c => { row.getCell(c).numFmt = '#,##0'; });
+      row.eachCell(cell => { cell.alignment = { vertical: 'top', wrapText: true }; });
+    });
+
+    ws.columns.forEach((col, i) => { col.width = [5, 11, 12, 22, 14, 12, 14, 14, 14, 15, 13, 11, 32, 16, 16, 16, 16, 16, 38, 22][i] || 15; });
+
+    const buf = await wb.xlsx.writeBuffer();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Delivery_Balance_${new Date().toISOString().slice(0,10)}.xlsx"`);
+    res.send(Buffer.from(buf));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.get('/api/delivery-balance/print-html', (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const autoPrint = req.query.autoprint !== '0';
+    const rows = buildDeliveryBalanceRows();
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = storeRow ? storeRow.value : 'AykarLite';
+    const esc = (v) => String(v || '-').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fmtN = (n) => '₦ ' + Math.round(n || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    const totalAmt = rows.reduce((s, r) => s + r.total_amount, 0);
+    const totalPaid = rows.reduce((s, r) => s + r.paid_amount, 0);
+    const totalBal = rows.reduce((s, r) => s + r.balance, 0);
+
+    const bodyRows = rows.map((r, i) => {
+      const cleanItems = String(r.items || '-').replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
+      const msgs = [
+        r.delivery_msgs.length ? `D:${r.delivery_msgs.slice(-1)[0].sent_date}` : '',
+        r.balance_msgs.length ? `B:${r.balance_msgs.slice(-1)[0].sent_date}` : '',
+        r.storage_msgs.length ? `S:${r.storage_msgs.slice(-1)[0].sent_date}` : '',
+        r.cancel_msgs.length ? `C:${r.cancel_msgs.slice(-1)[0].sent_date}` : ''
+      ].filter(Boolean).join('<br>');
+      return `<tr>
+        <td style="text-align:center;">${i + 1}</td>
+        <td><strong>${esc(r.receipt_no)}</strong><div style="font-size:9px;color:#64748b;">${esc(r.date)}</div></td>
+        <td><strong>${esc(r.customer_name)}</strong><div style="font-size:9px;color:#64748b;">${esc(r.phone)}</div></td>
+        <td style="font-size:9.5px;">${esc(cleanItems)}</td>
+        <td style="text-align:right;">${fmtN(r.total_amount)}</td>
+        <td style="text-align:right;color:#15803d;">${fmtN(r.paid_amount)}</td>
+        <td style="text-align:right;font-weight:800;color:${r.balance > 0 ? '#dc2626' : '#15803d'};">${fmtN(r.balance)}</td>
+        <td style="text-align:center;">${esc(r.status)}</td>
+        <td style="text-align:center;">${esc(r.delivery_date)}<div style="font-weight:800;color:${r.day_balance < 0 ? '#dc2626' : '#059669'};">${r.day_balance}d</div></td>
+        <td style="font-size:9px;">${msgs || '-'}</td>
+      </tr>`;
+    }).join('');
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Delivery & Balance</title>
+    <style>@page{size:A4 landscape;margin:8mm;}body{font-family:'Segoe UI',Arial,sans-serif;font-size:10.5px;color:#0f172a;}
+    h1{font-size:15px;margin-bottom:4px;} .sub{font-size:11px;color:#475569;margin-bottom:10px;}
+    table{width:100%;border-collapse:collapse;} th{background:#0f172a;color:#fff;padding:6px 5px;font-size:9.5px;text-align:left;}
+    td{border-bottom:1px solid #e2e8f0;padding:5px;vertical-align:top;} tr:nth-child(even){background:#f8fafc;}
+    </style></head><body>
+    <h1>${esc(storeName)} — ${isTr ? 'TESLİMAT & BAKİYE TAKİP RAPORU' : 'DELIVERY & BALANCE TRACKING REPORT'}</h1>
+    <div class="sub">${isTr ? 'Toplam Kayıt:' : 'Total Records:'} <b>${rows.length}</b> &nbsp;|&nbsp; ${isTr ? 'Toplam:' : 'Total:'} <b>${fmtN(totalAmt)}</b> &nbsp;|&nbsp; ${isTr ? 'Ödenen:' : 'Paid:'} <b>${fmtN(totalPaid)}</b> &nbsp;|&nbsp; ${isTr ? 'Kalan Bakiye:' : 'Balance:'} <b style="color:#dc2626;">${fmtN(totalBal)}</b></div>
+    <table><thead><tr><th>#</th><th>Receipt</th><th>Customer</th><th>Items</th><th style="text-align:right;">Total</th><th style="text-align:right;">Paid</th><th style="text-align:right;">Balance</th><th style="text-align:center;">Status</th><th style="text-align:center;">Deliv / Days</th><th>Messages</th></tr></thead>
+    <tbody>${bodyRows}</tbody></table>
+    ${autoPrint ? '<script>window.onload=function(){setTimeout(function(){window.print();},250);}</script>' : ''}
+    </body></html>`);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+// =========================================================================
+// PR & CUSTOMER OUTREACH ENDPOINTS
+// =========================================================================
+app.get('/api/pr', (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const status = String(req.query.status || 'ALL').toUpperCase();
+    let rows = db.prepare('SELECT * FROM pr_logs ORDER BY id ASC').all();
+    if (status && status !== 'ALL') {
+      rows = rows.filter(r => String(r.status || 'PENDING').toUpperCase() === status);
+    }
+    if (search) {
+      rows = rows.filter(r =>
+        String(r.client_name || '').toLowerCase().includes(search) ||
+        String(r.phone || '').toLowerCase().includes(search) ||
+        String(r.staff_note || '').toLowerCase().includes(search) ||
+        String(r.customer_feedback || '').toLowerCase().includes(search) ||
+        String(r.staff_name || '').toLowerCase().includes(search)
+      );
+    }
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/pr', (req, res) => {
+  try {
+    const b = req.body || {};
+    const clientName = String(b.client_name || '').trim();
+    if (!clientName) return res.status(400).json({ error: 'Client name is required' });
+    const hasContact = !!(String(b.calling_date || '').trim() || String(b.whatsapp_date || '').trim() || String(b.voice_date || '').trim());
+    const hasVisit = !!String(b.visit_info || '').trim();
+    const autoStatus = b.status || (hasVisit ? 'VISITED' : (hasContact ? 'CONTACTED' : 'PENDING'));
+    const info = db.prepare(`
+      INSERT INTO pr_logs (client_name, phone, calling_date, whatsapp_date, voice_date, visit_info, staff_note, customer_feedback, staff_name, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      clientName,
+      String(b.phone || '').trim(),
+      String(b.calling_date || '').trim(),
+      String(b.whatsapp_date || '').trim(),
+      String(b.voice_date || '').trim(),
+      String(b.visit_info || '').trim(),
+      String(b.staff_note || '').trim(),
+      String(b.customer_feedback || '').trim(),
+      String(b.staff_name || '').trim(),
+      autoStatus
+    );
+    const created = db.prepare('SELECT * FROM pr_logs WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('PR_UPDATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/pr/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM pr_logs WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Record not found' });
+    const b = req.body || {};
+    const callingDate = b.calling_date !== undefined ? String(b.calling_date || '').trim() : existing.calling_date;
+    const whatsappDate = b.whatsapp_date !== undefined ? String(b.whatsapp_date || '').trim() : existing.whatsapp_date;
+    const voiceDate = b.voice_date !== undefined ? String(b.voice_date || '').trim() : existing.voice_date;
+    const visitInfo = b.visit_info !== undefined ? String(b.visit_info || '').trim() : existing.visit_info;
+    const autoStatus = b.status || (visitInfo ? 'VISITED' : ((callingDate || whatsappDate || voiceDate) ? 'CONTACTED' : 'PENDING'));
+
+    db.prepare(`
+      UPDATE pr_logs SET
+        client_name = ?, phone = ?, calling_date = ?, whatsapp_date = ?, voice_date = ?,
+        visit_info = ?, staff_note = ?, customer_feedback = ?, staff_name = ?, status = ?
+      WHERE id = ?
+    `).run(
+      b.client_name !== undefined ? String(b.client_name || '').trim() : existing.client_name,
+      b.phone !== undefined ? String(b.phone || '').trim() : existing.phone,
+      callingDate, whatsappDate, voiceDate, visitInfo,
+      b.staff_note !== undefined ? String(b.staff_note || '').trim() : existing.staff_note,
+      b.customer_feedback !== undefined ? String(b.customer_feedback || '').trim() : existing.customer_feedback,
+      b.staff_name !== undefined ? String(b.staff_name || '').trim() : existing.staff_name,
+      autoStatus,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM pr_logs WHERE id = ?').get(id);
+    broadcast('PR_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/pr/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    db.prepare('DELETE FROM pr_logs WHERE id = ?').run(id);
+    broadcast('PR_UPDATED', { id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/pr/excel', async (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const rows = db.prepare('SELECT * FROM pr_logs ORDER BY id ASC').all();
+    const ExcelJS = require('exceljs');
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('PR');
+    ws.columns = [
+      { header: 'NO', key: 'no', width: 6 },
+      { header: isTr ? 'MÜŞTERİ ADI' : 'NAME OF THE CLIENT', key: 'client_name', width: 28 },
+      { header: isTr ? 'TELEFON' : 'PHONE NUMBER', key: 'phone', width: 18 },
+      { header: isTr ? 'ARAMA TARİHİ' : 'CALLING DATE', key: 'calling_date', width: 15 },
+      { header: isTr ? 'WHATSAPP MESAJ' : 'WHATSAPP MESSAGE', key: 'whatsapp_date', width: 17 },
+      { header: isTr ? 'SESLİ MESAJ' : 'VOICE MESSAGE', key: 'voice_date', width: 15 },
+      { header: isTr ? 'ZİYARET BİLGİSİ' : 'VISIT INFORMATION', key: 'visit_info', width: 22 },
+      { header: isTr ? 'PERSONEL NOTU' : 'NOTE OF THE STAFF', key: 'staff_note', width: 42 },
+      { header: isTr ? 'MÜŞTERİ GERİ BİLDİRİMİ' : 'CUSTOMERS FEEDBACK', key: 'customer_feedback', width: 32 },
+      { header: isTr ? 'TEMSİLCİ' : 'STAFF', key: 'staff_name', width: 14 },
+      { header: isTr ? 'DURUM' : 'STATUS', key: 'status', width: 14 }
+    ];
+    ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+    rows.forEach((r, idx) => {
+      ws.addRow({
+        no: idx + 1,
+        client_name: r.client_name,
+        phone: r.phone,
+        calling_date: r.calling_date,
+        whatsapp_date: r.whatsapp_date,
+        voice_date: r.voice_date,
+        visit_info: r.visit_info,
+        staff_note: r.staff_note,
+        customer_feedback: r.customer_feedback,
+        staff_name: r.staff_name,
+        status: r.status
+      });
+    });
+    const buf = await wb.xlsx.writeBuffer();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Turco_PR_Outreach_${new Date().toISOString().slice(0, 10)}.xlsx"`);
+    res.send(Buffer.from(buf));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+// =========================================================================
+// STAFF MONTHLY EVALUATION (PERSONEL DEGERLENDIRME) ENDPOINTS
+// =========================================================================
+app.get('/api/staff/evaluation', (req, res) => {
+  try {
+    const now = new Date();
+    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthKey = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : defaultMonth;
+    const [yr, mo] = monthKey.split('-');
+    const monthPattern = `%.${mo}.${yr}`;
+
+    // Available months in sales + staff_monthly_metrics
+    const monthRows = db.prepare(`
+      SELECT DISTINCT (substr(date, 7, 4) || '-' || substr(date, 4, 2)) as mk
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0 AND length(date) >= 10 AND substr(date, 3, 1) = '.' AND substr(date, 6, 1) = '.'
+      UNION
+      SELECT DISTINCT month_key as mk FROM staff_monthly_metrics
+      ORDER BY mk DESC
+    `).all();
+    const availableMonths = Array.from(new Set([defaultMonth, ...monthRows.map(r => r.mk).filter(Boolean)])).sort().reverse();
+
+    const salesRows = db.prepare(`
+      SELECT id, receipt_no, date, customer_name, UPPER(TRIM(sales_staff)) as sales_staff, total_amount
+      FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
+      ORDER BY CAST(substr(receipt_no, instr(receipt_no, '/') + 1) AS INTEGER) ASC, id ASC
+    `).all(monthPattern);
+
+    const metricsRows = db.prepare(`
+      SELECT staff_name, attended_customers, manager_note FROM staff_monthly_metrics WHERE month_key = ?
+    `).all(monthKey);
+
+    const activeStaff = db.prepare(`SELECT name, role FROM staff WHERE active = 1`).all();
+
+    const map = new Map();
+    const ensure = (name) => {
+      const key = String(name || '').trim().toUpperCase();
+      if (!key) return null;
+      if (!map.has(key)) {
+        map.set(key, {
+          staff_name: key,
+          sales_count: 0,
+          sales_total: 0,
+          attended_customers: 0,
+          manager_note: '',
+          receipts: []
+        });
+      }
+      return map.get(key);
+    };
+
+    activeStaff.forEach(s => {
+      const r = (s.role || '').toUpperCase();
+      const n = (s.name || '').trim().toUpperCase();
+      if (!n) return;
+      if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ASISTANT') || r.includes('ASİSTAN') ||
+          r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
+          r.includes('MONTAJ') || r.includes('ASSEMBLY') || n.includes('MÜDÜR') || n.includes('MANAGER')) {
+        return;
+      }
+      ensure(n);
+    });
+
+    salesRows.forEach(s => {
+      const entry = ensure(s.sales_staff);
+      if (!entry) return;
+      entry.sales_count += 1;
+      entry.sales_total += (parseFloat(s.total_amount) || 0);
+      entry.receipts.push({
+        receipt_no: s.receipt_no,
+        date: s.date,
+        customer_name: s.customer_name,
+        total_amount: parseFloat(s.total_amount) || 0
+      });
+    });
+
+    metricsRows.forEach(m => {
+      const entry = ensure(m.staff_name);
+      if (!entry) return;
+      entry.attended_customers = parseInt(m.attended_customers, 10) || 0;
+      entry.manager_note = m.manager_note || '';
+    });
+
+    // Dual-source verification from Daily Customer Follow-up Form
+    const followupRows = db.prepare(`
+      SELECT UPPER(TRIM(sales_staff)) as sales_staff,
+             COUNT(*) as followup_total,
+             SUM(CASE WHEN UPPER(TRIM(sales_status)) = 'SOLD' THEN 1 ELSE 0 END) as followup_sold
+      FROM customer_followups
+      WHERE date LIKE ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
+      GROUP BY UPPER(TRIM(sales_staff))
+    `).all(monthPattern);
+
+    followupRows.forEach(f => {
+      const entry = ensure(f.sales_staff);
+      if (!entry) return;
+      entry.followup_total = f.followup_total || 0;
+      entry.followup_sold = f.followup_sold || 0;
+      // Daily follow-ups feed attended_customers automatically when logged
+      entry.attended_customers = Math.max(entry.followup_total, entry.attended_customers, entry.sales_count);
+    });
+
+    // Ensure attended_customers is never below actual sales_count
+    for (const entry of map.values()) {
+      if (entry.sales_count > 0 && entry.attended_customers < entry.sales_count) {
+        entry.attended_customers = entry.sales_count;
+      }
+      if (entry.followup_total === undefined) entry.followup_total = 0;
+      if (entry.followup_sold === undefined) entry.followup_sold = 0;
+    }
+
+    const list = Array.from(map.values());
+    const totalSalesCount = list.reduce((sum, x) => sum + x.sales_count, 0);
+    const storeSalesTotal = list.reduce((sum, x) => sum + x.sales_total, 0);
+    const totalAttended = list.reduce((sum, x) => sum + x.attended_customers, 0);
+
+    // Retail KPI Standard: Expected Amount = (Monthly Store Target / Active Sales Reps) prorated by day of month (Pace-to-Date)
+    let monthlyStoreTarget = 0;
+    try {
+      const tRow = db.prepare("SELECT value FROM settings WHERE key IN ('monthly_sales_target', 'store_monthly_target') AND CAST(value AS REAL) > 0 LIMIT 1").get();
+      monthlyStoreTarget = parseFloat(tRow && tRow.value) || 0;
+    } catch (_) {}
+    const daysInMonth = new Date(parseInt(yr, 10), parseInt(mo, 10), 0).getDate() || 30;
+    const isCurrentMonth = (monthKey === defaultMonth);
+    const paceRatio = isCurrentMonth ? Math.min(1, Math.max(1, now.getDate()) / daysInMonth) : 1;
+    const perRepMonthlyQuota = (monthlyStoreTarget > 0 && list.length > 0) ? (monthlyStoreTarget / list.length) : 0;
+    const perRepExpectedPace = perRepMonthlyQuota * paceRatio;
+
+    const staffEvaluations = list.map(item => {
+      const attendedSharePct = totalAttended > 0 ? (item.attended_customers / totalAttended) * 100 : 0;
+      const storeSuccessPct = totalSalesCount > 0 ? (item.sales_count / totalSalesCount) * 100 : 0;
+      const personalConversionPct = item.attended_customers > 0 ? (item.sales_count / item.attended_customers) * 100 : 0;
+      const revenueSharePct = storeSalesTotal > 0 ? (item.sales_total / storeSalesTotal) * 100 : 0;
+      const expectedAmount = perRepExpectedPace > 0
+        ? perRepExpectedPace
+        : (totalAttended > 0
+            ? storeSalesTotal * (item.attended_customers / totalAttended)
+            : (totalSalesCount > 0 ? storeSalesTotal * (item.sales_count / totalSalesCount) : 0));
+      const profitLossAmount = item.sales_total - expectedAmount;
+      const profitLossPct = expectedAmount > 0 ? (profitLossAmount / expectedAmount) * 100 : 0;
+
+      return {
+        staff_name: item.staff_name,
+        sales_count: item.sales_count,
+        attended_customers: item.attended_customers,
+        followup_total: item.followup_total || 0,
+        followup_sold: item.followup_sold || 0,
+        attended_share_pct: Number(attendedSharePct.toFixed(1)),
+        store_success_pct: Number(storeSuccessPct.toFixed(2)),
+        personal_conversion_pct: Number(personalConversionPct.toFixed(2)),
+        sales_total: item.sales_total,
+        revenue_share_pct: Number(revenueSharePct.toFixed(2)),
+        expected_amount: Math.round(expectedAmount),
+        profit_loss_amount: Math.round(profitLossAmount),
+        profit_loss_pct: Number(profitLossPct.toFixed(0)),
+        manager_note: item.manager_note,
+        receipts: item.receipts
+      };
+    }).sort((a, b) => b.sales_total - a.sales_total || b.attended_customers - a.attended_customers || a.staff_name.localeCompare(b.staff_name));
+
+    res.json({
+      month_key: monthKey,
+      availableMonths,
+      summary: {
+        totalSalesCount,
+        storeSalesTotal,
+        totalAttended,
+        overallConversionPct: totalAttended > 0 ? Number(((totalSalesCount / totalAttended) * 100).toFixed(2)) : 0
+      },
+      staffEvaluations
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/staff/evaluation', (req, res) => {
+  try {
+    const b = req.body || {};
+    const monthKey = String(b.month_key || '').trim();
+    const staffName = String(b.staff_name || '').trim().toUpperCase();
+    if (!/^\d{4}-\d{2}$/.test(monthKey) || !staffName) {
+      return res.status(400).json({ error: 'Valid month_key (YYYY-MM) and staff_name are required' });
+    }
+    const existing = db.prepare('SELECT * FROM staff_monthly_metrics WHERE month_key = ? AND staff_name = ?').get(monthKey, staffName);
+    const attended = b.attended_customers !== undefined
+      ? Math.max(0, parseInt(b.attended_customers, 10) || 0)
+      : (existing ? existing.attended_customers : 0);
+    const note = b.manager_note !== undefined
+      ? String(b.manager_note || '').trim()
+      : (existing ? existing.manager_note : '');
+
+    db.prepare(`
+      INSERT INTO staff_monthly_metrics (month_key, staff_name, attended_customers, manager_note, updated_at)
+      VALUES (?, ?, ?, ?, datetime('now', 'localtime'))
+      ON CONFLICT(month_key, staff_name) DO UPDATE SET
+        attended_customers = excluded.attended_customers,
+        manager_note = excluded.manager_note,
+        updated_at = datetime('now', 'localtime')
+    `).run(monthKey, staffName, attended, note);
+
+    broadcast('STAFF_UPDATED', { month_key: monthKey, staff_name: staffName });
+    res.json({ success: true, month_key: monthKey, staff_name: staffName, attended_customers: attended, manager_note: note });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// DAILY CUSTOMER FOLLOW-UP FORM (WALK-IN & OFFER TRACKING)
+// =========================================================================
+function toIsoDateStr(ddmmyyyy) {
+  const s = String(ddmmyyyy || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const p = s.split('.');
+  if (p.length === 3) return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
+  return s;
+}
+
+function queryCustomerFollowups(reqQuery) {
+  const q = reqQuery || {};
+  const todayStr = getTodayStr();
+  const startRaw = String(q.startDate || todayStr).trim();
+  const endRaw = String(q.endDate || startRaw).trim();
+  const startIso = toIsoDateStr(startRaw);
+  const endIso = toIsoDateStr(endRaw);
+  const lo = startIso <= endIso ? startIso : endIso;
+  const hi = startIso <= endIso ? endIso : startIso;
+
+  const staff = String(q.staff || 'ALL').trim().toUpperCase();
+  const status = String(q.status || 'ALL').trim().toUpperCase();
+  const search = String(q.search || '').trim().toLowerCase();
+
+  let rows = db.prepare(`SELECT * FROM customer_followups ORDER BY id ASC`).all();
+  rows = rows.filter(r => {
+    const iso = toIsoDateStr(r.date);
+    return iso >= lo && iso <= hi;
+  });
+
+  if (staff && staff !== 'ALL') {
+    rows = rows.filter(r => String(r.sales_staff || '').trim().toUpperCase() === staff);
+  }
+  if (status && status !== 'ALL') {
+    if (status === 'WITH_OFFER') {
+      rows = rows.filter(r => String(r.products || '').trim() !== '' || (Number(r.baffi_price) || 0) > 0 || (Number(r.customer_price) || 0) > 0);
+    } else {
+      rows = rows.filter(r => String(r.sales_status || '').trim().toUpperCase() === status);
+    }
+  }
+  if (search) {
+    rows = rows.filter(r =>
+      String(r.customer_name || '').toLowerCase().includes(search) ||
+      String(r.sales_staff || '').toLowerCase().includes(search) ||
+      String(r.products || '').toLowerCase().includes(search) ||
+      String(r.explanation || '').toLowerCase().includes(search) ||
+      String(r.sold_reason || '').toLowerCase().includes(search) ||
+      String(r.not_sold_reason || '').toLowerCase().includes(search)
+    );
+  }
+  return { rows, startDate: startRaw, endDate: endRaw };
+}
+
+app.get('/api/customer-followups', (req, res) => {
+  try {
+    const result = queryCustomerFollowups(req.query);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/customer-followups', (req, res) => {
+  try {
+    const b = req.body || {};
+    const customerName = String(b.customer_name || '').trim();
+    if (!customerName) return res.status(400).json({ error: 'Customer name is required' });
+    const dateVal = String(b.date || getTodayStr()).trim();
+    const staffVal = String(b.sales_staff || '').trim();
+    const productsVal = String(b.products || '').trim();
+    const dupFollowup = db.prepare(`
+      SELECT id FROM customer_followups
+      WHERE TRIM(date) = ? AND UPPER(TRIM(customer_name)) = UPPER(?) AND UPPER(TRIM(sales_staff)) = UPPER(?) AND UPPER(TRIM(COALESCE(products, ''))) = UPPER(?)
+      LIMIT 1
+    `).get(dateVal, customerName, staffVal, productsVal);
+    if (dupFollowup) {
+      return res.status(409).json({
+        code: 'DUPLICATE_FOLLOWUP',
+        error: `Bu müşteri (${customerName}) bugün aynı satışçı ve ürünle zaten kaydedilmiş! / This walk-in client (${customerName}) is already logged today with the same staff and products.`
+      });
+    }
+    const info = db.prepare(`
+      INSERT INTO customer_followups (date, customer_name, sales_staff, sales_status, sold_reason, not_sold_reason, explanation, products, baffi_price, customer_price)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      dateVal,
+      customerName,
+      staffVal,
+      String(b.sales_status || 'Not Sold').trim(),
+      String(b.sold_reason || '').trim(),
+      String(b.not_sold_reason || '').trim(),
+      String(b.explanation || '').trim(),
+      productsVal,
+      parseFloat(b.baffi_price) || 0,
+      parseFloat(b.customer_price) || 0
+    );
+    const created = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('CUSTOMER_FOLLOWUP_UPDATED', created);
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/customer-followups/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Record not found' });
+    const b = req.body || {};
+    db.prepare(`
+      UPDATE customer_followups SET
+        date = ?, customer_name = ?, sales_staff = ?, sales_status = ?,
+        sold_reason = ?, not_sold_reason = ?, explanation = ?,
+        products = ?, baffi_price = ?, customer_price = ?
+      WHERE id = ?
+    `).run(
+      b.date !== undefined ? String(b.date || '').trim() : existing.date,
+      b.customer_name !== undefined ? String(b.customer_name || '').trim() : existing.customer_name,
+      b.sales_staff !== undefined ? String(b.sales_staff || '').trim() : existing.sales_staff,
+      b.sales_status !== undefined ? String(b.sales_status || 'Not Sold').trim() : existing.sales_status,
+      b.sold_reason !== undefined ? String(b.sold_reason || '').trim() : existing.sold_reason,
+      b.not_sold_reason !== undefined ? String(b.not_sold_reason || '').trim() : existing.not_sold_reason,
+      b.explanation !== undefined ? String(b.explanation || '').trim() : existing.explanation,
+      b.products !== undefined ? String(b.products || '').trim() : existing.products,
+      b.baffi_price !== undefined ? (parseFloat(b.baffi_price) || 0) : existing.baffi_price,
+      b.customer_price !== undefined ? (parseFloat(b.customer_price) || 0) : existing.customer_price,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(id);
+    broadcast('CUSTOMER_FOLLOWUP_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+
+app.delete('/api/customer-followups/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    db.prepare('DELETE FROM customer_followups WHERE id = ?').run(id);
+    broadcast('CUSTOMER_FOLLOWUP_UPDATED', { id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/customer-followups/excel', async (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const { rows, startDate, endDate } = queryCustomerFollowups(req.query);
+    const ExcelJS = require('exceljs');
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Daily Follow-up');
+
+    ws.mergeCells('A1:G1');
+    ws.getCell('A1').value = isTr ? `Günlük Müşteri Takip Formu (${startDate}${endDate !== startDate ? ' - ' + endDate : ''})` : `Daily Customer Follow-up Form (${startDate}${endDate !== startDate ? ' - ' + endDate : ''})`;
+    ws.getCell('A1').font = { bold: true, size: 12 };
+    ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF59E0B' } };
+    ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    ws.mergeCells('H1:J1');
+    ws.getCell('H1').value = isTr ? 'TEKLİFLER (OFFERS)' : 'OFFERS';
+    ws.getCell('H1').font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
+    ws.getCell('H1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0284C7' } };
+    ws.getCell('H1').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const headers = isTr
+      ? ['#', 'Müşteri Adı', 'Satış Personeli', 'Satış Durumu', 'Satış Nedeni', 'Satılmama Nedeni', 'Açıklama', 'Ürünler', 'Mağaza Fiyatı', 'Müşteri Teklifi']
+      : ['#', 'Customer (Name)', 'Sales Staff', 'Sales Status', 'Sold (Reason)', 'Not Sold (Reason)', 'Explanation', 'PRODUCTS', 'BAFFI PRICE', 'CUSTOMER PRICE'];
+    ws.addRow(headers);
+    ws.getRow(2).font = { bold: true };
+    ws.getColumn(1).width = 5;
+    ws.getColumn(2).width = 22;
+    ws.getColumn(3).width = 16;
+    ws.getColumn(4).width = 13;
+    ws.getColumn(5).width = 22;
+    ws.getColumn(6).width = 26;
+    ws.getColumn(7).width = 28;
+    ws.getColumn(8).width = 26;
+    ws.getColumn(9).width = 15;
+    ws.getColumn(10).width = 15;
+
+    rows.forEach((r, idx) => {
+      const row = ws.addRow([
+        idx + 1, r.customer_name, r.sales_staff, r.sales_status,
+        r.sold_reason, r.not_sold_reason, r.explanation,
+        r.products, r.baffi_price || '', r.customer_price || ''
+      ]);
+      const isSold = String(r.sales_status || '').toUpperCase() === 'SOLD';
+      row.getCell(4).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: isSold ? 'FF16A34A' : 'FFDC2626' } };
+      row.getCell(4).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      if (r.baffi_price) row.getCell(9).numFmt = '#,##0';
+      if (r.customer_price) row.getCell(10).numFmt = '#,##0';
+    });
+
+    const buf = await wb.xlsx.writeBuffer();
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Turco_Customer_FollowUp_${startDate.replace(/\./g, '-')}.xlsx"`);
+    res.send(Buffer.from(buf));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+function buildCustomerFollowupPrintHtml(reqQuery, lang = 'en', autoPrint = true) {
+  const isTr = lang === 'tr';
+  const { rows, startDate, endDate } = queryCustomerFollowups(reqQuery);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const fmt = (n) => Number(n) > 0 ? Number(n).toLocaleString('en-US') : '';
+
+  const bodyRows = rows.map((r, i) => {
+    const isSold = String(r.sales_status || '').toUpperCase() === 'SOLD';
+    return `<tr>
+      <td style="text-align:center;">${i + 1}</td>
+      <td style="font-style:italic;font-weight:700;">${esc(r.customer_name)}</td>
+      <td style="text-align:center;font-style:italic;">${esc(r.sales_staff)}</td>
+      <td style="text-align:center;font-weight:800;color:#fff;background:${isSold ? '#16a34a' : '#dc2626'};">${esc(r.sales_status)}</td>
+      <td>${esc(r.sold_reason)}</td>
+      <td>${esc(r.not_sold_reason)}</td>
+      <td>${esc(r.explanation)}</td>
+      <td>${esc(r.products)}</td>
+      <td style="text-align:right;">${fmt(r.baffi_price)}</td>
+      <td style="text-align:right;">${fmt(r.customer_price)}</td>
+    </tr>`;
+  }).join('');
+
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Daily Customer Follow-up</title>
+  <style>@page{size:A4 landscape;margin:8mm;}body{font-family:'Segoe UI',Arial,sans-serif;font-size:10px;color:#0f172a;}
+  table{width:100%;border-collapse:collapse;}th,td{border:1px solid #334155;padding:4px 5px;vertical-align:middle;}
+  </style></head><body>
+  <div style="font-weight:800;font-size:13px;margin-bottom:6px;">TURCO CUSTOMER FOLLOW UP — ${esc(startDate)}${endDate !== startDate ? ' - ' + esc(endDate) : ''}</div>
+  <table>
+    <thead>
+      <tr>
+        <th colspan="7" style="background:#f59e0b;color:#0f172a;text-align:center;font-size:11px;">${isTr ? 'Günlük Müşteri Takip Formu' : 'Daily Customer Follow-up Form'}</th>
+        <th colspan="3" style="background:#0284c7;color:#fff;text-align:center;font-size:11px;">${isTr ? 'TEKLİFLER (OFFERS)' : 'OFFERS'}</th>
+      </tr>
+      <tr style="background:#f1f5f9;">
+        <th>#</th>
+        <th>${isTr ? 'Müşteri Adı' : 'Customer (Name)'}</th>
+        <th>${isTr ? 'Satış Personeli' : 'Satış Personeli (İsim)'}</th>
+        <th>${isTr ? 'Satış Durumu' : 'Sales Status'}</th>
+        <th style="background:#16a34a;color:#fff;">${isTr ? 'Satış Nedeni' : 'Sold (Reason)'}</th>
+        <th style="background:#dc2626;color:#fff;">${isTr ? 'Satılmama Nedeni' : 'Not Sold (Reason)'}</th>
+        <th>${isTr ? 'Açıklama' : 'Explanation'}</th>
+        <th>${isTr ? 'ÜRÜNLER' : 'PRODUCTS'}</th>
+        <th>${isTr ? 'MAĞAZA FİYATI' : 'BAFFI PRICE'}</th>
+        <th>${isTr ? 'MÜŞTERİ TEKLİFİ' : 'CUSTOMER PRICE'}</th>
+      </tr>
+    </thead>
+    <tbody>${bodyRows || `<tr><td colspan="10" style="text-align:center;padding:16px;">${isTr ? 'Bu tarih için kayıt yok.' : 'No records for this date.'}</td></tr>`}</tbody>
+  </table>
+  ${autoPrint ? '<script>window.onload=function(){setTimeout(function(){window.print();},250);}</script>' : ''}
+  </body></html>`;
+}
+
+app.get('/api/customer-followups/print-html', (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const autoPrint = req.query.autoprint !== '0';
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(buildCustomerFollowupPrintHtml(req.query, lang, autoPrint));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.post('/api/customer-followups/copy-pdf', (req, res) => {
+  try {
+    const b = req.body || {};
+    const lang = b.lang === 'tr' ? 'tr' : 'en';
+    const html = buildCustomerFollowupPrintHtml(b, lang, false);
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storePrefix = ((storeRow && storeRow.value) || 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
+    const cleanDate = String(b.startDate || getTodayStr()).replace(/[\.\/\\]/g, '_');
+    const targetName = lang === 'tr'
+      ? `${storePrefix}_Musteri_Takip_${cleanDate}.pdf`
+      : `${storePrefix}_Customer_FollowUp_${cleanDate}.pdf`;
+
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    res.json({
+      success: true,
+      fileName,
+      copiedToClipboard,
+      downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/monthly-report/excel', async (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) {
+      return res.status(403).send('This report can only be exported from the Main Terminal PC.');
+    }
+    const now = new Date();
+    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthKey = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : defaultMonth;
+    const startDate = req.query.startDate ? String(req.query.startDate).trim() : null;
+    const endDate = req.query.endDate ? String(req.query.endDate).trim() : null;
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const buf = await monthlyReportService.generateMonthlyReportWorkbook(db, monthKey, lang, startDate, endDate);
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const safeStore = String((storeRow && storeRow.value) || 'AykarLite').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'AykarLite';
+    const reportTag = lang === 'tr' ? 'AYLIK_RAPOR' : 'MONTHLY_REPORT';
+    const fileLabel = (startDate && endDate) ? `${startDate.replace(/\./g, '-')}_to_${endDate.replace(/\./g, '-')}` : monthKey;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeStore}_${reportTag}_${fileLabel}.xlsx"`);
+    res.send(buf);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+// =========================================================================
+// WAREHOUSE ITEM RESERVATION FORMS (ÜRÜN AYIRMA FORMU — NO PRICES, WITH PHOTOS)
+// =========================================================================
+warehouseFormService.backfillReservationsFromSales(db);
+warehouseFormService.backfillProductionFormsFromSales(db);
+
+function formatSentStamp() {
+  const d = new Date();
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}.${mm}.${d.getFullYear()} ${hh}:${mi}`;
+}
+
+app.get('/api/reservations', (req, res) => {
+  try {
+    warehouseFormService.backfillReservationsFromSales(db);
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const statusFilter = String(req.query.status || '').trim().toUpperCase();
+    const sentFilter = String(req.query.sent || '').trim().toUpperCase();
+    let rows = db.prepare(`
+      SELECT id, sale_id, receipt_no, agr_date, customer_name, address, phone,
+             product_status, delivery_date, order_note, items_json, photos_json, sent_at, updated_at
+      FROM warehouse_reservations
+      ORDER BY COALESCE(sale_id, id) DESC, id DESC
+    `).all();
+
+    rows = rows.map(r => {
+      let items = [];
+      let photos = [];
+      try { items = JSON.parse(r.items_json || '[]'); } catch (_) {}
+      try { photos = JSON.parse(r.photos_json || '[]'); } catch (_) {}
+      return {
+        id: r.id,
+        sale_id: r.sale_id,
+        receipt_no: r.receipt_no,
+        agr_date: r.agr_date,
+        customer_name: r.customer_name,
+        address: r.address,
+        phone: r.phone,
+        product_status: r.product_status,
+        delivery_date: r.delivery_date,
+        order_note: r.order_note,
+        items,
+        photo_count: Array.isArray(photos) ? photos.length : 0,
+        first_photo: Array.isArray(photos) && photos.length > 0 ? photos[0] : '',
+        sent_at: r.sent_at || '',
+        updated_at: r.updated_at
+      };
+    });
+
+    if (statusFilter && statusFilter !== 'ALL') {
+      rows = rows.filter(r => String(r.product_status || '').trim().toUpperCase() === statusFilter);
+    }
+    if (sentFilter === 'SENT') rows = rows.filter(r => Boolean(r.sent_at));
+    else if (sentFilter === 'PENDING') rows = rows.filter(r => !r.sent_at);
+    if (q) {
+      rows = rows.filter(r => {
+        const itemsText = (r.items || []).map(i => `${i.name || ''} ${i.color || ''} ${i.location || ''}`).join(' ');
+        const hay = `${r.receipt_no} ${r.customer_name} ${r.phone} ${r.address} ${r.product_status} ${r.order_note} ${itemsText}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/reservations/:id', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM warehouse_reservations WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Reservation record not found.' });
+    let items = [];
+    let photos = [];
+    try { items = JSON.parse(r.items_json || '[]'); } catch (_) {}
+    try { photos = JSON.parse(r.photos_json || '[]'); } catch (_) {}
+    res.json({
+      ...r,
+      items: Array.isArray(items) ? items : [],
+      photos: Array.isArray(photos) ? photos : []
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/reservations/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM warehouse_reservations WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Reservation record not found.' });
+
+    const b = req.body || {};
+    const address = b.address !== undefined ? String(b.address).trim() : (existing.address || '');
+    const phone = b.phone !== undefined ? String(b.phone).trim() : (existing.phone || '');
+    const product_status = b.product_status !== undefined ? String(b.product_status).trim() : (existing.product_status || '');
+    const delivery_date = b.delivery_date !== undefined ? String(b.delivery_date).trim() : (existing.delivery_date || '');
+    const order_note = b.order_note !== undefined ? String(b.order_note).trim() : (existing.order_note || '');
+
+    const cleanItems = Array.isArray(b.items)
+      ? b.items
+          .map(it => ({
+            name: String((it && it.name) || '').trim(),
+            qty: Math.max(1, parseInt((it && it.qty) || 1, 10) || 1),
+            color: String((it && it.color) || '').trim(),
+            location: String((it && it.location) || '').trim(),
+            delivery_date: String((it && it.delivery_date) || '').trim(),
+            store_officer: String((it && it.store_officer) || '').trim(),
+            warehouse_officer: String((it && it.warehouse_officer) || '').trim(),
+            check_date: String((it && it.check_date) || '').trim()
+          }))
+          .filter(it => it.name)
+      : JSON.parse(existing.items_json || '[]');
+
+    const cleanPhotos = Array.isArray(b.photos)
+      ? b.photos.filter(p => typeof p === 'string' && p.startsWith('data:image/')).slice(0, 4)
+      : JSON.parse(existing.photos_json || '[]');
+
+    db.prepare(`
+      UPDATE warehouse_reservations
+      SET address = ?, phone = ?, product_status = ?, delivery_date = ?, order_note = ?,
+          items_json = ?, photos_json = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(
+      address, phone, product_status, delivery_date, order_note,
+      JSON.stringify(cleanItems), JSON.stringify(cleanPhotos), id
+    );
+
+    const updated = db.prepare('SELECT * FROM warehouse_reservations WHERE id = ?').get(id);
+    broadcast('RESERVATIONS_UPDATED', { id });
+    res.json({
+      ...updated,
+      items: cleanItems,
+      photos: cleanPhotos
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/reservations/:id/excel', async (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM warehouse_reservations WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).send('Reservation record not found.');
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const buf = await warehouseFormService.generateReservationExcel(db, r, lang);
+    const stamp = formatSentStamp();
+    db.prepare('UPDATE warehouse_reservations SET sent_at = ? WHERE id = ?').run(stamp, r.id);
+    broadcast('RESERVATIONS_UPDATED', { id: r.id, sent_at: stamp });
+    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const prefix = lang === 'tr' ? 'URUN_AYIRMA' : 'ITEM_RESERVATION';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${prefix}_${safeRcpt}.xlsx"`);
+    res.send(buf);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.get('/api/reservations/:id/print-html', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM warehouse_reservations WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).send('Reservation record not found.');
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const autoPrint = req.query.autoprint === '1';
+    const html = warehouseFormService.generateReservationPrintHtml(db, r, lang, autoPrint);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(html);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.post('/api/reservations/:id/mark-sent', (req, res) => {
+  try {
+    const r = db.prepare('SELECT id, sent_at FROM warehouse_reservations WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Not found' });
+    const clear = req.body && req.body.clear === true;
+    const nextStamp = clear ? '' : formatSentStamp();
+    db.prepare('UPDATE warehouse_reservations SET sent_at = ? WHERE id = ?').run(nextStamp, r.id);
+    broadcast('RESERVATIONS_UPDATED', { id: r.id, sent_at: nextStamp });
+    res.json({ success: true, sent_at: nextStamp });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/reservations/:id/copy-pdf', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM warehouse_reservations WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Reservation record not found.' });
+    const lang = ((req.body && req.body.lang) || req.query.lang) === 'tr' ? 'tr' : 'en';
+    const html = warehouseFormService.generateReservationPrintHtml(db, r, lang, false);
+    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const targetName = `${lang === 'tr' ? 'URUN_AYIRMA' : 'ITEM_RESERVATION'}_${safeRcpt}.pdf`;
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    const stamp = formatSentStamp();
+    db.prepare('UPDATE warehouse_reservations SET sent_at = ? WHERE id = ?').run(stamp, r.id);
+    broadcast('RESERVATIONS_UPDATED', { id: r.id, sent_at: stamp });
+    res.json({ success: true, fileName, copiedToClipboard, sent_at: stamp, downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// PRODUCTION ORDER FORMS (ÜRETİM FORMU — AUTO FOR PRODUCTION/FACTORY SALES)
+// =========================================================================
+app.get('/api/production-forms', (req, res) => {
+  try {
+    warehouseFormService.backfillProductionFormsFromSales(db);
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const sentFilter = String(req.query.sent || '').trim().toUpperCase();
+    let rows = db.prepare(`
+      SELECT * FROM production_forms
+      ORDER BY COALESCE(sale_id, id) DESC, id DESC
+    `).all().map(r => {
+      let items = [];
+      let photos = [];
+      try { items = JSON.parse(r.items_json || '[]'); } catch (_) {}
+      try { photos = JSON.parse(r.photos_json || '[]'); } catch (_) {}
+      return {
+        ...r,
+        items: Array.isArray(items) ? items : [],
+        photo_count: Array.isArray(photos) ? photos.length : 0,
+        first_photo: Array.isArray(photos) && photos.length > 0 ? photos[0] : ''
+      };
+    });
+    if (sentFilter === 'SENT') rows = rows.filter(r => Boolean(r.sent_at));
+    else if (sentFilter === 'PENDING') rows = rows.filter(r => !r.sent_at);
+    if (q) {
+      rows = rows.filter(r => {
+        const itTxt = (r.items || []).map(i => `${i.name || ''} ${i.color || ''}`).join(' ');
+        return `${r.receipt_no} ${r.customer_name} ${r.phone} ${r.address} ${r.status} ${r.description} ${itTxt}`.toLowerCase().includes(q);
+      });
+    }
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/production-forms/:id', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Production form not found.' });
+    let items = [], photos = [];
+    try { items = JSON.parse(r.items_json || '[]'); } catch (_) {}
+    try { photos = JSON.parse(r.photos_json || '[]'); } catch (_) {}
+    res.json({ ...r, items: Array.isArray(items) ? items : [], photos: Array.isArray(photos) ? photos : [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/production-forms', (req, res) => {
+  try {
+    const b = req.body || {};
+    const cleanItems = Array.isArray(b.items)
+      ? b.items.map(it => ({
+          name: String((it && it.name) || '').trim(),
+          spec: String((it && it.spec) || '').trim(),
+          seat: String((it && it.seat) || '').trim(),
+          back: String((it && it.back) || '').trim(),
+          arm: String((it && it.arm) || '').trim(),
+          body: String((it && it.body) || '').trim(),
+          leg: String((it && it.leg) || '').trim(),
+          color: String((it && it.color) || '').trim()
+        })).filter(it => it.name)
+      : [];
+    const cleanPhotos = Array.isArray(b.photos)
+      ? b.photos.filter(p => typeof p === 'string' && p.startsWith('data:image/')).slice(0, 2)
+      : [];
+    const info = db.prepare(`
+      INSERT INTO production_forms
+        (sale_id, receipt_no, sale_date, customer_name, address, phone, delivery_date, factory_delivery_date, status, description, items_json, photos_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      b.sale_id || null,
+      String(b.receipt_no || '').trim(),
+      String(b.sale_date || '').trim(),
+      String(b.customer_name || '').trim(),
+      String(b.address || '').trim(),
+      String(b.phone || '').trim(),
+      String(b.delivery_date || '').trim(),
+      String(b.factory_delivery_date || '').trim(),
+      String(b.status || 'PRODUCTION').trim(),
+      String(b.description || '').trim(),
+      JSON.stringify(cleanItems),
+      JSON.stringify(cleanPhotos)
+    );
+    const created = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('PRODUCTION_UPDATED', { id: created.id });
+    res.status(201).json({ ...created, items: cleanItems, photos: cleanPhotos });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/production-forms/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Production form not found.' });
+    const b = req.body || {};
+    const cleanItems = Array.isArray(b.items)
+      ? b.items.map(it => ({
+          name: String((it && it.name) || '').trim(),
+          spec: String((it && it.spec) || '').trim(),
+          seat: String((it && it.seat) || '').trim(),
+          back: String((it && it.back) || '').trim(),
+          arm: String((it && it.arm) || '').trim(),
+          body: String((it && it.body) || '').trim(),
+          leg: String((it && it.leg) || '').trim(),
+          color: String((it && it.color) || '').trim()
+        })).filter(it => it.name)
+      : JSON.parse(existing.items_json || '[]');
+    const cleanPhotos = Array.isArray(b.photos)
+      ? b.photos.filter(p => typeof p === 'string' && p.startsWith('data:image/')).slice(0, 2)
+      : JSON.parse(existing.photos_json || '[]');
+
+    db.prepare(`
+      UPDATE production_forms
+      SET receipt_no = ?, sale_date = ?, customer_name = ?, address = ?, phone = ?,
+          delivery_date = ?, factory_delivery_date = ?, status = ?, description = ?,
+          items_json = ?, photos_json = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(
+      b.receipt_no !== undefined ? String(b.receipt_no).trim() : existing.receipt_no,
+      b.sale_date !== undefined ? String(b.sale_date).trim() : existing.sale_date,
+      b.customer_name !== undefined ? String(b.customer_name).trim() : existing.customer_name,
+      b.address !== undefined ? String(b.address).trim() : existing.address,
+      b.phone !== undefined ? String(b.phone).trim() : existing.phone,
+      b.delivery_date !== undefined ? String(b.delivery_date).trim() : existing.delivery_date,
+      b.factory_delivery_date !== undefined ? String(b.factory_delivery_date).trim() : existing.factory_delivery_date,
+      b.status !== undefined ? String(b.status).trim() : existing.status,
+      b.description !== undefined ? String(b.description).trim() : existing.description,
+      JSON.stringify(cleanItems),
+      JSON.stringify(cleanPhotos),
+      id
+    );
+    const updated = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(id);
+    broadcast('PRODUCTION_UPDATED', { id });
+    res.json({ ...updated, items: cleanItems, photos: cleanPhotos });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/production-forms/:id', (req, res) => {
+  try {
+    db.prepare('DELETE FROM production_forms WHERE id = ?').run(req.params.id);
+    broadcast('PRODUCTION_UPDATED', { deleted: req.params.id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/production-forms/:id/mark-sent', (req, res) => {
+  try {
+    const r = db.prepare('SELECT id FROM production_forms WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Not found' });
+    const nextStamp = (req.body && req.body.clear === true) ? '' : formatSentStamp();
+    db.prepare('UPDATE production_forms SET sent_at = ? WHERE id = ?').run(nextStamp, r.id);
+    broadcast('PRODUCTION_UPDATED', { id: r.id, sent_at: nextStamp });
+    res.json({ success: true, sent_at: nextStamp });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/production-forms/:id/excel', async (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).send('Production form not found.');
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const buf = await warehouseFormService.generateProductionExcel(db, r, lang);
+    const stamp = formatSentStamp();
+    db.prepare('UPDATE production_forms SET sent_at = ? WHERE id = ?').run(stamp, r.id);
+    broadcast('PRODUCTION_UPDATED', { id: r.id, sent_at: stamp });
+    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const prefix = lang === 'tr' ? 'URETIM_FORMU' : 'PRODUCTION_FORM';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${prefix}_${safeRcpt}.xlsx"`);
+    res.send(buf);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.get('/api/production-forms/:id/print-html', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).send('Production form not found.');
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const autoPrint = req.query.autoprint === '1';
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(warehouseFormService.generateProductionPrintHtml(db, r, lang, autoPrint));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.post('/api/production-forms/:id/copy-pdf', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Production form not found.' });
+    const lang = ((req.body && req.body.lang) || req.query.lang) === 'tr' ? 'tr' : 'en';
+    const html = warehouseFormService.generateProductionPrintHtml(db, r, lang, false);
+    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const targetName = `${lang === 'tr' ? 'URETIM_FORMU' : 'PRODUCTION_FORM'}_${safeRcpt}.pdf`;
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    const stamp = formatSentStamp();
+    db.prepare('UPDATE production_forms SET sent_at = ? WHERE id = ?').run(stamp, r.id);
+    broadcast('PRODUCTION_UPDATED', { id: r.id, sent_at: stamp });
+    res.json({ success: true, fileName, copiedToClipboard, sent_at: stamp, downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// ITEMS REQUEST FORMS (ÜRÜN TALEP FORMU — PORTRAIT A4)
+// =========================================================================
+function getNextItemRequestNo() {
+  const rows = db.prepare('SELECT request_no FROM item_requests').all();
+  let maxNum = 0;
+  for (const r of rows) {
+    const m = String(r.request_no || '').match(/(\d+)\s*$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `REQ-${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+app.get('/api/item-requests/next-no', (req, res) => {
+  try {
+    res.json({ request_no: getNextItemRequestNo() });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/item-requests', (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const sentFilter = String(req.query.sent || '').trim().toUpperCase();
+    const period = String(req.query.period || '').trim().toLowerCase();
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const date = String(req.query.date || '').trim();
+
+    const toIso = (dmy) => {
+      const p = String(dmy || '').split('.');
+      if (p.length !== 3) return '';
+      return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
+    };
+
+    let rows = db.prepare('SELECT * FROM item_requests ORDER BY id DESC').all().map(r => {
+      let items = [];
+      try { items = JSON.parse(r.items_json || '[]'); } catch (_) {}
+      return { ...r, items: Array.isArray(items) ? items : [] };
+    });
+
+    if (period === 'today' || date) {
+      const target = date || getTodayStr();
+      rows = rows.filter(r => String(r.request_date || '').trim() === target);
+    } else if (period === 'custom' && startDate && endDate) {
+      const s = toIso(startDate);
+      const e = toIso(endDate);
+      rows = rows.filter(r => {
+        const iso = toIso(r.request_date);
+        return iso && iso >= s && iso <= e;
+      });
+    } else if (period === 'month') {
+      const now = new Date();
+      const pat = `.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
+      rows = rows.filter(r => String(r.request_date || '').includes(pat));
+    }
+
+    if (sentFilter === 'SENT') rows = rows.filter(r => Boolean(r.sent_at));
+    else if (sentFilter === 'PENDING') rows = rows.filter(r => !r.sent_at);
+    if (q) {
+      rows = rows.filter(r => {
+        const itTxt = (r.items || []).map(i => `${i.description || ''} ${i.waybill_no || ''} ${i.explanation || ''}`).join(' ');
+        return `${r.request_no} ${r.showroom_name} ${r.requested_by} ${r.request_date} ${itTxt}`.toLowerCase().includes(q);
+      });
+    }
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/item-requests/:id', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Item request not found.' });
+    let items = [];
+    try { items = JSON.parse(r.items_json || '[]'); } catch (_) {}
+    res.json({ ...r, items: Array.isArray(items) ? items : [] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/item-requests', (req, res) => {
+  try {
+    const b = req.body || {};
+    const cleanItems = Array.isArray(b.items)
+      ? b.items.map(it => ({
+          description: String((it && it.description) || '').trim(),
+          qty: String((it && it.qty) || '').trim(),
+          waybill_no: String((it && it.waybill_no) || '').trim(),
+          explanation: String((it && it.explanation) || '').trim()
+        })).filter(it => it.description)
+      : [];
+    const reqNo = String(b.request_no || getNextItemRequestNo()).trim().toUpperCase();
+    const dup = db.prepare('SELECT id, request_no FROM item_requests WHERE UPPER(TRIM(request_no)) = ?').get(reqNo);
+    if (dup) {
+      return res.status(409).json({
+        code: 'DUPLICATE_REQUEST_NO',
+        error: `Bu talep numarası (${dup.request_no}) zaten kayıtlı! Mükerrer giriş engellendi. / Request number ${dup.request_no} already exists!`
+      });
+    }
+    const info = db.prepare(`
+      INSERT INTO item_requests (request_no, showroom_name, requested_by, request_date, items_json)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      reqNo,
+      String(b.showroom_name || '').trim(),
+      String(b.requested_by || '').trim(),
+      String(b.request_date || '').trim(),
+      JSON.stringify(cleanItems)
+    );
+    const created = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('ITEM_REQUESTS_UPDATED', { id: created.id });
+    res.status(201).json({ ...created, items: cleanItems });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/item-requests/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Item request not found.' });
+    const b = req.body || {};
+    const reqNo = b.request_no !== undefined ? String(b.request_no).trim().toUpperCase() : existing.request_no;
+    if (reqNo) {
+      const dup = db.prepare('SELECT id, request_no FROM item_requests WHERE UPPER(TRIM(request_no)) = ? AND id != ?').get(reqNo, id);
+      if (dup) {
+        return res.status(409).json({
+          code: 'DUPLICATE_REQUEST_NO',
+          error: `Bu talep numarası (${dup.request_no}) zaten kayıtlı! / Request number ${dup.request_no} already exists!`
+        });
+      }
+    }
+    const cleanItems = Array.isArray(b.items)
+      ? b.items.map(it => ({
+          description: String((it && it.description) || '').trim(),
+          qty: String((it && it.qty) || '').trim(),
+          waybill_no: String((it && it.waybill_no) || '').trim(),
+          explanation: String((it && it.explanation) || '').trim()
+        })).filter(it => it.description)
+      : JSON.parse(existing.items_json || '[]');
+    db.prepare(`
+      UPDATE item_requests
+      SET request_no = ?, showroom_name = ?, requested_by = ?, request_date = ?, items_json = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(
+      reqNo || existing.request_no,
+      b.showroom_name !== undefined ? String(b.showroom_name).trim() : existing.showroom_name,
+      b.requested_by !== undefined ? String(b.requested_by).trim() : existing.requested_by,
+      b.request_date !== undefined ? String(b.request_date).trim() : existing.request_date,
+      JSON.stringify(cleanItems),
+      id
+    );
+    const updated = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(id);
+    broadcast('ITEM_REQUESTS_UPDATED', { id });
+    res.json({ ...updated, items: cleanItems });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/item-requests/:id', (req, res) => {
+  try {
+    db.prepare('DELETE FROM item_requests WHERE id = ?').run(req.params.id);
+    broadcast('ITEM_REQUESTS_UPDATED', { deleted: req.params.id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/item-requests/:id/mark-sent', (req, res) => {
+  try {
+    const r = db.prepare('SELECT id FROM item_requests WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Not found' });
+    const nextStamp = (req.body && req.body.clear === true) ? '' : formatSentStamp();
+    db.prepare('UPDATE item_requests SET sent_at = ? WHERE id = ?').run(nextStamp, r.id);
+    broadcast('ITEM_REQUESTS_UPDATED', { id: r.id, sent_at: nextStamp });
+    res.json({ success: true, sent_at: nextStamp });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/item-requests/:id/excel', async (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).send('Item request not found.');
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const buf = await warehouseFormService.generateItemRequestExcel(db, r, lang);
+    const stamp = formatSentStamp();
+    db.prepare('UPDATE item_requests SET sent_at = ? WHERE id = ?').run(stamp, r.id);
+    broadcast('ITEM_REQUESTS_UPDATED', { id: r.id, sent_at: stamp });
+    const safeNo = String(r.request_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const prefix = lang === 'tr' ? 'URUN_TALEP' : 'ITEMS_REQUEST';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${prefix}_${safeNo}.xlsx"`);
+    res.send(buf);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.get('/api/item-requests/:id/print-html', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).send('Item request not found.');
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const autoPrint = req.query.autoprint === '1';
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(warehouseFormService.generateItemRequestPrintHtml(db, r, lang, autoPrint));
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+app.post('/api/item-requests/:id/copy-pdf', (req, res) => {
+  try {
+    const r = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(req.params.id);
+    if (!r) return res.status(404).json({ error: 'Item request not found.' });
+    const lang = ((req.body && req.body.lang) || req.query.lang) === 'tr' ? 'tr' : 'en';
+    const html = warehouseFormService.generateItemRequestPrintHtml(db, r, lang, false);
+    const safeNo = String(r.request_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const targetName = `${lang === 'tr' ? 'URUN_TALEP' : 'ITEMS_REQUEST'}_${safeNo}.pdf`;
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    const stamp = formatSentStamp();
+    db.prepare('UPDATE item_requests SET sent_at = ? WHERE id = ?').run(stamp, r.id);
+    broadcast('ITEM_REQUESTS_UPDATED', { id: r.id, sent_at: stamp });
+    res.json({ success: true, fileName, copiedToClipboard, sent_at: stamp, downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Fallback to index.html for SPA
+app.use((req, res) => {
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.sendFile('index.html', { root: path.join(__dirname, 'public') });
+});
+
+let listenRetries = 0;
+server.on('error', (err) => {
+  if (err && err.code === 'EADDRINUSE' && listenRetries < 12) {
+    listenRetries++;
+    setTimeout(() => {
+      server.listen(PORT, '0.0.0.0');
+    }, 400);
+  } else {
+    console.error('Server listen error:', err);
+    process.exit(1);
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  const localIp = getLocalIp();
+  const meta = getAppPackageMeta();
+  console.log('==================================================');
+  console.log(`🚀 AykarLite Software v${meta.version} Başlatıldı!`);
+  console.log(`📍 Bu Bilgisayardan Giriş:   http://localhost:${PORT}`);
+  console.log(`📡 Mağaza İçi Diğer PC'ler: http://${localIp}:${PORT}`);
+  console.log('==================================================');
+});
+

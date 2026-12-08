@@ -1,0 +1,16 @@
+{
+  "name": "aykarlite",
+  "version": "1.5.14",
+  "updateRepo": "AliKarazeybek/aykarlite",
+  "description": "AykarLite Showroom Management — Powered by Aykarprime",
+  "main": "electron-main.js",
+  "scripts": {
+    "start": "node launch-app.js",
+    "server": "node server.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^5.0.0",
+    "ws": "^8.18.0"
+  }
+}

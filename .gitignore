@@ -1,0 +1,13 @@
+node_modules/
+backups/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+*.lnk
+app.ico
+app_icon_*.ico
