@@ -8,7 +8,7 @@
 
 <br/>
 
-<a href="https://github.com/AliKarazeybek/aykarlite/releases/latest/download/AykarLite_Setup.zip">
+<a href="https://github.com/AliKarazeybek/aykarlite/releases/latest/download/AykarLite_Setup.exe">
   <img src="assets/download-button.svg" alt="AykarLite İndir / Download for Windows" width="340" />
 </a>
 
@@ -21,14 +21,14 @@
 ---
 
 ### 🇹🇷 3 Adımda Kurulum
-1. Yukarıdaki **AykarLite İndir** butonuna tıklayarak `AykarLite_Setup.zip` dosyasını indirin.
-2. İnen ZIP dosyasına **Sağ Tık → Tümünü Ayıkla (Extract All)** yapın.
-3. Çıkan klasördeki **`KURULUM.bat`** dosyasına çift tıklayın. Masaüstü simgesi otomatik oluşur ve gelecek güncellemeler uygulama içinden tek tıkla gelir.
+1. Yukarıdaki **AykarLite İndir** butonuna tıklayarak `AykarLite_Setup.exe` dosyasını indirin.
+2. İnen dosyaya çift tıklayın. Windows mavi uyarı gösterirse **Diğer bilgi → Yine de çalıştır** deyin.
+3. Kurulum bitince masaüstündeki **AykarLite** simgesi oluşur. Node.js kurmak gerekmez.
 
 ### 🇬🇧 3-Step Installation
-1. Click the **Download** button above to download `AykarLite_Setup.zip`.
-2. **Right-click → Extract All** on the downloaded ZIP file.
-3. Double-click **`KURULUM.bat`** inside the extracted folder. The Desktop shortcut is created automatically and future updates arrive with one click inside the app.
+1. Click the **Download** button above to download `AykarLite_Setup.exe`.
+2. Double-click the file. If Windows shows a blue warning, choose **More info → Run anyway**.
+3. When setup finishes, the **AykarLite** icon appears on the Desktop. Node.js is not required.
 
 ---
 
