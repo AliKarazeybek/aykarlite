@@ -7,12 +7,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0f172a">
   <title>AykarLite - Powered by Aykarprime</title>
-  <link rel="icon" type="image/x-icon" href="/favicon.ico?v=5.0">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico?v=6.0">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon-256.png?v=5">
   <link rel="manifest" href="/manifest.json">
-  <link rel="stylesheet" href="style.css?v=4.1">
+  <link rel="stylesheet" href="style.css?v=4.9">
 </head>
 <body>
+  <div id="boot-intro" aria-hidden="true">
+    <div class="boot-mark" aria-hidden="true"><i class="boot-ring"></i><b>A</b></div>
+    <div class="boot-intro-line" id="boot-intro-name"></div>
+    <div class="boot-intro-line boot-intro-sub" id="boot-intro-sub"></div>
+  </div>
   <!-- Custom Colored Electron Titlebar Strip (only shown inside Desktop App) -->
   <div id="electron-titlebar" class="electron-titlebar" style="display: none;">
     <div class="electron-titlebar-brand">
@@ -251,13 +256,13 @@
         </div>
       </div>
 
-      <div class="app-version-badge" title="AykarLite v1.5.14 — Powered by Aykarprime">
+      <div class="app-version-badge" title="AykarLite v1.5.18 — Powered by Aykarprime">
         <div class="version-indicator">
           <span class="indicator-pulse"></span>
           <span class="indicator-dot"></span>
         </div>
         <div class="version-meta">
-          <span class="version-tag" style="color: #1e293b;">AykarLite v1.5.14</span>
+          <span class="version-tag" style="color: #1e293b;">AykarLite v1.5.18</span>
           <a href="https://aykarprime.com" target="_blank" rel="noopener noreferrer" style="font-size: 9.5px; font-weight: 700; color: #4f46e5; text-decoration: none; display: inline-flex; align-items: center; gap: 2px; margin-top: 1px;">Powered by Aykarprime ↗</a>
         </div>
       </div>
@@ -419,7 +424,7 @@
           </div>
 
           <!-- Row 2 Left: Upcoming & Pending Deliveries -->
-          <div class="table-container" style="border: 2px solid #d97706; border-radius: 12px; box-shadow: 0 3px 10px rgba(217, 119, 6, 0.06); overflow: hidden; display: flex; flex-direction: column; height: auto; align-self: start;">
+          <div class="table-container dash-sync-card" style="border: 2px solid #d97706; border-radius: 12px; box-shadow: 0 3px 10px rgba(217, 119, 6, 0.06); overflow: hidden;">
             <div class="table-toolbar" style="background: rgba(217, 119, 6, 0.06); border-bottom: 1.5px solid rgba(217, 119, 6, 0.22); display: flex; justify-content: space-between; align-items: center;">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <span style="font-weight: 800; color: #b45309; font-size: 13.5px;" data-i18n="dash_upcoming_deliv">🚚 Yaklaşan & Bekleyen Teslimatlar</span>
@@ -427,7 +432,7 @@
               </div>
               <button class="btn-secondary" onclick="switchView('deliveries')" style="font-size: 11px; padding: 3px 8px; font-weight: 600;" data-i18n="btn_all_deliveries">Tüm Teslimatlar →</button>
             </div>
-            <div style="overflow-x: hidden;">
+            <div class="dash-sync-body">
               <table class="data-table" style="table-layout: fixed; width: 100%;">
                 <thead>
                   <tr>
@@ -445,7 +450,7 @@
           </div>
 
           <!-- Row 2 Right: Pending Balances & Due Tracking -->
-          <div class="table-container" style="border: 2px solid #dc2626; border-radius: 12px; box-shadow: 0 3px 10px rgba(220, 38, 38, 0.06); overflow: hidden; display: flex; flex-direction: column; height: auto; align-self: start;">
+          <div class="table-container dash-sync-card" style="border: 2px solid #dc2626; border-radius: 12px; box-shadow: 0 3px 10px rgba(220, 38, 38, 0.06); overflow: hidden;">
             <div class="table-toolbar" style="background: rgba(220, 38, 38, 0.06); border-bottom: 1.5px solid rgba(220, 38, 38, 0.22); display: flex; justify-content: space-between; align-items: center;">
               <div>
                 <span style="font-weight: 800; color: #dc2626; font-size: 13.5px;" data-i18n="dash_pending_balances">⏳ Kalan Bakiye & Vade Takibi</span>
@@ -453,7 +458,7 @@
               </div>
               <span id="dash-balances-count" style="font-size: 11px; padding: 2px 7px; border-radius: 4px; background: rgba(220, 38, 38, 0.15); color: #dc2626; font-weight: 700;"></span>
             </div>
-            <div id="dash-pending-balances-list" style="padding: 10px 14px; display: flex; flex-direction: column; gap: 10px;"></div>
+            <div id="dash-pending-balances-list" class="dash-sync-body" style="padding: 10px 14px; display: flex; flex-direction: column; gap: 10px;"></div>
           </div>
         </div>
       </section>
@@ -1800,7 +1805,7 @@
           <div style="background: rgba(124, 58, 237, 0.05); border: 1px solid rgba(124, 58, 237, 0.22); border-radius: 8px; padding: 11px 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap;">
             <div style="min-width: 0;">
               <div style="font-size: 12px; font-weight: 800; color: #6d28d9;" data-i18n="settings_update_title">&#128260; Yazılım Güncellemeleri (Otomatik)</div>
-              <div id="settings-update-status" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">AykarLite v1.5.14</div>
+              <div id="settings-update-status" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">AykarLite v1.5.18</div>
             </div>
             <div style="display: flex; align-items: center; gap: 6px;">
               <button type="button" id="btn-settings-check-update" class="btn-secondary" style="padding: 6px 11px; font-size: 11.5px; font-weight: 700; white-space: nowrap; border-color: rgba(124,58,237,0.35); color: #6d28d9;" onclick="checkAppUpdates(true)" data-i18n="btn_check_update">Güncelleme Kontrol Et</button>
@@ -3616,6 +3621,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=7.9"></script>
+  <script src="app.js?v=8.7"></script>
 </body>
 </html>

@@ -1,0 +1,70 @@
+param(
+  [string]$StoreName = 'AykarLite',
+  [string]$IconPath = '',
+  [string]$AppDir = '',
+  [string]$NodeExe = ''
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $AppDir) { throw 'AppDir is required' }
+if (-not $IconPath) { throw 'IconPath is required' }
+
+$clean = ($StoreName -replace '[\\/:*?"<>|]', '').Trim()
+if (-not $clean) { $clean = 'AykarLite' }
+if ($clean.Length -gt 80) { $clean = $clean.Substring(0, 80) }
+
+$ws = New-Object -ComObject WScript.Shell
+$desk = [Environment]::GetFolderPath('Desktop')
+$foundLinks = New-Object System.Collections.Generic.List[string]
+Get-ChildItem -LiteralPath $desk -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {
+  $s = $ws.CreateShortcut($_.FullName)
+  $wd = [string]$s.WorkingDirectory
+  $argLine = [string]$s.Arguments
+  if ($wd -eq $AppDir -and $argLine -match 'launch-app\.js') {
+    $foundLinks.Add($_.FullName)
+  }
+}
+
+$newPath = Join-Path $desk ($clean + '.lnk')
+$src = $null
+if ($foundLinks.Count -gt 0) { $src = $foundLinks[0] }
+
+$lnk = $ws.CreateShortcut($newPath)
+if ($src) {
+  $old = $ws.CreateShortcut($src)
+  $lnk.TargetPath = $old.TargetPath
+  $lnk.Arguments = $old.Arguments
+  $lnk.WorkingDirectory = $old.WorkingDirectory
+  $lnk.WindowStyle = $old.WindowStyle
+} else {
+  $lnk.TargetPath = $NodeExe
+  $lnk.Arguments = 'launch-app.js'
+  $lnk.WorkingDirectory = $AppDir
+  $lnk.WindowStyle = 7
+}
+$lnk.IconLocation = ($IconPath + ',0')
+$lnk.Description = $clean
+$lnk.Save()
+
+foreach ($p in $foundLinks) {
+  if ($p -ne $newPath -and (Test-Path -LiteralPath $p)) {
+    Remove-Item -LiteralPath $p -Force
+  }
+}
+
+$startup = [Environment]::GetFolderPath('Startup')
+$serverLnk = Join-Path $startup 'AykarLite_Server.lnk'
+if (Test-Path -LiteralPath $serverLnk) {
+  $srv = $ws.CreateShortcut($serverLnk)
+  if ([string]$srv.WorkingDirectory -eq $AppDir) {
+    $srv.IconLocation = ($IconPath + ',0')
+    $srv.Save()
+  }
+}
+
+Add-Type -Namespace AykarWin -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("shell32.dll")]
+public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);
+'@
+[AykarWin.Native]::SHChangeNotify(0x8000000, 0x1000, [IntPtr]::Zero, [IntPtr]::Zero)
+Write-Output "SHORTCUT $newPath"

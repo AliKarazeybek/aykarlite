@@ -14,6 +14,7 @@ const salesReportService = require('./sales_report_service');
 const documentService = require('./document_service');
 const pdfClipboardService = require('./pdf_clipboard_service');
 const warehouseFormService = require('./warehouse_form_service');
+const brandService = require('./brand_service');
 
 const app = express();
 const server = http.createServer(app);
@@ -2408,21 +2409,6 @@ app.post('/api/settings', (req, res) => {
       db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('monthly_sales_target', String(targetVal));
     }
 
-    // Regenerate icon with store logo initial live
-    const { exec } = require('node:child_process');
-    const psScript = path.join(__dirname, 'generate_icon.ps1');
-    exec(`powershell -ExecutionPolicy Bypass -File "${psScript}" -Letter "${logo}"`, (err, stdout, stderr) => {
-      if (err) console.error('[Server] Icon regeneration error:', err);
-      else console.log('[Server] Live Icon regenerated successfully:', stdout.trim());
-    });
-
-    // Automatically update Desktop shortcut to match the new store name live
-    const shortcutScript = path.join(__dirname, 'update_desktop_shortcut.ps1');
-    exec(`powershell -ExecutionPolicy Bypass -File "${shortcutScript}" -StoreName "${name}"`, (err, stdout, stderr) => {
-      if (err) console.error('[Server] Desktop shortcut update error:', err);
-      else console.log('[Server] Live Desktop shortcut updated successfully:', stdout.trim());
-    });
-
     const currentTargetRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('monthly_sales_target');
     const parsedCurTarget = currentTargetRow ? parseFloat(currentTargetRow.value) : 0;
     const fullSettings = {
@@ -2432,6 +2418,16 @@ app.post('/api/settings', (req, res) => {
       store_logo_image: store_logo_image !== undefined ? store_logo_image : (db.prepare('SELECT value FROM settings WHERE key = ?').get('store_logo_image')?.value || ''),
       monthly_sales_target: Number.isFinite(parsedCurTarget) && parsedCurTarget >= 0 ? parsedCurTarget : 0
     };
+
+    try {
+      brandService.applyInstalledBrand({
+        store_name: name,
+        store_logo: logo,
+        store_logo_image: fullSettings.store_logo_image
+      });
+    } catch (brandErr) {
+      console.error('[Server] Brand sync error:', brandErr.message);
+    }
 
     broadcast('SETTINGS_UPDATED', fullSettings);
     res.json({ success: true, ...fullSettings });
@@ -5981,6 +5977,12 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
+  try {
+    const branded = brandService.applyInstalledBrandFromDb(db);
+    console.log(`[Brand] ${branded.name} / ${branded.logo}`);
+  } catch (brandErr) {
+    console.error('[Brand] Startup sync error:', brandErr.message);
+  }
   const localIp = getLocalIp();
   const meta = getAppPackageMeta();
   console.log('==================================================');

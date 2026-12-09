@@ -1602,7 +1602,7 @@ function applyStoreSettings() {
     }
     if (brandLogoText) brandLogoText.style.display = 'none';
     if (brandLogoContainer) brandLogoContainer.classList.add('has-image');
-    if (brandTextEl) brandTextEl.style.display = 'none';
+    if (brandTextEl) brandTextEl.style.display = '';
 
     if (inlinePreviewImg) {
       inlinePreviewImg.src = storeSettings.logoImage;
@@ -1637,7 +1637,7 @@ function applyStoreSettings() {
   }
 
   const customBadgeText = (storeSettings.logo || '').trim();
-  document.title = customBadgeText.length > 2 ? customBadgeText : `${storeSettings.name} Management`;
+  document.title = `${(storeSettings.name || 'AykarLite').trim() || 'AykarLite'} Management`;
   updateLiveTaskbarFavicon(customBadgeText || 'A', storeSettings.logoImage || '');
 
   const reportStore = document.getElementById('daily-report-store-title');
@@ -3540,12 +3540,8 @@ async function loadDashboard() {
     // 4. Pending Balances & 1-Month Due Tracking
     const balListBox = document.getElementById('dash-pending-balances-list');
     const balCountBadge = document.getElementById('dash-balances-count');
-    const allPendingBals = data.pendingBalances || [];
-    const targetBalCount = Math.max(7, upcoming.length);
-    const pendingBals = allPendingBals.slice(0, targetBalCount);
-    if (balCountBadge) balCountBadge.textContent = allPendingBals.length > pendingBals.length
-      ? `${pendingBals.length} / ${allPendingBals.length} ${currentLang === 'en' ? 'Customers' : 'Müşteri'}`
-      : `${pendingBals.length} ${currentLang === 'en' ? (pendingBals.length === 1 ? 'Customer' : 'Customers') : 'Müşteri'}`;
+    const pendingBals = data.pendingBalances || [];
+    if (balCountBadge) balCountBadge.textContent = `${pendingBals.length} ${currentLang === 'en' ? (pendingBals.length === 1 ? 'Customer' : 'Customers') : 'Müşteri'}`;
 
     if (balListBox) {
       balListBox.innerHTML = '';
@@ -9924,7 +9920,136 @@ function syncSaleItemRowsToHidden(recalcTotal = false) {
   }
 }
 
+function bootGoldFrom(text) {
+  const space = text.lastIndexOf(' ');
+  if (space > 0) return space + 1;
+  if (text.length > 4 && text.toLowerCase().endsWith('lite')) return text.length - 4;
+  return text.length;
+}
+
+function paintBootIntro(name, sub) {
+  const nameEl = document.getElementById('boot-intro-name');
+  const subEl = document.getElementById('boot-intro-sub');
+  if (!nameEl || !subEl) return 4000;
+  const step = 190;
+  const fly = 550;
+  const lead = 800;
+  const nameChars = Array.from(name);
+  const subChars = Array.from(sub);
+  const nameGold = bootGoldFrom(name);
+  const line2Start = lead + Math.max(0, nameChars.length - 1) * step + fly + 280;
+  const assembled = (subChars.length
+    ? line2Start + (subChars.length - 1) * step
+    : lead + Math.max(0, nameChars.length - 1) * step) + fly + 350;
+  const total = nameChars.length + subChars.length;
+  const fallStep = 210;
+  const place = (el, chars, goldFrom, timeAt) => {
+    el.textContent = '';
+    chars.forEach((ch, i) => {
+      const span = document.createElement('span');
+      if (i >= goldFrom) span.className = 'boot-gold';
+      span.textContent = ch === ' ' ? '\u00a0' : ch;
+      const order = timeAt(i);
+      span.style.setProperty('--sx', `${Math.random() * 90 - 45}vw`);
+      span.style.setProperty('--sy', `${Math.random() * 80 - 40}vh`);
+      span.style.setProperty('--sr', `${Math.random() * 80 - 40}deg`);
+      span.style.setProperty('--fx', `${Math.random() * 36 - 18}vw`);
+      span.style.setProperty('--fr', `${Math.random() * 120 - 60}deg`);
+      span.style.setProperty('--in', String(order.in));
+      span.style.setProperty('--out', String(assembled + (total - 1 - order.index) * fallStep));
+      el.appendChild(span);
+    });
+  };
+  place(nameEl, nameChars, nameGold, (i) => ({ in: lead + i * step, index: i }));
+  place(subEl, subChars, 0, (i) => ({ in: line2Start + i * step, index: nameChars.length + i }));
+  return assembled + Math.max(0, total - 1) * fallStep + 1000;
+}
+
+async function startBootIntro() {
+  const root = document.getElementById('boot-intro');
+  if (!root) return;
+  try {
+    await Promise.race([
+      loadStoreSettingsFromDB(),
+      new Promise((resolve) => setTimeout(resolve, 500))
+    ]);
+  } catch (_) {}
+  const name = String((storeSettings && storeSettings.name) || 'AykarLite').trim() || 'AykarLite';
+  let sub = String((storeSettings && storeSettings.sub) || '').trim();
+  if (sub && name.toLowerCase().includes(sub.toLowerCase())) sub = '';
+  const removeAt = paintBootIntro(name, sub);
+  window.setTimeout(() => {
+    root.remove();
+    startNewYearSnow();
+  }, removeAt);
+}
+
+function newYearSnowSeason() {
+  const month = new Date().getMonth();
+  return month === 11 || month === 0;
+}
+
+function startNewYearSnow() {
+  if (!newYearSnowSeason() || document.getElementById('newyear-snow')) return;
+  const canvas = document.createElement('canvas');
+  canvas.id = 'newyear-snow';
+  document.body.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+  const flakes = [];
+  const resize = () => {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  };
+  resize();
+  window.addEventListener('resize', resize);
+  const count = Math.max(68, Math.min(110, Math.round(window.innerWidth / 16)));
+  for (let i = 0; i < count; i++) {
+    flakes.push({
+      x: Math.random() * canvas.width,
+      y: Math.random() * canvas.height,
+      r: 1.8 + Math.random() * 1.8,
+      s: 0.7 + Math.random() * 1.1,
+      w: Math.random() * Math.PI * 2,
+      a: 0.72 + Math.random() * 0.28
+    });
+  }
+  let running = true;
+  const draw = () => {
+    if (!running) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    flakes.forEach((flake) => {
+      flake.y += flake.s;
+      flake.x += Math.sin(flake.w + flake.y * 0.008) * 0.4;
+      if (flake.y > canvas.height + 6) {
+        flake.y = -6;
+        flake.x = Math.random() * canvas.width;
+      }
+      ctx.fillStyle = `rgba(255,255,255,${flake.a})`;
+      ctx.beginPath();
+      ctx.arc(flake.x, flake.y, flake.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    requestAnimationFrame(draw);
+  };
+  draw();
+  const burst = () => {
+    if (!newYearSnowSeason()) {
+      running = false;
+      window.removeEventListener('resize', resize);
+      canvas.remove();
+      return;
+    }
+    canvas.classList.add('is-on');
+    window.setTimeout(() => {
+      canvas.classList.remove('is-on');
+      window.setTimeout(burst, 300000);
+    }, 300000);
+  };
+  burst();
+}
+
 window.addEventListener('DOMContentLoaded', () => {
+  try { startBootIntro(); } catch (e) { console.error(e); }
   try { initNav(); } catch (e) { console.error('initNav error:', e); }
   try { initSidebar(); } catch (e) { console.error('initSidebar error:', e); }
   try { loadStoreSettingsFromDB(); } catch (e) { console.error(e); }
