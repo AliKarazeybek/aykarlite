@@ -78,7 +78,7 @@ body {
   flex-direction: column;
   flex-shrink: 0;
   z-index: 20;
-  overflow-x: hidden;
+  overflow: visible;
   transition: width 0.2s ease, background-color 0.2s, border-color 0.2s;
 }
 
@@ -87,12 +87,12 @@ body {
 }
 
 .brand {
-  padding: 14px 10px 12px 10px;
+  padding: 10px 8px 8px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 0;
   border-bottom: 1px solid var(--border-color);
   cursor: pointer;
   position: relative;
@@ -159,10 +159,7 @@ body {
 }
 
 .brand-text {
-  overflow: hidden;
-  min-width: 0;
-  transition: opacity 0.2s;
-  text-align: center;
+  display: none !important; /* Logo only — store name already in title bar */
 }
 
 .sidebar.collapsed .brand {
@@ -845,9 +842,60 @@ body {
 
 .dash-sync-body {
   flex: 1 1 auto;
-  min-height: 0;
-  max-height: 340px;
+  /* Busy showroom: ~10 delivery rows / balance cards visible without feeling cramped */
+  min-height: 520px;
+  max-height: min(68vh, 640px);
   overflow: auto;
+}
+#dash-pending-balances-list {
+  gap: 7px !important;
+  padding-top: 8px !important;
+  padding-bottom: 8px !important;
+}
+.dash-sync-body .data-table th,
+.dash-sync-body .data-table td {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+/* Hide scrollbars in frames/forms/modals — wheel/trackpad scroll still works */
+.hide-scrollbar,
+.dash-sync-body,
+.modal-body,
+.modal-box,
+.table-container,
+.view-section,
+.content-area,
+#content-area,
+.nav-menu,
+.sidebar-nav,
+#petty-inflows-list,
+#sale-item-rows,
+#sale-stock-results,
+#deliv-sale-results,
+#stock-movements-list {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.hide-scrollbar::-webkit-scrollbar,
+.dash-sync-body::-webkit-scrollbar,
+.modal-body::-webkit-scrollbar,
+.modal-box::-webkit-scrollbar,
+.table-container::-webkit-scrollbar,
+.view-section::-webkit-scrollbar,
+.content-area::-webkit-scrollbar,
+#content-area::-webkit-scrollbar,
+.nav-menu::-webkit-scrollbar,
+.sidebar-nav::-webkit-scrollbar,
+#petty-inflows-list::-webkit-scrollbar,
+#sale-item-rows::-webkit-scrollbar,
+#sale-stock-results::-webkit-scrollbar,
+#deliv-sale-results::-webkit-scrollbar,
+#stock-movements-list::-webkit-scrollbar {
+  width: 0 !important;
+  height: 0 !important;
+  display: none !important;
+  background: transparent !important;
 }
 
 /* Clock */
@@ -1154,6 +1202,84 @@ body {
 
 .btn-secondary:hover {
   background-color: var(--bg-card-hover);
+}
+
+/* Expenses toolbar — one baseline height for search/select/buttons */
+.expenses-toolbar {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.expenses-toolbar-left,
+.expenses-toolbar-actions,
+.expenses-date-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 36px;
+}
+.expenses-toolbar-left {
+  flex: 1 1 280px;
+  min-width: 240px;
+}
+.expenses-toolbar-actions {
+  flex: 0 1 auto;
+  margin-left: auto;
+}
+.expenses-toolbar .search-input,
+.expenses-toolbar .filter-select,
+.expenses-toolbar .expenses-tool-btn,
+.expenses-toolbar .expenses-date-range .form-input {
+  height: 36px;
+  box-sizing: border-box;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.2;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 0 14px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.expenses-toolbar .search-input {
+  width: min(260px, 100%);
+  font-weight: 500;
+  justify-content: flex-start;
+}
+.expenses-toolbar .filter-select {
+  min-width: 130px;
+  font-weight: 600;
+  padding-right: 28px;
+}
+.expenses-toolbar .expenses-date-range .form-input {
+  width: 118px;
+  font-weight: 500;
+  font-size: 11.5px;
+  padding: 0 8px;
+}
+.expenses-toolbar .expenses-date-range span {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 34px;
+}
+.expenses-toolbar .expenses-tool-pdf {
+  border-color: rgba(37, 99, 235, 0.35);
+  color: var(--accent-blue);
+}
+.expenses-toolbar .expenses-tool-excel {
+  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--accent-green);
+}
+.expenses-toolbar .expenses-tool-inflow {
+  background: #16a34a;
+  border: none;
+  box-shadow: 0 2px 6px rgba(22, 163, 74, 0.3);
+}
+.expenses-toolbar .expenses-tool-inflow:hover {
+  background: #15803d;
 }
 
 /* Data Table */
@@ -1493,6 +1619,319 @@ body {
 .app-dialog-icon.warning {
   background: rgba(245, 158, 11, 0.14);
   color: #d97706;
+}
+
+/* Centered Result Feedback Modal (save / update / delete) */
+.result-feedback-overlay {
+  display: none !important;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(4px);
+  z-index: 12000 !important;
+}
+.result-feedback-overlay.active {
+  display: flex !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+.result-feedback-box {
+  width: min(340px, 90vw);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  padding: 28px 22px 20px;
+  text-align: center;
+  animation: resultBoxIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes resultBoxIn {
+  from { transform: scale(0.86) translateY(12px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
+}
+.result-feedback-anim {
+  width: 78px;
+  height: 78px;
+  margin: 0 auto 16px;
+  position: relative;
+}
+.result-feedback-title {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text-main);
+  letter-spacing: -0.2px;
+  margin-bottom: 6px;
+}
+.result-feedback-msg {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  line-height: 1.45;
+  min-height: 1.2em;
+  margin-bottom: 18px;
+  word-break: break-word;
+}
+.result-feedback-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+}
+.result-feedback-ok {
+  min-width: 132px;
+  padding: 9px 22px;
+  font-weight: 800;
+  border-radius: 10px;
+  margin: 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.result-feedback-overlay.is-success .result-feedback-ok {
+  background: #16a34a;
+  border-color: #15803d;
+}
+.result-feedback-overlay.is-error .result-feedback-ok {
+  background: #dc2626;
+  border-color: #b91c1c;
+}
+.result-feedback-overlay.is-deleted .result-feedback-ok {
+  background: #dc2626;
+  border-color: #b91c1c;
+}
+.result-feedback-overlay.is-updated .result-feedback-ok {
+  background: #2563eb;
+  border-color: #1d4ed8;
+}
+
+/* Sequence: ring draws first → then check / X pops in */
+.result-svg {
+  width: 88px;
+  height: 88px;
+  display: block;
+  margin: 0 auto;
+  overflow: visible;
+}
+.result-svg .track {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.28);
+  stroke-width: 3;
+}
+.result-svg .ring {
+  fill: none;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-dasharray: 157;
+  stroke-dashoffset: 157;
+  transform-origin: 26px 26px;
+  transform: rotate(-90deg);
+  animation: resultRingDraw 0.7s cubic-bezier(0.65, 0, 0.45, 1) forwards;
+}
+.result-svg .disc {
+  transform-origin: 26px 26px;
+  transform: scale(0);
+  opacity: 0;
+  animation: resultDiscIn 0.28s ease-out 0.68s forwards;
+}
+.result-svg .mark {
+  fill: none;
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 50;
+  stroke-dashoffset: 50;
+  opacity: 0;
+  animation: resultMarkDraw 0.4s cubic-bezier(0.65, 0, 0.45, 1) 0.78s forwards;
+}
+.result-svg.success .ring,
+.result-svg.success .mark { stroke: #16a34a; }
+.result-svg.success .disc { fill: rgba(22, 163, 74, 0.14); }
+.result-svg.error .ring,
+.result-svg.error .mark { stroke: #dc2626; }
+.result-svg.error .disc { fill: rgba(220, 38, 38, 0.14); }
+.result-svg.updated .ring,
+.result-svg.updated .mark { stroke: #2563eb; }
+.result-svg.updated .disc { fill: rgba(37, 99, 235, 0.14); }
+.result-svg.deleted .ring { stroke: #dc2626; }
+.result-svg.deleted .disc { fill: rgba(220, 38, 38, 0.14); }
+
+@keyframes resultRingDraw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes resultDiscIn {
+  from { transform: scale(0.6); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+@keyframes resultMarkDraw {
+  0% { stroke-dashoffset: 50; opacity: 0; }
+  15% { opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 1; }
+}
+
+.result-trash-icon {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 auto;
+  animation: resultTrashRing 0.7s cubic-bezier(0.65, 0, 0.45, 1) forwards,
+             resultTrashPop 0.35s cubic-bezier(0.16, 1, 0.3, 1) 0.72s both;
+}
+.result-trash-icon svg {
+  width: 34px;
+  height: 34px;
+  opacity: 0;
+  animation: resultTrashIconIn 0.35s ease-out 0.75s forwards;
+}
+@keyframes resultTrashRing {
+  0% { border-color: transparent; box-shadow: inset 0 0 0 0 rgba(220, 38, 38, 0); }
+  100% { border-color: #dc2626; box-shadow: inset 0 0 0 0 rgba(220, 38, 38, 0); }
+}
+@keyframes resultTrashPop {
+  from { transform: scale(0.92); }
+  to { transform: scale(1); }
+}
+@keyframes resultTrashIconIn {
+  from { opacity: 0; transform: scale(0.5) rotate(-12deg); }
+  to { opacity: 1; transform: scale(1) rotate(0deg); }
+}
+
+/* Download progress modal — ring fills by %, then check */
+.download-progress-overlay {
+  display: none !important;
+  align-items: center;
+  justify-content: center;
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(4px);
+  z-index: 12010 !important;
+}
+.download-progress-overlay.active {
+  display: flex !important;
+}
+.download-progress-box {
+  width: min(320px, 90vw);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  padding: 28px 22px 22px;
+  text-align: center;
+  animation: resultBoxIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.download-progress-ring-wrap {
+  position: relative;
+  width: 120px;
+  height: 120px;
+  margin: 0 auto 16px;
+}
+.download-progress-svg {
+  width: 120px;
+  height: 120px;
+  transform: rotate(-90deg);
+}
+.download-progress-track {
+  fill: none;
+  stroke: rgba(148, 163, 184, 0.28);
+  stroke-width: 8;
+}
+.download-progress-fill {
+  fill: none;
+  stroke: #16a34a;
+  stroke-width: 8;
+  stroke-linecap: round;
+  stroke-dasharray: 326.73;
+  stroke-dashoffset: 326.73;
+  transition: stroke-dashoffset 0.12s linear, stroke 0.25s ease;
+}
+.download-progress-overlay.is-error .download-progress-fill {
+  stroke: #dc2626;
+}
+.download-progress-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.download-progress-pct {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--text-main);
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+}
+.download-progress-check {
+  width: 46px;
+  height: 46px;
+  opacity: 0;
+  transform: scale(0.5);
+}
+.download-progress-overlay.is-done .download-progress-check {
+  animation: dlCheckIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.download-progress-check .ring {
+  fill: none;
+  stroke: #16a34a;
+  stroke-width: 2.5;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: resultRingDraw 0.35s ease forwards;
+}
+.download-progress-check .mark {
+  fill: none;
+  stroke: #16a34a;
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+  animation: resultMarkDraw 0.35s ease 0.2s forwards;
+}
+.download-progress-overlay.is-error .download-progress-check .ring,
+.download-progress-overlay.is-error .download-progress-check .mark {
+  stroke: #dc2626;
+}
+@keyframes dlCheckIn {
+  to { opacity: 1; transform: scale(1); }
+}
+.download-progress-title {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-bottom: 6px;
+}
+.download-progress-msg {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  line-height: 1.4;
+  min-height: 1.2em;
+  word-break: break-word;
+  margin-bottom: 14px;
+}
+.download-progress-actions {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+.download-progress-ok {
+  min-width: 132px;
+  padding: 9px 22px;
+  font-weight: 800;
+  border-radius: 10px;
+  background: #16a34a;
+  border-color: #15803d;
+}
+.download-progress-overlay.is-error .download-progress-ok {
+  background: #dc2626;
+  border-color: #b91c1c;
 }
 
 /* Toast (Top-Right below topbar so it never covers profile pill) */
@@ -2451,13 +2890,14 @@ body.dark-theme .sidebar-footer .version-tag {
   color: #f8fafc !important;
 }
 
-/* Sidebar Remote PC Online Row (right above AykarLite badge) */
+/* Sidebar Remote Devices — icons only (details on click) */
 .sidebar-remote-pc-btn {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
   border-radius: 8px;
   border: 1px solid var(--border-color);
   background: var(--bg-main);
@@ -2476,39 +2916,86 @@ body.dark-theme .sidebar-footer .version-tag {
   background: rgba(16, 185, 129, 0.07);
   color: #047857;
 }
-.sidebar-remote-dot {
-  width: 8px;
-  height: 8px;
+.sidebar-remote-icons {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 18px;
+  flex-wrap: wrap;
+}
+.sidebar-remote-device-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: #94a3b8;
+  position: relative;
+}
+.sidebar-remote-pc-btn.is-online .sidebar-remote-device-icon {
+  color: #10b981;
+}
+.sidebar-remote-device-icon svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sidebar-remote-device-icon::after {
+  content: '';
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: #94a3b8;
-  flex-shrink: 0;
+  border: 1.5px solid var(--bg-main);
 }
-.sidebar-remote-pc-btn.is-online .sidebar-remote-dot {
+.sidebar-remote-pc-btn.is-online .sidebar-remote-device-icon::after {
   background: #10b981;
   animation: remoteDotPulse 2s ease-in-out infinite;
+}
+.sidebar-remote-empty {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  letter-spacing: 0.2px;
+  line-height: 1.2;
+  opacity: 0.9;
+  white-space: nowrap;
 }
 @keyframes remoteDotPulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
   50%      { box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
 }
-.sidebar.collapsed .sidebar-remote-label {
-  display: none;
-}
 .sidebar.collapsed .sidebar-remote-pc-btn {
   justify-content: center;
   padding: 7px 0;
 }
+.sidebar.collapsed .sidebar-remote-empty {
+  font-size: 9px;
+}
 .remote-pc-popover {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
-  width: 162px;
+  position: fixed;
+  width: 220px;
+  max-width: calc(100vw - 16px);
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
   padding: 10px 10px;
-  z-index: 9999;
+  z-index: 10050;
+  overflow: visible;
+}
+body.dark-theme .remote-pc-popover {
+  background: #1e293b;
+  border-color: rgba(148, 163, 184, 0.28);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
 }
 .remote-pc-pop-title {
   font-size: 11px;
@@ -2789,24 +3276,32 @@ body.dark-theme .sidebar-footer .version-tag {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: clamp(10px, 3vh, 18px);
   overflow: hidden;
   pointer-events: none;
+  padding: 12px;
+  box-sizing: border-box;
+  --boot-name-size: clamp(26px, 10.5vw, 72px);
+  --boot-mark-size: clamp(52px, 18vw, 86px);
 }
 
 .boot-intro-line {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
-  max-width: 92vw;
+  align-items: baseline;
+  max-width: 94vw;
+  white-space: nowrap;
+  width: max-content;
 }
 
 .boot-mark {
   position: relative;
-  width: 86px;
-  height: 86px;
+  width: var(--boot-mark-size);
+  height: var(--boot-mark-size);
   margin-bottom: 6px;
   animation: bootMark 1.35s ease both;
+  flex-shrink: 0;
 }
 
 .boot-mark b {
@@ -2818,10 +3313,10 @@ body.dark-theme .sidebar-footer .version-tag {
   background: #ffffff;
   color: #0f172a;
   font-family: "Segoe UI", system-ui, sans-serif;
-  font-size: 46px;
+  font-size: calc(var(--boot-mark-size) * 0.52);
   font-weight: 800;
-  border-radius: 22px;
-  box-shadow: inset 0 -8px 0 #f59e0b;
+  border-radius: calc(var(--boot-mark-size) * 0.26);
+  box-shadow: inset 0 calc(var(--boot-mark-size) * -0.09) 0 #f59e0b;
 }
 
 .boot-ring {
@@ -2847,9 +3342,10 @@ body.dark-theme .sidebar-footer .version-tag {
 
 #boot-intro .boot-intro-line span {
   display: inline-block;
+  flex-shrink: 0;
   font-family: "Segoe UI", system-ui, sans-serif;
   font-weight: 800;
-  font-size: 72px;
+  font-size: var(--boot-name-size);
   line-height: 1;
   color: #f8fafc;
   animation-name: bootIn, bootFall;
@@ -2864,11 +3360,18 @@ body.dark-theme .sidebar-footer .version-tag {
   color: #f59e0b;
 }
 
-.boot-intro-sub span {
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.28em;
-  text-transform: uppercase;
+#boot-intro .boot-intro-sub span {
+  font-size: var(--boot-name-size); /* same size as store name */
+  font-weight: 800;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+@media (max-width: 480px) {
+  #boot-intro {
+    --boot-name-size: clamp(22px, 8.2vw, 40px);
+    --boot-mark-size: clamp(48px, 16vw, 64px);
+  }
 }
 
 @keyframes bootIn {

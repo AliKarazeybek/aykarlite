@@ -10,7 +10,7 @@
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=6.0">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon-256.png?v=5">
   <link rel="manifest" href="/manifest.json">
-  <link rel="stylesheet" href="style.css?v=4.9">
+  <link rel="stylesheet" href="style.css?v=5.11">
 </head>
 <body>
   <div id="boot-intro" aria-hidden="true">
@@ -246,9 +246,10 @@
     <div class="sidebar-footer">
       <!-- Live Remote PC Status (Host PC Only, stacked directly above AykarLite badge) -->
       <div class="remote-pc-wrap host-only-section" id="header-remote-pc-wrap" style="position: relative; width: 100%;">
-        <button type="button" class="sidebar-remote-pc-btn" id="header-remote-pc-btn" onclick="toggleRemotePcPopover(event)" title="Bağlı Mağaza Bilgisayarları" data-i18n-title="remote_pc_title">
-          <span class="sidebar-remote-dot" id="header-remote-pc-dot"></span>
-          <span class="sidebar-remote-label" id="header-remote-pc-label">0 PC Online</span>
+        <button type="button" class="sidebar-remote-pc-btn" id="header-remote-pc-btn" onclick="toggleRemotePcPopover(event)" title="Bağlı cihazlar" data-i18n-title="remote_pc_title" aria-label="Bağlı cihazlar">
+          <span class="sidebar-remote-icons" id="header-remote-pc-icons" aria-hidden="true">
+            <span class="sidebar-remote-empty">No device</span>
+          </span>
         </button>
         <div class="remote-pc-popover sidebar-remote-popover" id="header-remote-pc-popover" style="display: none;">
           <div class="remote-pc-pop-title" id="remote-pc-pop-title">Store Network PCs</div>
@@ -385,7 +386,7 @@
           <div class="table-container" style="border: 2px solid #2563eb; border-radius: 12px; box-shadow: 0 3px 10px rgba(37, 99, 235, 0.06); overflow: hidden; display: flex; flex-direction: column; height: 100%;">
             <div class="table-toolbar" style="background: rgba(37, 99, 235, 0.06); border-bottom: 1.5px solid rgba(37, 99, 235, 0.2); display: flex; justify-content: space-between; align-items: center;">
               <span style="font-weight: 800; color: #1d4ed8; font-size: 14px;" data-i18n="recent_sales_title">🛒 Son Satışlar & Makbuzlar</span>
-              <button type="button" class="btn-primary" style="background: #16a34a; border: none; color: #fff; box-shadow: 0 2px 6px rgba(22, 163, 74, 0.28);" onclick="openNewSaleModal()" data-i18n="add_new_sale_btn">+ Yeni Satış Ekle</button>
+              <button type="button" id="dash-btn-new-sale" class="btn-primary" style="background: #16a34a; border: none; color: #fff; box-shadow: 0 2px 6px rgba(22, 163, 74, 0.28);" onclick="openNewSaleModal()" data-i18n="add_new_sale_btn">+ Yeni Satış Ekle</button>
             </div>
             <div style="flex: 1; overflow-x: auto;">
               <table class="data-table">
@@ -573,9 +574,12 @@
 
           <!-- Right: Expenses -->
           <div class="table-container">
-            <div class="table-toolbar" style="background: rgba(239, 68, 68, 0.05); border-bottom: 1.5px solid var(--border-color);">
-              <span style="font-weight: 800; color: var(--accent-red); font-size: 13px;" data-i18n="daily_title_expenses">💸 Günün Harcamaları (Petty Cash)</span>
-              <span id="daily-list-expense-total" style="font-weight: 800; color: var(--accent-red); font-size: 13px;">₦ 0</span>
+            <div class="table-toolbar" style="background: rgba(239, 68, 68, 0.05); border-bottom: 1.5px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-weight: 800; color: var(--accent-red); font-size: 13px;" data-i18n="daily_title_expenses">💸 Günün Harcamaları (Petty Cash)</span>
+                <span id="daily-list-expense-total" style="font-weight: 800; color: var(--accent-red); font-size: 13px;">₦ 0</span>
+              </div>
+              <button type="button" class="btn-primary" onclick="openNewExpenseModal()" style="background: #dc2626; border: none; color: #fff; font-size: 12px; font-weight: 700; padding: 6px 12px; box-shadow: 0 2px 6px rgba(220, 38, 38, 0.28);" data-i18n="add_expense_btn">+ Masraf Ekle</button>
             </div>
             <table class="data-table">
               <thead>
@@ -718,34 +722,24 @@
         <div style="display: grid; grid-template-columns: 2.1fr 1fr; gap: 16px;">
           <!-- Left Main Container: Expenses List with Toolbar -->
           <div class="table-container">
-            <div class="table-toolbar sticky-toolbar" style="flex-wrap: wrap; gap: 8px;">
-              <div style="display: flex; gap: 8px; align-items: center; flex: 1; min-width: 260px; flex-wrap: wrap;">
+            <div class="table-toolbar sticky-toolbar expenses-toolbar">
+              <div class="expenses-toolbar-left">
                 <input type="text" id="expenses-search" class="search-input" placeholder="Açıklama, Kategori veya Personel Ara..." data-i18n-placeholder="search_placeholder_expenses" oninput="loadExpenses()">
-                
-                <!-- Period Filter -->
                 <select id="expenses-period-filter" class="filter-select" onchange="handleExpensePeriodChange()">
                   <option value="month" data-i18n="opt_this_month">This Month</option>
                   <option value="today" data-i18n="opt_today">Bugün</option>
                   <option value="custom" data-i18n="opt_custom_date">Tarih Aralığı Seç...</option>
                 </select>
-
-                <!-- Custom Date Inputs (hidden by default) -->
-                <div id="expenses-date-range-box" style="display: none; align-items: center; gap: 4px;">
-                  <input type="text" id="exp-start-date" class="form-input" style="width: 112px; padding: 4px 6px; font-size: 11px;" placeholder="Başlangıç (GG.AA.YYYY)" data-i18n-placeholder="exp_start_date_ph" value="" onchange="loadExpenses()">
-                  <span style="font-size: 11px; color: var(--text-muted);">-</span>
-                  <input type="text" id="exp-end-date" class="form-input" style="width: 112px; padding: 4px 6px; font-size: 11px;" placeholder="Bitiş (GG.AA.YYYY)" data-i18n-placeholder="exp_end_date_ph" value="" onchange="loadExpenses()">
+                <div id="expenses-date-range-box" class="expenses-date-range" style="display: none;">
+                  <input type="text" id="exp-start-date" class="form-input" placeholder="Başlangıç (GG.AA.YYYY)" data-i18n-placeholder="exp_start_date_ph" value="" onchange="loadExpenses()">
+                  <span>-</span>
+                  <input type="text" id="exp-end-date" class="form-input" placeholder="Bitiş (GG.AA.YYYY)" data-i18n-placeholder="exp_end_date_ph" value="" onchange="loadExpenses()">
                 </div>
               </div>
-
-              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                <button type="button" class="btn-secondary" style="padding: 6px 11px; font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; border-color: rgba(37, 99, 235, 0.35); color: var(--accent-blue); white-space: nowrap;" onclick="exportExpensesPDF()">
-                  <span data-i18n="btn_export_pdf">&#128196; PDF Raporu İndir</span>
-                </button>
-                <button type="button" class="btn-secondary" style="padding: 6px 11px; font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; border-color: rgba(16, 185, 129, 0.35); color: var(--accent-green); white-space: nowrap;" onclick="exportExpensesExcel()">
-                  <span data-i18n="btn_export_excel">&#128202; Excel (.xlsx) İndir</span>
-                </button>
-                <button class="btn-primary" onclick="openNewExpenseModal()" style="font-size: 12px;" data-i18n="btn_new_expense">+ Harcama Ekle</button>
-                <button type="button" class="btn-primary" onclick="openBudgetInflowModal()" style="background: #16a34a; font-size: 12px; border: none; box-shadow: 0 2px 6px rgba(22, 163, 74, 0.3);" data-i18n="btn_inflow">+ Kasa Girişi</button>
+              <div class="expenses-toolbar-actions">
+                <button type="button" class="btn-secondary expenses-tool-btn expenses-tool-pdf" onclick="exportExpensesPDF()" data-i18n="btn_export_pdf">📄 PDF İndir</button>
+                <button type="button" class="btn-secondary expenses-tool-btn expenses-tool-excel" onclick="exportExpensesExcel()" data-i18n="btn_export_excel">📊 Excel İndir</button>
+                <button type="button" class="btn-primary expenses-tool-btn" onclick="openNewExpenseModal()" data-i18n="btn_new_expense">+ Harcama Ekle</button>
               </div>
             </div>
 
@@ -766,9 +760,9 @@
 
           <!-- Right Side Panel: Real Accounting Kasa & Bütçe Status -->
           <div class="table-container">
-            <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center;">
+            <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
               <span style="font-weight: 800; color: var(--text-main); font-size: 13.5px;" data-i18n="store_cash_budget">🏪 Mağaza Kasa & Bütçe Durumu</span>
-              <button class="btn-secondary" onclick="openBudgetInflowModal()" style="font-size: 11px; padding: 3px 8px; font-weight: 700; color: #16a34a; border-color: #16a34a;" data-i18n="btn_add_budget">+ Set Budget</button>
+              <button type="button" class="btn-primary expenses-tool-inflow" onclick="openBudgetInflowModal()" style="height: 34px; padding: 0 12px; font-size: 12px; font-weight: 700; white-space: nowrap; background: #16a34a; border: none; box-shadow: 0 2px 6px rgba(22, 163, 74, 0.3);" data-i18n="btn_inflow">+ Kasa Girişi</button>
             </div>
             
             <div style="padding: 16px; display: flex; flex-direction: column; gap: 12px;">
@@ -1365,7 +1359,8 @@
                 <option value="CANCELLED" data-i18n="db_opt_cancelled">🚫 İptal Edilenler</option>
               </select>
             </div>
-            <div style="display: flex; gap: 8px; align-items: center;">
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+              <button class="btn-primary" onclick="openNewDeliveryModal()" data-i18n="add_delivery_btn">+ Yeni Teslimat Planla</button>
               <button class="btn-primary" onclick="printDeliveryBalanceReport()" style="background: #1e3a8a; border: none; font-size: 12px;" data-i18n="db_btn_pdf">📄 PDF Raporu İndir</button>
               <button class="btn-primary" onclick="exportDeliveryBalanceExcel()" style="background: #16a34a; border: none; font-size: 12px;" data-i18n="db_btn_excel">📊 Excel (.xlsx) İndir</button>
             </div>
@@ -3618,9 +3613,41 @@
     </div>
   </div>
 
+  <!-- Result Feedback Modal (centered success / error / deleted) -->
+  <div class="modal-overlay result-feedback-overlay" id="modal-result-feedback" style="z-index: 12000;" onclick="if(event.target===this)closeResultModal()">
+    <div class="result-feedback-box" role="alertdialog" aria-modal="true" aria-labelledby="result-feedback-title">
+      <div class="result-feedback-anim" id="result-feedback-anim" aria-hidden="true"></div>
+      <div class="result-feedback-title" id="result-feedback-title">Kaydedildi</div>
+      <div class="result-feedback-msg" id="result-feedback-msg"></div>
+      <div class="result-feedback-actions">
+        <button type="button" class="btn-primary result-feedback-ok" id="result-feedback-ok" onclick="closeResultModal()">Tamam</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Download Progress Modal (circle % → check) -->
+  <div class="modal-overlay download-progress-overlay" id="modal-download-progress" style="z-index: 12010;">
+    <div class="download-progress-box" role="alertdialog" aria-modal="true" aria-labelledby="download-progress-title">
+      <div class="download-progress-ring-wrap">
+        <svg class="download-progress-svg" viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="download-progress-track" cx="60" cy="60" r="52"></circle>
+          <circle class="download-progress-fill" id="download-progress-fill" cx="60" cy="60" r="52"></circle>
+        </svg>
+        <div class="download-progress-center" id="download-progress-center">
+          <span class="download-progress-pct" id="download-progress-pct">0%</span>
+        </div>
+      </div>
+      <div class="download-progress-title" id="download-progress-title">İndiriliyor</div>
+      <div class="download-progress-msg" id="download-progress-msg"></div>
+      <div class="download-progress-actions" id="download-progress-actions" style="display:none;">
+        <button type="button" class="btn-primary download-progress-ok" id="download-progress-ok" onclick="closeDownloadProgressModal()">Tamam</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=8.7"></script>
+  <script src="app.js?v=8.36"></script>
 </body>
 </html>

@@ -42,10 +42,18 @@ function findChromiumBrowser() {
 }
 
 function sanitizePdfFilename(name) {
-  let clean = String(name || 'AykarLite_Document.pdf')
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .replace(/_+/g, '_');
+  // Keep readable names (spaces + dots). Only strip Windows-illegal characters.
+  let clean = String(name || 'AykarLite Document.pdf')
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/_+/g, ' ')
+    .trim();
+  if (!clean) clean = 'AykarLite Document.pdf';
   if (!clean.toLowerCase().endsWith('.pdf')) clean += '.pdf';
+  if (clean.length > 180) {
+    const ext = '.pdf';
+    clean = clean.slice(0, 180 - ext.length).trim() + ext;
+  }
   return clean;
 }
 

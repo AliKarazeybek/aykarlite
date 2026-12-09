@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFile } = require('node:child_process');
 
 const APP_DIR = __dirname;
 const DEFAULT_PNG = path.join(APP_DIR, 'public', 'app-icon.png');
@@ -11,6 +11,7 @@ const CUSTOM_ICO = path.join(APP_DIR, 'app_icon_custom.ico');
 const FAVICON_ICO = path.join(APP_DIR, 'public', 'favicon.ico');
 const BUILD_SCRIPT = path.join(APP_DIR, 'build_icon.ps1');
 const SHORTCUT_SCRIPT = path.join(APP_DIR, 'update_desktop_shortcut.ps1');
+const BRAND_STAMP = path.join(APP_DIR, '.brand_stamp');
 const DEFAULT_COPIES = [
   DEFAULT_ICO,
   path.join(APP_DIR, 'app.ico'),
@@ -18,24 +19,54 @@ const DEFAULT_COPIES = [
   FAVICON_ICO
 ];
 
-function runPs(script, args) {
-  execFileSync('powershell.exe', [
-    '-NoProfile',
-    '-ExecutionPolicy', 'Bypass',
-    '-File', script,
-    ...args
-  ], { windowsHide: true, stdio: 'pipe' });
+function runPsAsync(script, args) {
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', script,
+      ...args
+    ], { windowsHide: true, windowsVerbatimArguments: false, timeout: 60000 }, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
 }
 
-function buildIcon(mode, outIco, extra) {
+function brandFingerprint(settings) {
+  const name = String((settings && settings.store_name) || 'AykarLite').trim() || 'AykarLite';
+  const logo = String((settings && settings.store_logo) || 'A').trim();
+  const image = String((settings && settings.store_logo_image) || '');
+  return [
+    name,
+    logo,
+    String(image.length),
+    image.slice(0, 24),
+    image.slice(-32)
+  ].join('|');
+}
+
+function readStamp() {
+  try {
+    return fs.readFileSync(BRAND_STAMP, 'utf8').trim();
+  } catch (_) {
+    return '';
+  }
+}
+
+function writeStamp(fp) {
+  try { fs.writeFileSync(BRAND_STAMP, fp, 'utf8'); } catch (_) {}
+}
+
+async function buildIcon(mode, outIco, extra) {
   const args = ['-Mode', mode, '-OutIco', outIco];
   if (extra && extra.text) args.push('-Text', extra.text);
   if (extra && extra.sourcePng) args.push('-SourcePng', extra.sourcePng);
-  runPs(BUILD_SCRIPT, args);
+  await runPsAsync(BUILD_SCRIPT, args);
 }
 
-function ensureDefaultIcons() {
-  buildIcon('Default', DEFAULT_ICO, { sourcePng: DEFAULT_PNG });
+async function ensureDefaultIcons() {
+  await buildIcon('Default', DEFAULT_ICO, { sourcePng: DEFAULT_PNG });
   for (const dest of DEFAULT_COPIES) {
     if (dest !== DEFAULT_ICO) fs.copyFileSync(DEFAULT_ICO, dest);
   }
@@ -43,21 +74,21 @@ function ensureDefaultIcons() {
   return LIVE_ICO;
 }
 
-function writeLetterIcon(letter) {
+async function writeLetterIcon(letter) {
   const text = String(letter || 'A').trim().slice(0, 16) || 'A';
-  buildIcon('Letter', CUSTOM_ICO, { text });
+  await buildIcon('Letter', CUSTOM_ICO, { text });
   fs.copyFileSync(CUSTOM_ICO, FAVICON_ICO);
   fs.copyFileSync(CUSTOM_ICO, LIVE_ICO);
   return LIVE_ICO;
 }
 
-function writeImageIcon(dataUrl) {
+async function writeImageIcon(dataUrl) {
   const match = String(dataUrl || '').match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
   if (!match) throw new Error('Logo image is not a supported image');
   const tmp = path.join(os.tmpdir(), `aykar-logo-${process.pid}.png`);
   fs.writeFileSync(tmp, Buffer.from(match[1], 'base64'));
   try {
-    buildIcon('Image', CUSTOM_ICO, { sourcePng: tmp });
+    await buildIcon('Image', CUSTOM_ICO, { sourcePng: tmp });
   } finally {
     try { fs.unlinkSync(tmp); } catch (_) {}
   }
@@ -66,8 +97,8 @@ function writeImageIcon(dataUrl) {
   return LIVE_ICO;
 }
 
-function syncDesktopShortcut(storeName, iconPath) {
-  runPs(SHORTCUT_SCRIPT, [
+async function syncDesktopShortcut(storeName, iconPath) {
+  await runPsAsync(SHORTCUT_SCRIPT, [
     '-StoreName', String(storeName || 'AykarLite'),
     '-IconPath', iconPath,
     '-AppDir', APP_DIR,
@@ -75,23 +106,52 @@ function syncDesktopShortcut(storeName, iconPath) {
   ]);
 }
 
-function applyInstalledBrand(settings) {
-  const name = String((settings && settings.store_name) || 'AykarLite').trim() || 'AykarLite';
-  const logo = String((settings && settings.store_logo) || 'A').trim() || 'A';
-  const image = String((settings && settings.store_logo_image) || '');
-  let iconPath;
-  if (image.startsWith('data:image/')) {
-    iconPath = writeImageIcon(image);
-  } else if (logo.toUpperCase() !== 'A') {
-    iconPath = writeLetterIcon(logo);
-  } else {
-    iconPath = ensureDefaultIcons();
-  }
-  syncDesktopShortcut(name, iconPath);
-  return { name, logo, iconPath };
+function resolveBrandLetter(storeName, storeLogo) {
+  const name = String(storeName || '').trim() || 'AykarLite';
+  const logo = String(storeLogo || '').trim();
+  const isDefaultName = /^aykar\s*lite$/i.test(name);
+  if (logo && logo.toUpperCase() !== 'A') return logo.slice(0, 16);
+  if (!isDefaultName) return (name.charAt(0) || 'A').toUpperCase();
+  return (logo || 'A').slice(0, 16) || 'A';
 }
 
-function applyInstalledBrandFromDb(db) {
+function resolveExistingIconPath() {
+  if (fs.existsSync(CUSTOM_ICO)) return CUSTOM_ICO;
+  if (fs.existsSync(LIVE_ICO)) return LIVE_ICO;
+  if (fs.existsSync(DEFAULT_ICO)) return DEFAULT_ICO;
+  return LIVE_ICO;
+}
+
+async function applyInstalledBrand(settings) {
+  const name = String((settings && settings.store_name) || 'AykarLite').trim() || 'AykarLite';
+  const image = String((settings && settings.store_logo_image) || '');
+  const logo = resolveBrandLetter(name, settings && settings.store_logo);
+  const fp = brandFingerprint({ store_name: name, store_logo: logo, store_logo_image: image });
+  const existingIcon = resolveExistingIconPath();
+
+  // Fast path: brand already synced — never block boot with PowerShell
+  if (readStamp() === fp && fs.existsSync(existingIcon)) {
+    return { name, logo, iconPath: existingIcon, skipped: true };
+  }
+
+  let iconPath;
+  if (image.startsWith('data:image/')) {
+    iconPath = await writeImageIcon(image);
+  } else if (!/^aykar\s*lite$/i.test(name) || String(logo).toUpperCase() !== 'A') {
+    iconPath = await writeLetterIcon(logo);
+  } else {
+    iconPath = await ensureDefaultIcons();
+  }
+  try {
+    await syncDesktopShortcut(name, iconPath);
+  } catch (e) {
+    console.warn('[Brand] Shortcut sync skipped:', e.message);
+  }
+  writeStamp(fp);
+  return { name, logo, iconPath, skipped: false };
+}
+
+async function applyInstalledBrandFromDb(db) {
   const read = (key) => {
     const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
     return row ? row.value : '';

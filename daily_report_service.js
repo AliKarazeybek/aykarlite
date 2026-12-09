@@ -658,9 +658,11 @@ function generateReportPrintHtml(report, lang = 'en', autoPrint = true) {
   }
 
   const nextVal = report.closing.closing_balance || 0;
-  const cleanDate = (report.date || '28.11.2026').replace(/[\.\/\\]/g, '_');
-  const storePrefix = (report.storeName || 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
-  const safeDocTitle = isEn ? `${storePrefix}_Daily_Closing_Report_${cleanDate}` : `${storePrefix}_Gun_Sonu_Kasa_Raporu_${cleanDate}`;
+  const cleanDate = String(report.date || '28.11.2026').replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ').replace(/\s+/g, ' ').trim();
+  const storePrefix = String(report.storeName || 'AykarLite').replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+  const safeDocTitle = isEn
+    ? `${storePrefix} - Daily Closing Report - ${cleanDate}`
+    : `${storePrefix} - Gun Sonu Kasa Raporu - ${cleanDate}`;
 
   const dayMap = {
     'Pazar': 'Sunday', 'Pazartesi': 'Monday', 'Salı': 'Tuesday', 'Çarşamba': 'Wednesday', 'Perşembe': 'Thursday', 'Cuma': 'Friday', 'Cumartesi': 'Saturday'

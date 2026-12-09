@@ -4,6 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
 const { fork } = require('node:child_process');
+const brandService = require('./brand_service');
 
 const APP_USER_MODEL_ID = 'com.turcomultilink.showroom.white.v4';
 
@@ -42,50 +43,18 @@ function getAppIconPath() {
   return path.join(__dirname, 'app.ico');
 }
 
-function syncDesktopShortcut(storeName = 'AykarLite', removeOldNames = []) {
-  if (process.platform !== 'win32') return;
+function syncDesktopShortcutFromSettings(settings) {
+  if (process.platform !== 'win32') return null;
   try {
-    const iconPath = getAppIconPath();
-    const cleanName = String(storeName || 'AykarLite').replace(/[\\/:*?"<>|]/g, '').trim() || 'AykarLite';
-    const primaryDesktop = app.getPath('desktop');
-    const otherDesktops = [
-      path.join(os.homedir(), 'Desktop'),
-      path.join(os.homedir(), 'OneDrive', 'Desktop')
-    ].filter(d => d && d.toLowerCase() !== String(primaryDesktop || '').toLowerCase());
-
-    // Remove duplicates from secondary desktop folders so only 1 icon ever appears
-    for (const dir of otherDesktops) {
-      if (!fs.existsSync(dir)) continue;
-      for (const nm of [cleanName, ...removeOldNames]) {
-        if (!nm) continue;
-        try {
-          const p = path.join(dir, `${nm}.lnk`);
-          if (fs.existsSync(p)) fs.unlinkSync(p);
-        } catch (_) {}
-      }
-    }
-
-    if (primaryDesktop && fs.existsSync(primaryDesktop)) {
-      for (const oldName of removeOldNames) {
-        if (!oldName || oldName.toLowerCase() === cleanName.toLowerCase()) continue;
-        try {
-          const oldPath = path.join(primaryDesktop, `${oldName}.lnk`);
-          if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-        } catch (_) {}
-      }
-      const lnkPath = path.join(primaryDesktop, `${cleanName}.lnk`);
-      shell.writeShortcutLink(lnkPath, 'create', {
-        target: process.execPath,
-        args: `"${__dirname}"`,
-        cwd: __dirname,
-        icon: iconPath,
-        iconIndex: 0,
-        description: cleanName,
-        appUserModelId: APP_USER_MODEL_ID
-      });
-    }
+    // Single branding path (letter/logo + one desktop shortcut). Avoids duplicate Electron vs Node icons.
+    return brandService.applyInstalledBrand({
+      store_name: settings && settings.store_name,
+      store_logo: settings && settings.store_logo,
+      store_logo_image: settings && settings.store_logo_image
+    });
   } catch (e) {
-    console.error('[Electron] syncDesktopShortcut error:', e.message);
+    console.error('[Electron] syncDesktopShortcutFromSettings error:', e.message);
+    return null;
   }
 }
 
@@ -125,18 +94,37 @@ function ensureServerRunning(callback) {
   });
 }
 
+function resolveNodeExecPath() {
+  const candidates = [
+    process.env.NODE_BINARY,
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'nodejs', 'node.exe'),
+    'C:\\Program Files\\nodejs\\node.exe'
+  ].filter(Boolean);
+  for (const p of candidates) {
+    try { if (fs.existsSync(p)) return p; } catch (_) {}
+  }
+  return process.execPath;
+}
+
 function spawnServerAndRetry(callback) {
   if (!serverProcess) {
     const serverScript = path.join(__dirname, 'server.js');
-    console.log('[Electron] Starting server.js automatically...');
+    const nodeExec = resolveNodeExecPath();
+    console.log(`[Electron] Starting server.js via ${nodeExec}...`);
     try {
       serverProcess = fork(serverScript, [], {
         cwd: __dirname,
+        execPath: nodeExec,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
         stdio: 'ignore',
         windowsHide: true
       });
       serverProcess.on('error', err => {
         console.error('[Electron] Server child error:', err);
+      });
+      serverProcess.on('exit', () => {
+        serverProcess = null;
       });
     } catch (e) {
       console.error('[Electron] Fork error:', e);
@@ -144,7 +132,7 @@ function spawnServerAndRetry(callback) {
   }
   setTimeout(() => {
     ensureServerRunning(callback);
-  }, 250);
+  }, 180);
 }
 
 let lastSyncedBrandKey = '';
@@ -165,32 +153,38 @@ function updateWindowTitle() {
           mainWindow.setTitle(fullTitle);
         }
 
-        // Convert uploaded store_logo_image into a real Windows 256x256 .ico for Taskbar + Desktop Shortcut
-        const customIcoPath = path.join(__dirname, 'app_icon_custom.ico');
         const logoDataUrl = String(s.store_logo_image || '').trim();
-        const brandKey = `${fullTitle}|${logoDataUrl.length}|${logoDataUrl.slice(-24)}`;
+        const logoLetter = String(s.store_logo || '').trim();
+        const brandKey = `${sn}|${logoLetter}|${logoDataUrl.length}|${logoDataUrl.slice(-24)}`;
         if (brandKey !== lastSyncedBrandKey) {
           lastSyncedBrandKey = brandKey;
-          if (logoDataUrl.startsWith('data:image/')) {
-            try {
-              const img = nativeImage.createFromDataURL(logoDataUrl);
-              if (!img.isEmpty()) {
-                const resized = img.resize({ width: 256, height: 256, quality: 'best' });
-                writePngAsIco(resized.toPNG(), customIcoPath);
-                if (mainWindow && !mainWindow.isDestroyed()) {
-                  mainWindow.setIcon(resized);
+          // Defer PowerShell brand work so UI paint is never blocked
+          setTimeout(() => {
+            Promise.resolve()
+              .then(() => syncDesktopShortcutFromSettings(s))
+              .then((branded) => {
+                try {
+                  if (mainWindow && !mainWindow.isDestroyed()) {
+                    if (logoDataUrl.startsWith('data:image/')) {
+                      const img = nativeImage.createFromDataURL(logoDataUrl);
+                      if (!img.isEmpty()) {
+                        mainWindow.setIcon(img.resize({ width: 256, height: 256, quality: 'best' }));
+                      } else {
+                        mainWindow.setIcon(loadAppNativeIcon());
+                      }
+                    } else {
+                      mainWindow.setIcon(loadAppNativeIcon());
+                    }
+                  }
+                } catch (e) {
+                  console.warn('[Electron] Window icon sync error:', e.message);
                 }
-              }
-            } catch (e) {
-              console.warn('[Electron] Custom logo ICO error:', e.message);
-            }
-          } else {
-            try { if (fs.existsSync(customIcoPath)) fs.unlinkSync(customIcoPath); } catch (_) {}
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.setIcon(loadAppNativeIcon());
-            }
-          }
-          syncDesktopShortcut(fullTitle, ['TURCO', 'AykarLite', 'TURCOMULTILINK']);
+                if (branded && branded.name && !branded.skipped) {
+                  console.log(`[Electron] Brand synced: ${branded.name} / ${branded.logo}`);
+                }
+              })
+              .catch((e) => console.warn('[Electron] Brand sync error:', e && e.message ? e.message : e));
+          }, 400);
         }
       } catch (e) {}
     });
@@ -204,7 +198,7 @@ function updateWindowTitle() {
 ipcMain.handle('save-pdf', async (event, options = {}) => {
   const {
     urlPath = '/api/daily-report/print-html?autoprint=0',
-    defaultFilename = 'TURCOMULTILINK_Daily_Report.pdf',
+    defaultFilename = 'AykarLite - Daily Closing Report.pdf',
     landscape = true,
     lang = 'en'
   } = options;
@@ -284,7 +278,8 @@ function createWindow() {
     minHeight: 700,
     title: 'AykarLite Showroom Management',
     icon: loadAppNativeIcon(),
-    backgroundColor: '#f8fafc',
+    // Match boot intro — avoid long white blank while server warms up
+    backgroundColor: '#0b1120',
     show: false,
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
@@ -334,53 +329,56 @@ function createWindow() {
     });
   }
 
-  // Only show the window when the page content has loaded
+  // Show as soon as Chromium paints — dark boot bg instead of white void
   mainWindow.once('ready-to-show', () => {
     try {
       mainWindow.setIcon(loadAppNativeIcon());
     } catch (e) {}
     mainWindow.show();
-    updateWindowTitle();
   });
 
-  // Fallback timeout to display window (long enough so white blank screen never flashes)
   setTimeout(() => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
       mainWindow.show();
     }
-  }, 8000);
+  }, 900);
 
-  // Auto-retry if initial load fails (e.g., server.js was not started yet)
-  mainWindow.webContents.on('did-fail-load', () => {
+  let loadRetryTimer = null;
+  const loadApp = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.loadURL('http://127.0.0.1:5000/#/');
+  };
+
+  mainWindow.webContents.on('did-fail-load', (_e, _code, _desc, url) => {
+    if (!url || !String(url).includes('127.0.0.1:5000')) return;
     console.log('[Electron] Load failed, ensuring server is running and retrying...');
-    ensureServerRunning(() => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.loadURL('http://127.0.0.1:5000');
-      }
-    });
+    if (loadRetryTimer) clearTimeout(loadRetryTimer);
+    loadRetryTimer = setTimeout(() => {
+      ensureServerRunning(loadApp);
+    }, 220);
   });
 
-  // Keep window title clean & synced with store name
+  mainWindow.webContents.on('did-finish-load', () => {
+    updateWindowTitle();
+  });
+
   mainWindow.on('page-title-updated', (evt) => {
     evt.preventDefault();
     updateWindowTitle();
   });
 
-  // Dynamically watch icon file to update window and taskbar icon live
   try {
-    fs.watchFile(iconPath, { interval: 1000 }, () => {
+    fs.watchFile(iconPath, { interval: 2000 }, () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         try {
           mainWindow.setIcon(loadAppNativeIcon());
-          updateWindowTitle();
         } catch (e) {}
       }
     });
   } catch (e) {}
 
-  // Load immediately at t=0ms (Startup server is already running; did-fail-load auto-spawns if not)
-  mainWindow.loadURL('http://127.0.0.1:5000');
-  updateWindowTitle();
+  // Wait for local API before first navigation — avoids failed loads while Node boots
+  ensureServerRunning(loadApp);
 
   mainWindow.on('closed', () => {
     mainWindow = null;

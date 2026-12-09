@@ -271,7 +271,21 @@ function initDatabase() {
       month_key TEXT NOT NULL,
       staff_name TEXT NOT NULL,
       attended_customers INTEGER DEFAULT 0,
+      sales_count INTEGER DEFAULT 0,
+      sales_total REAL DEFAULT 0,
+      offers_count INTEGER DEFAULT 0,
+      offers_sold_count INTEGER DEFAULT 0,
+      followup_total INTEGER DEFAULT 0,
+      followup_sold INTEGER DEFAULT 0,
+      personal_conversion_pct REAL DEFAULT 0,
+      attended_share_pct REAL DEFAULT 0,
+      store_success_pct REAL DEFAULT 0,
+      revenue_share_pct REAL DEFAULT 0,
+      expected_amount REAL DEFAULT 0,
+      profit_loss_amount REAL DEFAULT 0,
+      profit_loss_pct REAL DEFAULT 0,
       manager_note TEXT DEFAULT '',
+      snapshot_at TEXT DEFAULT '',
       updated_at TEXT DEFAULT (datetime('now', 'localtime')),
       UNIQUE(month_key, staff_name)
     );
@@ -456,6 +470,30 @@ function initDatabase() {
   }
   if (!staffCols.includes('pin')) {
     try { db.exec("ALTER TABLE staff ADD COLUMN pin TEXT DEFAULT ''"); } catch (e) {}
+  }
+
+  // Expand staff_monthly_metrics for persisted KPI snapshots (monthly → yearly reviews)
+  const smmCols = db.prepare('PRAGMA table_info(staff_monthly_metrics)').all().map(c => c.name);
+  const smmAdd = [
+    ['sales_count', 'INTEGER DEFAULT 0'],
+    ['sales_total', 'REAL DEFAULT 0'],
+    ['offers_count', 'INTEGER DEFAULT 0'],
+    ['offers_sold_count', 'INTEGER DEFAULT 0'],
+    ['followup_total', 'INTEGER DEFAULT 0'],
+    ['followup_sold', 'INTEGER DEFAULT 0'],
+    ['personal_conversion_pct', 'REAL DEFAULT 0'],
+    ['attended_share_pct', 'REAL DEFAULT 0'],
+    ['store_success_pct', 'REAL DEFAULT 0'],
+    ['revenue_share_pct', 'REAL DEFAULT 0'],
+    ['expected_amount', 'REAL DEFAULT 0'],
+    ['profit_loss_amount', 'REAL DEFAULT 0'],
+    ['profit_loss_pct', 'REAL DEFAULT 0'],
+    ['snapshot_at', "TEXT DEFAULT ''"]
+  ];
+  for (const [col, def] of smmAdd) {
+    if (!smmCols.includes(col)) {
+      try { db.exec(`ALTER TABLE staff_monthly_metrics ADD COLUMN ${col} ${def}`); } catch (e) {}
+    }
   }
 
   // Default store settings

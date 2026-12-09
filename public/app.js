@@ -357,7 +357,7 @@ const translations = {
     cf_lbl_sold_reason: "Satış Nedeni (Sold Reason)",
     cf_lbl_not_sold_reason: "Satılmama Nedeni (Not Sold Reason)",
     cf_lbl_explanation: "Açıklama (Explanation)",
-    cf_offers_box_title: "🏷️ TEKLİF BİLGİLERİ (OFFERS)",
+    cf_offers_box_title: "🏷️ Teklif Bilgileri",
     cf_lbl_products: "Ürünler (Products)",
     cf_lbl_baffi_price: "Mağaza Fiyatı (Baffi Price ₦)",
     cf_lbl_cust_price: "Müşteri Teklifi (Customer Price ₦)",
@@ -595,10 +595,10 @@ const translations = {
     search_deliveries_ph: "Makbuz No, Müşteri, Ekip veya Ürün Ara...",
     search_expenses_ph: "Açıklama, Kategori veya Personel Ara...",
     search_complaints_ph: "Makbuz No, Müşteri, Telefon veya Ürün Ara...",
-    opt_status_preparing: "Hazırlanıyor (Preparing)",
-    opt_status_out_delivery: "Dağıtımda (Out for Delivery)",
+    opt_status_preparing: "Hazırlanıyor",
+    opt_status_out_delivery: "Dağıtımda",
     opt_status_partial: "Parçalı Teslimat",
-    opt_status_resolved: "Çözüldü (Resolved)",
+    opt_status_resolved: "Çözüldü",
     petty_cash_box_title: "Mağaza Eldeki Nakit Bütçesi",
     set_budget_btn: "Bütçe Ayarla",
     petty_init_label: "Tahsis Edilen Başlangıç Nakit Bütçesi",
@@ -610,8 +610,8 @@ const translations = {
     lbl_budget_notes: "Açıklama / Not",
     budget_notes_ph: "Örn: Aralık ayı mağaza nakit avansı",
     modal_sale_title: "Yeni Satış / Makbuz Kaydı",
-    lbl_receipt_no: "Makbuz No (Receipt Number) *",
-    lbl_customer_name: "Müşteri Adı (Customer Name) *",
+    lbl_receipt_no: "Makbuz No *",
+    lbl_customer_name: "Müşteri Adı *",
     lbl_total_amount: "Toplam Satış Tutarı (₦) *",
     lbl_paid_amount: "Ödenen / Alınan Peşinat (₦) *",
     lbl_payment_channel: "Ödeme Kanalı (Banka / Kasa) *",
@@ -633,8 +633,8 @@ const translations = {
     brand_logo_title: "Kendi mağaza logonuzu yüklemek için tıklayın",
     profile_btn_title: "Profil Ayarları & Fotoğraf Yükle",
     role_store_manager: "Mağaza Müdürü",
-    btn_export_pdf: "📄 PDF Raporu İndir",
-    btn_export_excel: "📊 Excel (.xlsx) İndir",
+    btn_export_pdf: "📄 PDF İndir",
+    btn_export_excel: "📊 Excel İndir",
     btn_copy_pdf_whatsapp: "📎 WhatsApp PDF Kopyala",
     btn_copy_whatsapp: "💬 WhatsApp Metni",
     btn_today: "Bugün",
@@ -706,7 +706,7 @@ const translations = {
     sales_end_date_title: "Bitiş Tarihi",
     btn_new_delivery: "+ Yeni Teslimat Planla",
     btn_new_expense: "+ Harcama Ekle",
-    btn_inflow: "+ Kasa Avansı Girişi",
+    btn_inflow: "+ Kasa Girişi",
     store_cash_budget: "🏪 Mağaza Kasa & Bütçe Durumu",
     petty_card_title: "Güncel Kasa Bakiyesi (Canlı Net Kasa):",
     expense_total_label: "Filtrelenen Harcama Toplamı",
@@ -1381,8 +1381,8 @@ const translations = {
     brand_logo_title: "Click to upload your custom store logo",
     profile_btn_title: "Profile Settings & Upload Photo",
     role_store_manager: "Store Manager",
-    btn_export_pdf: "📄 Download PDF Report",
-    btn_export_excel: "📊 Download Excel (.xlsx)",
+    btn_export_pdf: "📄 Download PDF",
+    btn_export_excel: "📊 Download Excel",
     btn_copy_pdf_whatsapp: "📎 Copy PDF (WhatsApp)",
     btn_copy_whatsapp: "💬 WhatsApp Summary",
     btn_today: "Today",
@@ -1455,6 +1455,7 @@ const translations = {
     btn_new_delivery: "+ Add New Delivery",
     btn_new_expense: "+ Add Expense",
     btn_inflow: "+ Add Cash Inflow",
+
     store_cash_budget: "🏪 Store Cash & Budget Status",
     petty_card_title: "Current Cash Float (Live Net Balance):",
     expense_total_label: "Filtered Expenses Total",
@@ -1602,7 +1603,7 @@ function applyStoreSettings() {
     }
     if (brandLogoText) brandLogoText.style.display = 'none';
     if (brandLogoContainer) brandLogoContainer.classList.add('has-image');
-    if (brandTextEl) brandTextEl.style.display = '';
+    if (brandTextEl) brandTextEl.style.display = 'none';
 
     if (inlinePreviewImg) {
       inlinePreviewImg.src = storeSettings.logoImage;
@@ -1612,7 +1613,7 @@ function applyStoreSettings() {
     if (btnRemoveLogoImg) btnRemoveLogoImg.style.display = 'inline-flex';
   } else {
     if (brandLogoContainer) brandLogoContainer.classList.remove('has-image');
-    if (brandTextEl) brandTextEl.style.display = '';
+    if (brandTextEl) brandTextEl.style.display = 'none';
     if (brandLogoImg) {
       brandLogoImg.src = '';
       brandLogoImg.style.display = 'none';
@@ -2571,25 +2572,71 @@ async function updateLanInfo(ip) {
   }
 }
 
+function remoteDeviceKind(client) {
+  const kind = String((client && (client.deviceKind || client.kind)) || '').toLowerCase();
+  if (kind === 'phone' || kind === 'tablet' || kind === 'tv' || kind === 'laptop') return kind;
+  const label = String((client && client.device) || '').toLowerCase();
+  if (/tv|televizyon/.test(label)) return 'tv';
+  if (/tablet|ipad/.test(label)) return 'tablet';
+  if (/phone|mobile|telefon|iphone|android/.test(label)) return 'phone';
+  return 'laptop';
+}
+
+function remoteDeviceLabel(kind) {
+  const k = String(kind || 'laptop');
+  if (currentLang === 'tr') {
+    if (k === 'phone') return 'Telefon';
+    if (k === 'tablet') return 'Tablet';
+    if (k === 'tv') return 'Televizyon';
+    return 'Laptop';
+  }
+  if (k === 'phone') return 'Phone';
+  if (k === 'tablet') return 'Tablet';
+  if (k === 'tv') return 'TV';
+  return 'Laptop';
+}
+
+function remoteDeviceSvg(kind) {
+  if (kind === 'phone') {
+    return `<svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>`;
+  }
+  if (kind === 'tablet') {
+    return `<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="11" y1="17" x2="13" y2="17"/></svg>`;
+  }
+  if (kind === 'tv') {
+    return `<svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`;
+  }
+  return `<svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="2" y1="14" x2="22" y2="14"/></svg>`;
+}
+
 function renderRemoteClientsStatus(snapshot) {
   const data = snapshot || { count: 0, clients: [] };
   window._lastRemoteClients = data;
   const btn = document.getElementById('header-remote-pc-btn');
-  const labelEl = document.getElementById('header-remote-pc-label');
+  const iconsEl = document.getElementById('header-remote-pc-icons');
   const titleEl = document.getElementById('remote-pc-pop-title');
   const listEl = document.getElementById('remote-pc-pop-list');
-  const count = Number(data.count) || 0;
+  const clients = Array.isArray(data.clients) ? data.clients : [];
+  const count = Number(data.count) || clients.length || 0;
 
   if (btn) {
     btn.classList.toggle('is-online', count > 0);
     btn.title = count > 0
-      ? (currentLang === 'tr' ? `${count} uzak PC şu an bağlı` : `${count} remote PC online`)
-      : (currentLang === 'tr' ? 'Şu an bağlı uzak PC yok' : 'No remote PC connected');
+      ? (currentLang === 'tr' ? `${count} cihaz bağlı — tıkla detay` : `${count} device(s) online — click for details`)
+      : (currentLang === 'tr' ? 'Bağlı uzak cihaz yok' : 'No remote device connected');
   }
-  if (labelEl) {
-    labelEl.textContent = count > 0
-      ? (currentLang === 'tr' ? `${count} PC Bağlı` : `${count} PC Online`)
-      : (currentLang === 'tr' ? '0 PC Bağlı' : '0 PC Online');
+  if (iconsEl) {
+    if (clients.length === 0) {
+      const emptyTxt = currentLang === 'tr' ? 'Cihaz yok' : 'No device';
+      iconsEl.innerHTML = `<span class="sidebar-remote-empty">${emptyTxt}</span>`;
+    } else {
+      iconsEl.innerHTML = clients.map(c => {
+        const kind = remoteDeviceKind(c);
+        const label = remoteDeviceLabel(kind);
+        const tip = `${label} · ${c.ip || ''}${c.connectedAt ? ' · ' + c.connectedAt : ''}`.trim();
+        return `<span class="sidebar-remote-device-icon" data-kind="${kind}" title="${escapeHtml(tip)}">${remoteDeviceSvg(kind)}</span>`;
+      }).join('');
+    }
   }
   if (titleEl) {
     titleEl.textContent = currentLang === 'tr'
@@ -2597,36 +2644,75 @@ function renderRemoteClientsStatus(snapshot) {
       : `Store Network (${count} Online)`;
   }
   if (listEl) {
-    const clients = Array.isArray(data.clients) ? data.clients : [];
     if (clients.length === 0) {
-      listEl.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); padding:4px 0;">${currentLang === 'tr' ? 'Şu an bağlı başka bilgisayar yok.' : 'No remote PC connected right now.'}</div>`;
+      listEl.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); padding:4px 0;">${currentLang === 'tr' ? 'Şu an bağlı uzak cihaz yok.' : 'No remote device connected right now.'}</div>`;
     } else {
-      listEl.innerHTML = clients.map(c => `
+      listEl.innerHTML = clients.map(c => {
+        const kind = remoteDeviceKind(c);
+        const label = remoteDeviceLabel(kind);
+        return `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 7px; border-radius:6px; background:var(--bg-main); font-size:11.5px;">
-          <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-            <span style="width:7px; height:7px; border-radius:50%; background:#10b981; flex-shrink:0;"></span>
-            <span style="font-weight:700; color:var(--text-main);">${escapeHtml(c.ip)}</span>
-            <span style="font-size:10px; color:var(--text-muted);">(${escapeHtml(c.device || 'PC')})</span>
+          <div style="display:flex; align-items:center; gap:7px; min-width:0;">
+            <span style="display:inline-flex; color:#10b981; flex-shrink:0; width:16px; height:16px;">${remoteDeviceSvg(kind)}</span>
+            <div style="min-width:0;">
+              <div style="font-weight:800; color:var(--text-main);">${escapeHtml(label)}</div>
+              <div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(c.ip || '-')}</div>
+            </div>
           </div>
           <span style="font-size:10.5px; color:var(--text-muted); white-space:nowrap;">${escapeHtml(c.connectedAt || '')}</span>
-        </div>
-      `).join('');
+        </div>`;
+      }).join('');
     }
   }
+}
+
+function positionRemotePcPopover() {
+  const pop = document.getElementById('header-remote-pc-popover');
+  const btn = document.getElementById('header-remote-pc-btn');
+  if (!pop || !btn) return;
+  const rect = btn.getBoundingClientRect();
+  const gap = 8;
+  const width = Math.min(220, window.innerWidth - 16);
+  pop.style.width = `${width}px`;
+  pop.style.visibility = 'hidden';
+  pop.style.display = 'block';
+  const popH = pop.offsetHeight || 120;
+  let left = rect.left;
+  if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
+  if (left < 8) left = 8;
+  // Prefer above the button; if not enough room, open to the right of sidebar
+  let top = rect.top - popH - gap;
+  if (top < 8) {
+    top = Math.max(8, rect.bottom + gap);
+    left = Math.min(window.innerWidth - width - 8, Math.max(8, rect.right + gap));
+  }
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+  pop.style.bottom = 'auto';
+  pop.style.right = 'auto';
+  pop.style.visibility = 'visible';
 }
 
 function toggleRemotePcPopover(evt) {
   if (evt) evt.stopPropagation();
   const pop = document.getElementById('header-remote-pc-popover');
   if (!pop) return;
-  const willShow = pop.style.display === 'none' || !pop.style.display;
-  pop.style.display = willShow ? 'block' : 'none';
-  if (willShow) {
-    fetch('/api/system/clients').then(r => r.ok ? r.json() : null).then(d => {
-      if (d) renderRemoteClientsStatus(d);
-    }).catch(() => {});
+  const willShow = pop.style.display === 'none' || !pop.style.display || pop.style.visibility === 'hidden';
+  if (!willShow) {
+    pop.style.display = 'none';
+    return;
   }
+  positionRemotePcPopover();
+  fetch('/api/system/clients').then(r => r.ok ? r.json() : null).then(d => {
+    if (d) renderRemoteClientsStatus(d);
+    positionRemotePcPopover();
+  }).catch(() => {});
 }
+
+window.addEventListener('resize', () => {
+  const pop = document.getElementById('header-remote-pc-popover');
+  if (pop && pop.style.display === 'block') positionRemotePcPopover();
+});
 
 document.addEventListener('click', (e) => {
   const pop = document.getElementById('header-remote-pc-popover');
@@ -3018,7 +3104,7 @@ function showAppAlert(message, type = 'warning', title = '') {
   return showAppDialog({ message, title, type, showCancel: false });
 }
 
-function showToast(text, type = 'info') {
+function showCornerToast(text, type = 'info') {
   const container = document.getElementById('toast-container');
   if (!container) return;
   const tType = (type === 'success' || type === 'error') ? type : 'info';
@@ -3041,26 +3127,468 @@ function showToast(text, type = 'info') {
   }, 5000);
 }
 
-async function triggerExcelDownload(url) {
-  if (window.isHostPc === false) {
-    window.location.href = url;
+function inferResultStatusFromMessage(text, type) {
+  if (type === 'error') return 'error';
+  const t = String(text || '').toLowerCase();
+  if (/silindi|deleted|removed|kaldırıldı|kaldirildi|iptal edildi|cancelled|gizlendi/.test(t)) return 'deleted';
+  if (/güncellendi|guncellendi|updated|restored|geri getirildi|değiştirildi|degistirildi|renamed|yeniden adlandır|yeniden adlandir/.test(t)) return 'updated';
+  return 'success';
+}
+
+function resultTitleForStatus(status) {
+  const isTr = currentLang === 'tr';
+  if (status === 'error') return isTr ? 'Başarısız' : 'Failed';
+  if (status === 'deleted') return isTr ? 'Silindi' : 'Deleted';
+  if (status === 'updated') return isTr ? 'Güncellendi' : 'Updated';
+  return isTr ? 'Kaydedildi' : 'Saved';
+}
+
+function isOperationalFeedbackMessage(text) {
+  const t = String(text || '').toLowerCase();
+  return /kaydedildi|saved|güncellendi|guncellendi|updated|silindi|deleted|removed|başarı|basari|success|failed|başarısız|basarisiz|hata:|error:|iptal|cancelled|restored|geri getirildi|tahsilat|masraf|expense|payment|recorded|yüklendi|yuklendi|uploaded/.test(t);
+}
+
+function ensureResultModalDom() {
+  let overlay = document.getElementById('modal-result-feedback');
+  if (overlay) return overlay;
+  overlay = document.createElement('div');
+  overlay.className = 'modal-overlay result-feedback-overlay';
+  overlay.id = 'modal-result-feedback';
+  overlay.style.zIndex = '12000';
+  overlay.onclick = (ev) => { if (ev.target === overlay) closeResultModal(); };
+  overlay.innerHTML = `
+    <div class="result-feedback-box" role="alertdialog" aria-modal="true" aria-labelledby="result-feedback-title">
+      <div class="result-feedback-anim" id="result-feedback-anim" aria-hidden="true"></div>
+      <div class="result-feedback-title" id="result-feedback-title">Kaydedildi</div>
+      <div class="result-feedback-msg" id="result-feedback-msg"></div>
+      <div class="result-feedback-actions">
+        <button type="button" class="btn-primary result-feedback-ok" id="result-feedback-ok">Tamam</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const okBtn = overlay.querySelector('#result-feedback-ok');
+  if (okBtn) okBtn.onclick = () => closeResultModal();
+  return overlay;
+}
+
+/** App-wide feedback: operation results → centered animated modal; light info → corner toast */
+function showToast(text, type = 'info', opts) {
+  let tType = (type === 'success' || type === 'error') ? type : 'info';
+  // Many deletes used type "info" — still open result modal when message is an operation result
+  if (tType === 'info' && !(opts && opts.toastOnly) && isOperationalFeedbackMessage(text)) {
+    tType = /hata:|error:|başarısız|basarisiz|failed|could not|yapılamadı|yapilamadi/.test(String(text || '').toLowerCase())
+      ? 'error'
+      : 'success';
+  }
+  if ((tType === 'success' || tType === 'error') && !(opts && opts.toastOnly)) {
+    const status = inferResultStatusFromMessage(text, tType);
+    showResultModal({
+      status,
+      title: (opts && opts.title) || resultTitleForStatus(status),
+      message: String(text || '').trim(),
+      autoCloseMs: opts && opts.autoCloseMs != null ? opts.autoCloseMs : (tType === 'error' ? 0 : 2200)
+    });
     return;
   }
-  try {
-    const sep = url.includes('?') ? '&' : '?';
-    const res = await fetch(`${url}${sep}saveLocal=1`);
-    const data = await res.json().catch(() => null);
-    if (res.ok && data && data.success) {
-      showToast(
-        (currentLang === 'tr' ? '📥 İndirildi (İndirilenler): ' : '📥 Downloaded (Downloads): ') + data.fileName,
-        'success'
-      );
-      return;
-    }
-    window.location.href = url;
-  } catch (err) {
-    window.location.href = url;
+  showCornerToast(text, tType);
+}
+
+let _resultModalTimer = null;
+let _resultModalKeyHandler = null;
+
+function closeResultModal() {
+  const overlay = document.getElementById('modal-result-feedback');
+  if (!overlay) return;
+  overlay.classList.remove('active', 'is-success', 'is-error', 'is-deleted', 'is-updated');
+  if (_resultModalTimer) {
+    clearTimeout(_resultModalTimer);
+    _resultModalTimer = null;
   }
+  if (_resultModalKeyHandler) {
+    document.removeEventListener('keydown', _resultModalKeyHandler);
+    _resultModalKeyHandler = null;
+  }
+}
+
+function showResultModal(opts) {
+  const options = opts || {};
+  const status = String(options.status || 'success').toLowerCase(); // success | updated | deleted | error
+  const isTr = currentLang === 'tr';
+  ensureResultModalDom();
+  const overlay = document.getElementById('modal-result-feedback');
+  const animEl = document.getElementById('result-feedback-anim');
+  const titleEl = document.getElementById('result-feedback-title');
+  const msgEl = document.getElementById('result-feedback-msg');
+  const okBtn = document.getElementById('result-feedback-ok');
+  if (!overlay || !animEl || !titleEl || !msgEl) {
+    showCornerToast(options.message || options.title || '', status === 'error' ? 'error' : 'success');
+    return;
+  }
+
+  closeResultModal();
+
+  const defaults = {
+    success: { title: isTr ? 'Kaydedildi' : 'Saved', cls: 'is-success' },
+    updated: { title: isTr ? 'Güncellendi' : 'Updated', cls: 'is-updated' },
+    deleted: { title: isTr ? 'Silindi' : 'Deleted', cls: 'is-deleted' },
+    error: { title: isTr ? 'Başarısız' : 'Failed', cls: 'is-error' }
+  };
+  const meta = defaults[status] || defaults.success;
+  titleEl.textContent = options.title || meta.title;
+  msgEl.textContent = options.message || '';
+  if (okBtn) okBtn.textContent = options.okText || (isTr ? 'Tamam' : 'OK');
+
+  overlay.classList.add(meta.cls);
+
+  // Circle ring draws first; icon mark appears only after ring completes
+  if (status === 'deleted') {
+    animEl.innerHTML = `
+      <div class="result-trash-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+          <path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+        </svg>
+      </div>`;
+  } else if (status === 'error') {
+    animEl.innerHTML = `
+      <svg class="result-svg error" viewBox="0 0 52 52">
+        <circle class="track" cx="26" cy="26" r="25"/>
+        <circle class="disc" cx="26" cy="26" r="25"/>
+        <circle class="ring" cx="26" cy="26" r="25"/>
+        <path class="mark" d="M17 17 35 35"/><path class="mark" d="M35 17 17 35"/>
+      </svg>`;
+  } else {
+    const kind = status === 'updated' ? 'updated' : 'success';
+    animEl.innerHTML = `
+      <svg class="result-svg ${kind}" viewBox="0 0 52 52">
+        <circle class="track" cx="26" cy="26" r="25"/>
+        <circle class="disc" cx="26" cy="26" r="25"/>
+        <circle class="ring" cx="26" cy="26" r="25"/>
+        <path class="mark" d="M14.1 27.2l7.1 7.2 16.7-16.8"/>
+      </svg>`;
+  }
+
+  // Restart CSS animations
+  void animEl.offsetWidth;
+  overlay.classList.add('active');
+  if (okBtn) {
+    // Center button wrapper if static HTML is older
+    if (!okBtn.parentElement || !okBtn.parentElement.classList.contains('result-feedback-actions')) {
+      const wrap = document.createElement('div');
+      wrap.className = 'result-feedback-actions';
+      okBtn.parentNode.insertBefore(wrap, okBtn);
+      wrap.appendChild(okBtn);
+    }
+    setTimeout(() => okBtn.focus(), 60);
+  }
+
+  _resultModalKeyHandler = (ev) => {
+    if (ev.key === 'Escape' || ev.key === 'Enter') {
+      ev.preventDefault();
+      closeResultModal();
+    }
+  };
+  document.addEventListener('keydown', _resultModalKeyHandler);
+
+  const autoMs = options.autoCloseMs != null
+    ? options.autoCloseMs
+    : (status === 'error' ? 0 : 2800);
+  if (autoMs > 0) {
+    _resultModalTimer = setTimeout(() => closeResultModal(), autoMs);
+  }
+}
+
+const DOWNLOAD_RING_CIRC = 2 * Math.PI * 52; // r=52
+let _dlProgressTimer = null;
+let _dlProgressPct = 0;
+let _dlCloseTimer = null;
+
+/** Readable export names: "Turco Multilink - Daily Closing Report - 01.12.2026 - 09.12.2026.pdf" */
+function formatExportDate(d) {
+  const s = String(d || '').trim();
+  if (!s) return '';
+  if (/^\d{2}\.\d{2}\.\d{4}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const [y, m, day] = s.slice(0, 10).split('-');
+    return `${day}.${m}.${y}`;
+  }
+  return s.replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ').replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function formatExportDateRange(start, end) {
+  const a = formatExportDate(start);
+  const b = formatExportDate(end);
+  if (a && b && a !== b) return `${a} - ${b}`;
+  return a || b || '';
+}
+function cleanExportPart(s) {
+  return String(s || '')
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/_+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function buildExportFileName(parts, ext) {
+  const name = (Array.isArray(parts) ? parts : [parts])
+    .map(cleanExportPart)
+    .filter(Boolean)
+    .join(' - ');
+  const e = String(ext || 'bin').replace(/^\./, '');
+  return `${name || 'AykarLite'}.${e}`;
+}
+function storeExportLabel() {
+  return cleanExportPart((storeSettings && storeSettings.name) || 'AykarLite') || 'AykarLite';
+}
+
+function ensureDownloadProgressDom() {
+  let overlay = document.getElementById('modal-download-progress');
+  if (overlay) return overlay;
+  overlay = document.createElement('div');
+  overlay.className = 'modal-overlay download-progress-overlay';
+  overlay.id = 'modal-download-progress';
+  overlay.style.zIndex = '12010';
+  overlay.innerHTML = `
+    <div class="download-progress-box" role="alertdialog" aria-modal="true">
+      <div class="download-progress-ring-wrap">
+        <svg class="download-progress-svg" viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="download-progress-track" cx="60" cy="60" r="52"></circle>
+          <circle class="download-progress-fill" id="download-progress-fill" cx="60" cy="60" r="52"></circle>
+        </svg>
+        <div class="download-progress-center" id="download-progress-center">
+          <span class="download-progress-pct" id="download-progress-pct">0%</span>
+        </div>
+      </div>
+      <div class="download-progress-title" id="download-progress-title">İndiriliyor</div>
+      <div class="download-progress-msg" id="download-progress-msg"></div>
+      <div class="download-progress-actions" id="download-progress-actions" style="display:none;">
+        <button type="button" class="btn-primary download-progress-ok" id="download-progress-ok">Tamam</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const ok = overlay.querySelector('#download-progress-ok');
+  if (ok) ok.onclick = () => closeDownloadProgressModal();
+  return overlay;
+}
+
+function closeDownloadProgressModal() {
+  const overlay = document.getElementById('modal-download-progress');
+  if (!overlay) return;
+  overlay.classList.remove('active', 'is-done', 'is-error');
+  if (_dlProgressTimer) { clearInterval(_dlProgressTimer); _dlProgressTimer = null; }
+  if (_dlCloseTimer) { clearTimeout(_dlCloseTimer); _dlCloseTimer = null; }
+}
+
+function setDownloadProgressUi(pct) {
+  _dlProgressPct = Math.max(0, Math.min(100, Math.round(pct)));
+  const fill = document.getElementById('download-progress-fill');
+  const pctEl = document.getElementById('download-progress-pct');
+  if (fill) {
+    fill.style.strokeDasharray = String(DOWNLOAD_RING_CIRC);
+    fill.style.strokeDashoffset = String(DOWNLOAD_RING_CIRC * (1 - _dlProgressPct / 100));
+  }
+  if (pctEl) pctEl.textContent = `${_dlProgressPct}%`;
+}
+
+function openDownloadProgressModal(opts) {
+  const options = opts || {};
+  const isTr = currentLang === 'tr';
+  ensureDownloadProgressDom();
+  closeResultModal();
+  const overlay = document.getElementById('modal-download-progress');
+  const titleEl = document.getElementById('download-progress-title');
+  const msgEl = document.getElementById('download-progress-msg');
+  const centerEl = document.getElementById('download-progress-center');
+  const actionsEl = document.getElementById('download-progress-actions');
+  if (!overlay) return;
+  if (_dlProgressTimer) { clearInterval(_dlProgressTimer); _dlProgressTimer = null; }
+  if (_dlCloseTimer) { clearTimeout(_dlCloseTimer); _dlCloseTimer = null; }
+  overlay.classList.remove('is-done', 'is-error');
+  if (actionsEl) actionsEl.style.display = 'none';
+  if (titleEl) titleEl.textContent = options.title || (isTr ? 'İndiriliyor' : 'Downloading');
+  if (msgEl) msgEl.textContent = options.message || (isTr ? 'Dosya hazırlanıyor...' : 'Preparing file...');
+  if (centerEl) centerEl.innerHTML = `<span class="download-progress-pct" id="download-progress-pct">0%</span>`;
+  setDownloadProgressUi(0);
+  overlay.classList.add('active');
+}
+
+function startDownloadProgressSimulation(maxBeforeDone) {
+  const cap = maxBeforeDone == null ? 90 : maxBeforeDone;
+  if (_dlProgressTimer) clearInterval(_dlProgressTimer);
+  _dlProgressTimer = setInterval(() => {
+    if (_dlProgressPct >= cap) return;
+    const step = _dlProgressPct < 20 ? 3 : (_dlProgressPct < 55 ? 2 : 1);
+    setDownloadProgressUi(Math.min(cap, _dlProgressPct + step));
+    const msgEl = document.getElementById('download-progress-msg');
+    if (msgEl) {
+      msgEl.textContent = currentLang === 'tr'
+        ? `İndiriliyor... ${_dlProgressPct}%`
+        : `Downloading... ${_dlProgressPct}%`;
+    }
+  }, 70);
+}
+
+function stopDownloadProgressSimulation() {
+  if (_dlProgressTimer) { clearInterval(_dlProgressTimer); _dlProgressTimer = null; }
+}
+
+function finishDownloadProgress(opts) {
+  const options = opts || {};
+  const ok = options.success !== false;
+  const isTr = currentLang === 'tr';
+  stopDownloadProgressSimulation();
+  const overlay = document.getElementById('modal-download-progress');
+  const titleEl = document.getElementById('download-progress-title');
+  const msgEl = document.getElementById('download-progress-msg');
+  const centerEl = document.getElementById('download-progress-center');
+  const actionsEl = document.getElementById('download-progress-actions');
+  if (!overlay) {
+    showResultModal({
+      status: ok ? 'success' : 'error',
+      title: ok ? (isTr ? 'İndirildi' : 'Downloaded') : (isTr ? 'Başarısız' : 'Failed'),
+      message: options.message || '',
+      autoCloseMs: ok ? 2200 : 0
+    });
+    return;
+  }
+
+  // Fill to 100% then swap center to check / X
+  setDownloadProgressUi(100);
+  if (msgEl) {
+    msgEl.textContent = options.message || (ok
+      ? (isTr ? 'İndirme tamamlandı (100%)' : 'Download complete (100%)')
+      : (isTr ? 'İndirme başarısız' : 'Download failed'));
+  }
+  setTimeout(() => {
+    if (titleEl) {
+      titleEl.textContent = options.title || (ok ? (isTr ? 'İndirildi' : 'Downloaded') : (isTr ? 'Başarısız' : 'Failed'));
+    }
+    overlay.classList.toggle('is-error', !ok);
+    overlay.classList.add('is-done');
+    if (centerEl) {
+      if (ok) {
+        centerEl.innerHTML = `
+          <svg class="download-progress-check" viewBox="0 0 52 52" aria-hidden="true">
+            <circle class="ring" cx="26" cy="26" r="24"/>
+            <path class="mark" d="M14.1 27.2l7.1 7.2 16.7-16.8"/>
+          </svg>`;
+      } else {
+        centerEl.innerHTML = `
+          <svg class="download-progress-check" viewBox="0 0 52 52" aria-hidden="true">
+            <circle class="ring" cx="26" cy="26" r="24"/>
+            <path class="mark" d="M17 17 35 35"/><path class="mark" d="M35 17 17 35"/>
+          </svg>`;
+      }
+    }
+    if (actionsEl) actionsEl.style.display = 'flex';
+    const autoMs = options.autoCloseMs != null ? options.autoCloseMs : (ok ? 2400 : 0);
+    if (autoMs > 0) {
+      _dlCloseTimer = setTimeout(() => closeDownloadProgressModal(), autoMs);
+    }
+  }, 220);
+}
+
+/** App-wide download runner: circle % progress → check on success */
+async function runWithDownloadProgress(workFn, opts) {
+  const options = opts || {};
+  openDownloadProgressModal({
+    title: options.title,
+    message: options.message
+  });
+  startDownloadProgressSimulation(options.simCap != null ? options.simCap : 90);
+  try {
+    const result = await workFn({
+      setProgress: (p) => {
+        stopDownloadProgressSimulation();
+        setDownloadProgressUi(p);
+      },
+      setMessage: (m) => {
+        const msgEl = document.getElementById('download-progress-msg');
+        if (msgEl) msgEl.textContent = m;
+      }
+    });
+    if (result && result.canceled) {
+      closeDownloadProgressModal();
+      return result;
+    }
+    finishDownloadProgress({
+      success: !(result && result.success === false),
+      title: options.doneTitle,
+      message: (result && result.message) || options.doneMessage,
+      autoCloseMs: options.autoCloseMs
+    });
+    return result;
+  } catch (err) {
+    finishDownloadProgress({
+      success: false,
+      title: currentLang === 'tr' ? 'Başarısız' : 'Failed',
+      message: (err && err.message) || String(err || 'Error'),
+      autoCloseMs: 0
+    });
+    throw err;
+  }
+}
+
+async function triggerExcelDownload(url) {
+  const isTr = currentLang === 'tr';
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      if (window.isHostPc === false) {
+        setMessage(isTr ? 'Dosya indiriliyor...' : 'Downloading file...');
+        setProgress(40);
+        window.location.href = url;
+        await new Promise((r) => setTimeout(r, 500));
+        setProgress(100);
+        return { success: true, message: isTr ? 'Excel indirildi.' : 'Excel downloaded.' };
+      }
+      const sep = url.includes('?') ? '&' : '?';
+      setMessage(isTr ? 'Excel hazırlanıyor...' : 'Preparing Excel...');
+      const res = await fetch(`${url}${sep}saveLocal=1`);
+      setProgress(92);
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.success) {
+        setProgress(100);
+        return {
+          success: true,
+          message: (isTr ? 'İndirildi (İndirilenler): ' : 'Downloaded (Downloads): ') + (data.fileName || 'file.xlsx')
+        };
+      }
+      // Fallback browser download
+      setMessage(isTr ? 'Tarayıcı indirmesi başlatılıyor...' : 'Starting browser download...');
+      window.location.href = url;
+      await new Promise((r) => setTimeout(r, 450));
+      setProgress(100);
+      return { success: true, message: isTr ? 'Excel indirildi.' : 'Excel downloaded.' };
+    }, {
+      title: isTr ? 'Excel indiriliyor' : 'Downloading Excel',
+      doneTitle: isTr ? 'İndirildi' : 'Downloaded'
+    });
+  } catch (_) {}
+}
+
+async function savePdfWithProgress(pdfOptions) {
+  const isTr = currentLang === 'tr';
+  if (!(window.electronAPI && typeof window.electronAPI.savePdf === 'function')) {
+    return { success: false, fallback: true };
+  }
+  return runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+    setMessage(isTr ? 'PDF oluşturuluyor...' : 'Generating PDF...');
+    const res = await window.electronAPI.savePdf(pdfOptions);
+    if (res && res.canceled) return { canceled: true };
+    setProgress(100);
+    if (res && res.success) {
+      return {
+        success: true,
+        message: (isTr ? 'PDF kaydedildi: ' : 'PDF saved: ') + (res.fileName || 'report.pdf')
+      };
+    }
+    return {
+      success: false,
+      message: (isTr ? 'PDF hatası: ' : 'PDF error: ') + ((res && res.error) || 'Unknown')
+    };
+  }, {
+    title: isTr ? 'PDF indiriliyor' : 'Downloading PDF',
+    doneTitle: isTr ? 'İndirildi' : 'Downloaded',
+    autoCloseMs: undefined
+  });
 }
 
 function openModal(id) {
@@ -3866,38 +4394,36 @@ async function loadDailyReport() {
 async function printDailyReport() {
   const { startDate: selectedDate, endDate } = getDailyReportRange();
   const endQ = endDate ? `&endDate=${encodeURIComponent(endDate)}` : '';
-  const cleanStart = selectedDate.replace(/[\.\/\\]/g, '_');
-  const cleanEnd = endDate ? endDate.replace(/[\.\/\\]/g, '_') : '';
-  const cleanDate = cleanEnd && cleanEnd !== cleanStart ? `${cleanStart}_${cleanEnd}` : cleanStart;
-  const storePrefix = ((storeSettings && storeSettings.name) ? storeSettings.name : 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
-  const defaultFilename = currentLang === 'tr'
-    ? `${storePrefix}_Gun_Sonu_Raporu_${cleanDate}.pdf`
-    : `${storePrefix}_Daily_Closing_Report_${cleanDate}.pdf`;
+  const defaultFilename = buildExportFileName([
+    storeExportLabel(),
+    currentLang === 'tr' ? 'Gun Sonu Raporu' : 'Daily Closing Report',
+    formatExportDateRange(selectedDate, endDate)
+  ], 'pdf');
 
   if (window.electronAPI && typeof window.electronAPI.savePdf === 'function') {
     try {
-      const res = await window.electronAPI.savePdf({
+      await savePdfWithProgress({
         urlPath: `/api/daily-report/print-html?date=${encodeURIComponent(selectedDate)}${endQ}&lang=${currentLang}&autoprint=0&t=${Date.now()}`,
         defaultFilename,
         landscape: true,
         lang: currentLang
       });
-      if (res && res.canceled) return;
-      if (res && res.success) {
-        showToast(currentLang === 'tr' ? `PDF kaydedildi: ${res.fileName}` : `PDF saved: ${res.fileName}`, 'success');
-      } else {
-        showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + (res && res.error ? res.error : 'Unknown'), 'error');
-      }
-    } catch (err) {
-      showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + err.message, 'error');
-    }
+    } catch (_) {}
     return;
   }
 
   // Fallback for standard web browsers (LAN PCs) — same date range as Excel / Electron
-  showToast(currentLang === 'tr' ? 'Resmi PDF raporu açılıyor...' : 'Opening official PDF report...', 'info');
   const printUrl = `/api/daily-report/print-html?date=${encodeURIComponent(selectedDate)}${endQ}&lang=${currentLang}&t=${Date.now()}`;
-  window.open(printUrl, '_blank', 'width=1180,height=850,menubar=no,toolbar=no,location=no,status=no');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF raporu açılıyor...' : 'Opening PDF report...');
+      setProgress(55);
+      window.open(printUrl, '_blank', 'width=1180,height=850,menubar=no,toolbar=no,location=no,status=no');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: currentLang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 // Excel (.xlsx) İndir (Arka Planda Resmi Formatıyla)
@@ -3987,41 +4513,36 @@ async function copyDailyReportPdfForWhatsApp() {
   const { startDate: selectedDate, endDate } = getDailyReportRange();
   const btn = document.getElementById('btn-daily-copy-pdf-wa');
   const origHtml = btn ? btn.innerHTML : '';
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = currentLang === 'tr' ? '⏳ PDF Hazırlanıyor...' : '⏳ Preparing PDF...';
-  }
+  if (btn) btn.disabled = true;
   try {
-    const res = await fetch('/api/daily-report/copy-pdf', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date: selectedDate, endDate: endDate || null, lang: currentLang })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
-
-    if (data.copiedToClipboard) {
-      showToast(
-        currentLang === 'tr'
-          ? `✅ PDF panoya kopyalandı (${data.fileName})! WhatsApp'a gidip Ctrl+V ile yapıştırıp gönderebilirsiniz.`
-          : `✅ PDF copied to clipboard (${data.fileName})! Go to WhatsApp and press Ctrl+V to send.`,
-        'success'
-      );
-    } else if (data.downloadUrl) {
-      window.location.href = data.downloadUrl;
-      showToast(
-        currentLang === 'tr'
-          ? `📄 PDF indirildi (${data.fileName}) — WhatsApp'a sürükleyip gönderebilirsiniz.`
-          : `📄 PDF downloaded (${data.fileName}) — drag into WhatsApp to send.`,
-        'info'
-      );
-    }
-  } catch (err) {
-    showToast((currentLang === 'tr' ? 'PDF kopyalama hatası: ' : 'PDF copy error: ') + err.message, 'error');
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF hazırlanıyor...' : 'Preparing PDF...');
+      const res = await fetch('/api/daily-report/copy-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: selectedDate, endDate: endDate || null, lang: currentLang })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
+      setProgress(95);
+      if (data.downloadUrl) window.location.href = data.downloadUrl;
+      setProgress(100);
+      return {
+        success: true,
+        message: data.copiedToClipboard
+          ? (currentLang === 'tr'
+            ? `PDF panoya kopyalandı (${data.fileName})`
+            : `PDF copied to clipboard (${data.fileName})`)
+          : (currentLang === 'tr'
+            ? `PDF indirildi (${data.fileName})`
+            : `PDF downloaded (${data.fileName})`)
+      };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.innerHTML = origHtml;
+      if (origHtml) btn.innerHTML = origHtml;
     }
   }
 }
@@ -4220,31 +4741,32 @@ async function exportSalesPDF() {
   const q = `search=${encodeURIComponent(search)}&staff=${encodeURIComponent(staff)}&status=${encodeURIComponent(status)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}&lang=${currentLang}`;
 
   if (window.electronAPI && typeof window.electronAPI.savePdf === 'function') {
-    const storePrefix = ((storeSettings && storeSettings.name) ? storeSettings.name : 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
-    const dateSuffix = startDate && endDate ? `${startDate}_${endDate}` : getTodayDateStr().replace(/\./g, '_');
-    const defaultFilename = currentLang === 'tr'
-      ? `${storePrefix}_Satis_Raporu_${dateSuffix}.pdf`
-      : `${storePrefix}_Sales_Report_${dateSuffix}.pdf`;
+    const defaultFilename = buildExportFileName([
+      storeExportLabel(),
+      currentLang === 'tr' ? 'Satis Raporu' : 'Sales Report',
+      formatExportDateRange(startDate, endDate) || (currentLang === 'tr' ? 'Tum Kayitlar' : 'All Records')
+    ], 'pdf');
     try {
-      const res = await window.electronAPI.savePdf({
+      await savePdfWithProgress({
         urlPath: `/api/sales/print-html?${q}&autoprint=0`,
         defaultFilename,
         landscape: true,
         lang: currentLang
       });
-      if (res && res.canceled) return;
-      if (res && res.success) {
-        showToast(currentLang === 'tr' ? `PDF kaydedildi: ${res.fileName}` : `PDF saved: ${res.fileName}`, 'success');
-      } else {
-        showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + (res && res.error ? res.error : 'Unknown'), 'error');
-      }
-    } catch (err) {
-      showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + err.message, 'error');
-    }
+    } catch (_) {}
     return;
   }
 
-  window.open(`/api/sales/print-html?${q}`, '_blank');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/sales/print-html?${q}`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: currentLang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 let docReceiptSettings = { prefix: 'INV-', start: 1 };
@@ -4600,14 +5122,19 @@ async function handleSaveSale(e) {
       const box = document.getElementById('quick-bank-add-box');
       if (box) box.style.display = 'none';
       saleModalBaseline = '';
-      const okMsg = isEdit
-        ? (currentLang === 'tr'
-          ? `Makbuz güncellendi: ${payload.receipt_no}`
-          : `Receipt updated: ${payload.receipt_no}`)
-        : (currentLang === 'tr'
-          ? `Makbuz kaydedildi: ${payload.receipt_no}`
-          : `Receipt saved: ${payload.receipt_no}`);
-      showToast(okMsg, 'success');
+      showResultModal({
+        status: isEdit ? 'updated' : 'success',
+        title: isEdit
+          ? (currentLang === 'tr' ? 'Güncellendi' : 'Updated')
+          : (currentLang === 'tr' ? 'Kaydedildi' : 'Saved'),
+        message: isEdit
+          ? (currentLang === 'tr'
+            ? `Makbuz güncellendi: ${payload.receipt_no}`
+            : `Receipt updated: ${payload.receipt_no}`)
+          : (currentLang === 'tr'
+            ? `Makbuz kaydedildi: ${payload.receipt_no}`
+            : `Receipt saved: ${payload.receipt_no}`)
+      });
       loadSales();
       loadDashboard();
       loadStock(true);
@@ -4619,27 +5146,34 @@ async function handleSaveSale(e) {
         const dupMsg = currentLang === 'tr'
           ? `Bu makbuz numarası (${ex.receipt_no || payload.receipt_no}) zaten kayıtlı! (${ex.customer_name || ''} - ${ex.date || ''})`
           : `Receipt ${ex.receipt_no || payload.receipt_no} already exists! (${ex.customer_name || ''} - ${ex.date || ''})`;
-        showToast(dupMsg, 'error');
+        showResultModal({
+          status: 'error',
+          title: currentLang === 'tr' ? 'Kayıt başarısız' : 'Save failed',
+          message: dupMsg,
+          autoCloseMs: 0
+        });
         if (receiptInput) {
           receiptInput.style.borderColor = 'var(--accent-red)';
           receiptInput.focus();
           receiptInput.select();
         }
       } else {
-        showToast(
-          (currentLang === 'tr' ? (isEdit ? 'Güncelleme başarısız: ' : 'Kayıt başarısız: ') : (isEdit ? 'Update failed: ' : 'Save failed: '))
-          + (err.error || `HTTP ${res.status}`),
-          'error'
-        );
+        showResultModal({
+          status: 'error',
+          title: currentLang === 'tr' ? (isEdit ? 'Güncelleme başarısız' : 'Kayıt başarısız') : (isEdit ? 'Update failed' : 'Save failed'),
+          message: err.error || `HTTP ${res.status}`,
+          autoCloseMs: 0
+        });
       }
     }
   } catch (err) {
     console.error(err);
-    showToast(
-      (currentLang === 'tr' ? (isEdit ? 'Güncelleme başarısız (ağ): ' : 'Kayıt başarısız (ağ): ') : (isEdit ? 'Update failed (network): ' : 'Save failed (network): '))
-      + (err.message || 'error'),
-      'error'
-    );
+    showResultModal({
+      status: 'error',
+      title: currentLang === 'tr' ? (isEdit ? 'Güncelleme başarısız' : 'Kayıt başarısız') : (isEdit ? 'Update failed' : 'Save failed'),
+      message: err.message || (currentLang === 'tr' ? 'Ağ hatası' : 'Network error'),
+      autoCloseMs: 0
+    });
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -4650,6 +5184,7 @@ async function loadDeliveries() {
   try {
     const res = await fetch('/api/deliveries');
     allDeliveries = await res.json();
+    await ensureSalesLoadedForDeliveryLookup();
 
     const tbody = document.getElementById('deliveries-tbody');
     tbody.innerHTML = '';
@@ -4729,7 +5264,7 @@ async function loadDeliveries() {
           </div>
         </td>
         <td style="font-weight:600; white-space:nowrap; font-size:12px;">${d.delivery_date || '-'}</td>
-        <td style="max-width:240px;">${renderProductItemCell(d.items, 'delivery', d)}</td>
+        <td style="max-width:260px;">${renderSplitDeliveryItemsHtml(d.receipt_no, d.items, 'delivery', d)}</td>
         <td style="white-space:nowrap; font-size:12px;">${teamDisplay}</td>
         <td style="font-weight:600; color:var(--text-primary); font-size:12px; white-space:nowrap;">${inChargeDisplay}</td>
         <td style="white-space:nowrap;">${photoStatusHtml}</td>
@@ -4792,6 +5327,183 @@ async function ensureSalesLoadedForDeliveryLookup() {
   } catch (_) {}
 }
 
+async function ensureDeliveriesLoadedForLookup() {
+  if (Array.isArray(allDeliveries) && allDeliveries.length > 0) return;
+  try {
+    const res = await fetch('/api/deliveries');
+    allDeliveries = await res.json();
+  } catch (_) {}
+}
+
+function isPartialDeliveryStatus(status) {
+  const u = String(status || '').toUpperCase();
+  return u.includes('PARTIAL') || u.includes('PARÇA') || u.includes('PARCA');
+}
+
+function isFullDeliveryStatus(status) {
+  const u = String(status || '').toUpperCase();
+  if (!u || isPartialDeliveryStatus(u)) return false;
+  return u.includes('DELIVER') || u.includes('GİTTİ') || u.includes('GITTI') || u.includes('TESLİM') || u.includes('TESLIM');
+}
+
+function findDeliveryByReceipt(receiptNo) {
+  const rn = String(receiptNo || '').trim().toUpperCase();
+  if (!rn) return null;
+  return (allDeliveries || []).find(d => String(d.receipt_no || '').trim().toUpperCase() === rn) || null;
+}
+
+function normalizeDeliveryItemKey(name) {
+  return String(name || '')
+    .toUpperCase()
+    .replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '')
+    .replace(/\((\d+)\s*(?:pcs?\.?|adet|units?|sets?)?\)/gi, ' ')
+    .replace(/(?:\bx\s*\d+|\d+\s*(?:pcs?\.?|adet|units?))\s*\.?$/gi, ' ')
+    .replace(/[^A-Z0-9ÇĞİÖŞÜ\s]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseDeliveryItemLines(raw, lineItems) {
+  if (Array.isArray(lineItems) && lineItems.length) {
+    return lineItems
+      .map(l => {
+        const display = String((l && l.name) || '').trim();
+        if (!display) return null;
+        const qty = Math.max(1, parseInt(l && l.qty, 10) || 1);
+        return { key: normalizeDeliveryItemKey(display), display, qty };
+      })
+      .filter(Boolean);
+  }
+  const parts = String(raw || '')
+    .split(/[,\n]+/)
+    .map(s => s.replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim())
+    .filter(Boolean);
+  return parts.map(clean => {
+    let qty = 1;
+    let name = clean;
+    const mParen = clean.match(/\((\d+)\s*(?:pcs?\.?|adet|units?|sets?)?\)/i);
+    if (mParen) {
+      qty = Math.max(1, parseInt(mParen[1], 10) || 1);
+      name = clean.replace(mParen[0], '').trim();
+    } else {
+      const mTrail = clean.match(/(?:\bx\s*(\d+)|(\d+)\s*(?:pcs?\.?|adet|units?))\s*\.?$/i);
+      if (mTrail) {
+        qty = Math.max(1, parseInt(mTrail[1] || mTrail[2], 10) || 1);
+        name = clean.replace(mTrail[0], '').trim();
+      }
+    }
+    name = name.replace(/[\s.,;-]+$/, '').trim() || clean;
+    return { key: normalizeDeliveryItemKey(name), display: name, qty };
+  }).filter(x => x.key);
+}
+
+function formatDeliveryItemLine(line) {
+  if (!line) return '';
+  const qty = Math.max(1, parseInt(line.qty, 10) || 1);
+  return qty > 1 ? `${line.display} (${qty})` : line.display;
+}
+
+function getSaleDeliveryItemSplit(receiptNo) {
+  const rn = String(receiptNo || '').trim().toUpperCase();
+  const sale = (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === rn) || null;
+  const deliv = findDeliveryByReceipt(rn);
+  // Only trust PARTIAL status — never invent "remaining" from sale vs delivery name mismatches
+  const isPartial = !!(deliv && isPartialDeliveryStatus(deliv.status))
+    || !!(sale && isPartialDeliveryStatus(sale.status));
+  const saleLines = parseDeliveryItemLines(sale && sale.items, sale && sale.line_items);
+  const deliveredLines = parseDeliveryItemLines(deliv && deliv.items, null);
+  let delivered = deliveredLines.map(l => ({ ...l }));
+  let remaining = [];
+  if (isPartial) {
+    const remainingMap = new Map();
+    saleLines.forEach(l => {
+      const prev = remainingMap.get(l.key) || { key: l.key, display: l.display, qty: 0 };
+      prev.qty += l.qty;
+      if (!prev.display) prev.display = l.display;
+      remainingMap.set(l.key, prev);
+    });
+    deliveredLines.forEach(l => {
+      const rem = remainingMap.get(l.key);
+      if (rem) {
+        rem.qty -= l.qty;
+        if (rem.qty <= 0) remainingMap.delete(l.key);
+        else remainingMap.set(l.key, rem);
+      }
+    });
+    remaining = Array.from(remainingMap.values()).filter(l => l.qty > 0);
+  }
+  return {
+    receiptNo: rn,
+    sale,
+    delivery: deliv,
+    saleLines,
+    delivered,
+    remaining,
+    isPartial,
+    hasDelivery: !!deliv
+  };
+}
+
+function isSaleFullyDelivered(saleOrReceipt) {
+  const sale = (saleOrReceipt && typeof saleOrReceipt === 'object')
+    ? saleOrReceipt
+    : (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === String(saleOrReceipt || '').trim().toUpperCase());
+  const rn = String((sale && sale.receipt_no) || saleOrReceipt || '').trim().toUpperCase();
+  if (!rn) return false;
+  const split = getSaleDeliveryItemSplit(rn);
+  // Explicit PARTIAL → done only when computed leftovers are empty
+  if (split.isPartial) {
+    return split.remaining.length === 0 && split.delivered.length > 0;
+  }
+  // Full DELIVERED status is authoritative — do not second-guess via item name matching
+  if (split.delivery && isFullDeliveryStatus(split.delivery.status)) return true;
+  if (sale && isFullDeliveryStatus(sale.status)) return true;
+  const bal = (allDeliveryBalanceRows || []).find(r => String(r.receipt_no || '').trim().toUpperCase() === rn);
+  if (bal && bal.is_delivered && !isPartialDeliveryStatus(bal.status)) return true;
+  return false;
+}
+
+function renderSplitDeliveryItemsHtml(receiptNo, fallbackItems, type, dataObj) {
+  const split = getSaleDeliveryItemSplit(receiptNo);
+  // Split UI only for real PARTIAL deliveries with leftovers — not for full DELIVERED rows
+  const hasSplit = split.isPartial && split.remaining.length > 0;
+  if (!hasSplit) {
+    return renderProductItemCell(fallbackItems || (dataObj && dataObj.items) || '', type || 'sale', dataObj || { id: receiptNo });
+  }
+  const cacheKey = `item_split_${type || 'sale'}_${dataObj && dataObj.id ? dataObj.id : receiptNo}`;
+  const deliveredTxt = split.delivered.map(formatDeliveryItemLine).join(', ');
+  const remainingTxt = split.remaining.map(formatDeliveryItemLine).join(', ');
+  itemDetailCache[cacheKey] = {
+    itemsStr: [deliveredTxt, remainingTxt].filter(Boolean).join(' | '),
+    type: type || 'sale',
+    data: Object.assign({}, dataObj || {}, {
+      receipt_no: receiptNo,
+      _splitDelivered: split.delivered,
+      _splitRemaining: split.remaining
+    }),
+    parts: []
+      .concat(split.delivered.map(l => `${currentLang === 'tr' ? 'Teslim' : 'Delivered'}: ${formatDeliveryItemLine(l)}`))
+      .concat(split.remaining.map(l => `${currentLang === 'tr' ? 'Kalan' : 'Remaining'}: ${formatDeliveryItemLine(l)}`))
+  };
+  return `
+    <div style="cursor:pointer; padding:2px 0; display:flex; flex-direction:column; gap:4px;" onclick="openItemDetailModal('${cacheKey}')" title="${currentLang === 'tr' ? 'Ürün ayrımını görmek için tıklayın' : 'Click to view item split'}">
+      ${deliveredTxt ? `<div style="font-size:11.5px; line-height:1.35;"><span style="font-weight:800; color:#059669;">${currentLang === 'tr' ? '✓ Teslim:' : '✓ Delivered:'}</span> <span style="font-weight:700; color:var(--text-main);">${escapeHtml(deliveredTxt)}</span></div>` : ''}
+      ${remainingTxt ? `<div style="font-size:11.5px; line-height:1.35;"><span style="font-weight:800; color:#dc2626;">${currentLang === 'tr' ? '● Kalan:' : '● Remaining:'}</span> <span style="font-weight:700; color:var(--text-main);">${escapeHtml(remainingTxt)}</span></div>` : ''}
+    </div>
+  `;
+}
+
+function toastSaleAlreadyDelivered(sale) {
+  const rn = sale && sale.receipt_no ? String(sale.receipt_no) : '';
+  const cust = sale && sale.customer_name ? String(sale.customer_name) : '';
+  showToast(
+    currentLang === 'tr'
+      ? `Seçtiğiniz satış${rn ? ` (${rn})` : ''}${cust ? ` — ${cust}` : ''} zaten teslim edildi. Tamamı teslim edilen kayıtlar için yeni teslimat planlanamaz.`
+      : `The selected sale${rn ? ` (${rn})` : ''}${cust ? ` — ${cust}` : ''} is already delivered. Fully delivered orders cannot be scheduled again.`,
+    'error'
+  );
+}
+
 async function searchSalesForDelivery(queryText) {
   const box = document.getElementById('deliv-sale-results');
   if (!box) return;
@@ -4802,6 +5514,7 @@ async function searchSalesForDelivery(queryText) {
     return;
   }
   await ensureSalesLoadedForDeliveryLookup();
+  await ensureDeliveriesLoadedForLookup();
   const matches = (allSales || []).filter(s => {
     const r = (s.receipt_no || '').toLowerCase();
     const c = (s.customer_name || '').toLowerCase();
@@ -4817,15 +5530,26 @@ async function searchSalesForDelivery(queryText) {
 
   box.innerHTML = matches.map(s => {
     const cleanItems = String(s.items || '').replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
+    const split = getSaleDeliveryItemSplit(s.receipt_no);
+    const done = isSaleFullyDelivered(s);
+    const partial = !done && split.remaining.length > 0 && split.delivered.length > 0;
+    const statusLabel = done
+      ? (currentLang === 'tr' ? 'TESLİM EDİLDİ' : 'DELIVERED')
+      : (partial
+        ? (currentLang === 'tr' ? `PARÇALI — kalan ${split.remaining.length}` : `PARTIAL — ${split.remaining.length} left`)
+        : escapeHtml(s.status || ''));
+    const itemsPreview = partial
+      ? `${currentLang === 'tr' ? 'Kalan' : 'Left'}: ${split.remaining.map(formatDeliveryItemLine).join(', ')}`
+      : cleanItems;
     return `
-      <div onclick="selectSaleForDelivery(${s.id})" style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 10px;" onmouseover="this.style.background='var(--bg-main)'" onmouseout="this.style.background='transparent'">
+      <div onclick="selectSaleForDelivery(${s.id})" style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); cursor: ${done ? 'not-allowed' : 'pointer'}; opacity: ${done ? '0.62' : '1'}; display: flex; justify-content: space-between; align-items: center; gap: 10px;" onmouseover="this.style.background='var(--bg-main)'" onmouseout="this.style.background='transparent'">
         <div style="min-width: 0; flex: 1;">
           <div style="font-size: 12px; font-weight: 800; color: var(--text-main);">${escapeHtml(s.receipt_no)} • ${escapeHtml(s.customer_name || '-')}</div>
-          <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(cleanItems || '-')}</div>
+          <div style="font-size: 11px; color: ${partial ? '#dc2626' : 'var(--text-muted)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: ${partial ? '700' : '500'};">${escapeHtml(itemsPreview || '-')}</div>
         </div>
         <div style="text-align: right; flex-shrink: 0;">
           <div style="font-size: 11px; font-weight: 700; color: var(--accent-blue);">${escapeHtml(s.phone || '-')}</div>
-          <div style="font-size: 10px; color: var(--text-muted);">${escapeHtml(s.status || '')}</div>
+          <div style="font-size: 10px; font-weight: 800; color: ${done ? '#059669' : (partial ? '#a855f7' : 'var(--text-muted)')};">${statusLabel}</div>
         </div>
       </div>
     `;
@@ -4833,24 +5557,114 @@ async function searchSalesForDelivery(queryText) {
   box.style.display = 'block';
 }
 
+function fillDeliveryFormFromSale(sale, opts) {
+  const options = opts || {};
+  const split = getSaleDeliveryItemSplit(sale.receipt_no);
+  document.getElementById('deliv-receipt').value = sale.receipt_no || '';
+  document.getElementById('deliv-customer').value = sale.customer_name || '';
+  document.getElementById('deliv-phone').value = sale.phone || '';
+  const staffHidden = document.getElementById('deliv-sales-staff');
+  if (staffHidden) staffHidden.value = String(sale.sales_staff || '').trim();
+  const lookupEl = document.getElementById('deliv-sale-search');
+  const remHint = split.remaining.length > 0 && split.delivered.length > 0
+    ? (currentLang === 'tr' ? ' — kalan ürünler' : ' — remaining items')
+    : '';
+  if (lookupEl) lookupEl.value = `${sale.receipt_no} — ${sale.customer_name}${remHint}`;
+  const inChargeSel = document.getElementById('deliv-in-charge');
+  if (inChargeSel && sale.sales_staff) {
+    const matchOpt = Array.from(inChargeSel.options).find(o => o.value.toUpperCase() === String(sale.sales_staff).trim().toUpperCase());
+    if (matchOpt) inChargeSel.value = matchOpt.value;
+  }
+  // Partial: form shows only undelivered items; lists still show delivered vs remaining
+  if (options.remainingOnly && split.remaining.length > 0 && (split.isPartial || split.delivered.length > 0)) {
+    document.getElementById('deliv-items').value = split.remaining.map(formatDeliveryItemLine).join(', ');
+    const statusEl = document.getElementById('deliv-status');
+    if (statusEl) statusEl.value = 'PARTIAL DELIVERY';
+    return split;
+  }
+  document.getElementById('deliv-items').value = String(sale.items || '').replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
+  return split;
+}
+
 function selectSaleForDelivery(saleId) {
   const s = (allSales || []).find(x => x.id === saleId);
   const box = document.getElementById('deliv-sale-results');
   if (box) box.style.display = 'none';
   if (!s) return;
-  document.getElementById('deliv-receipt').value = s.receipt_no || '';
-  document.getElementById('deliv-customer').value = s.customer_name || '';
-  document.getElementById('deliv-phone').value = s.phone || '';
-  document.getElementById('deliv-items').value = String(s.items || '').replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
-  const staffHidden = document.getElementById('deliv-sales-staff');
-  if (staffHidden) staffHidden.value = String(s.sales_staff || '').trim();
-  const lookupEl = document.getElementById('deliv-sale-search');
-  if (lookupEl) lookupEl.value = `${s.receipt_no} — ${s.customer_name}`;
-  const inChargeSel = document.getElementById('deliv-in-charge');
-  if (inChargeSel && s.sales_staff) {
-    const matchOpt = Array.from(inChargeSel.options).find(o => o.value.toUpperCase() === String(s.sales_staff).trim().toUpperCase());
-    if (matchOpt) inChargeSel.value = matchOpt.value;
+  if (isSaleFullyDelivered(s)) {
+    toastSaleAlreadyDelivered(s);
+    return;
   }
+  const split = getSaleDeliveryItemSplit(s.receipt_no);
+  // Existing delivery for this receipt → edit it (one delivery per receipt)
+  if (split.delivery) {
+    closeModal('modal-delivery');
+    openEditDeliveryModal(split.delivery.id);
+    if (split.remaining.length > 0 && (split.isPartial || split.delivered.length > 0)) {
+      // Keep already-delivered names in the record; show remaining in toast / title hint
+      const remTxt = split.remaining.map(formatDeliveryItemLine).join(', ');
+      showToast(
+        currentLang === 'tr'
+          ? `Parçalı teslimat düzenleniyor. Kalan (teslim edilmeyen): ${remTxt}`
+          : `Editing partial delivery. Remaining (not delivered): ${remTxt}`,
+        'info'
+      );
+      const titleEl = document.getElementById('modal-delivery-title');
+      if (titleEl) {
+        titleEl.textContent = (currentLang === 'tr' ? 'Parçalı Teslimat — Kalan: ' : 'Partial Delivery — Remaining: ') + remTxt;
+      }
+    }
+    return;
+  }
+  const used = fillDeliveryFormFromSale(s, { remainingOnly: true });
+  if (used.remaining.length > 0 && used.delivered.length > 0) {
+    showToast(
+      currentLang === 'tr'
+        ? `Yalnızca teslim edilmeyen ürünler dolduruldu (${used.remaining.length}).`
+        : `Only undelivered items were filled (${used.remaining.length}).`,
+      'info'
+    );
+  }
+}
+
+async function openScheduleDeliveryForReceipt(receiptNo) {
+  const rn = String(receiptNo || '').trim().toUpperCase();
+  if (!rn) return;
+  await ensureSalesLoadedForDeliveryLookup();
+  await ensureDeliveriesLoadedForLookup();
+  const sale = (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === rn);
+  if (!sale) {
+    showToast(currentLang === 'tr' ? `Satış bulunamadı: ${rn}` : `Sale not found: ${rn}`, 'error');
+    return;
+  }
+  if (isSaleFullyDelivered(sale)) {
+    toastSaleAlreadyDelivered(sale);
+    return;
+  }
+  closeModal('modal-customer-detail');
+  const split = getSaleDeliveryItemSplit(rn);
+  // Existing partial / open delivery → edit; keep delivered items, surface remaining
+  if (split.delivery) {
+    openEditDeliveryModal(split.delivery.id);
+    if (split.remaining.length > 0) {
+      const remTxt = split.remaining.map(formatDeliveryItemLine).join(', ');
+      const titleEl = document.getElementById('modal-delivery-title');
+      if (titleEl) {
+        titleEl.textContent = (currentLang === 'tr'
+          ? `Teslimat Düzenle (kalan: ${remTxt}): `
+          : `Edit Delivery (remaining: ${remTxt}): `) + (split.delivery.receipt_no || rn);
+      }
+      showToast(
+        currentLang === 'tr'
+          ? `Kalan ürünler: ${remTxt}. Listelerde ✓ Teslim / ● Kalan ayrımı görünür.`
+          : `Remaining items: ${remTxt}. Lists show ✓ Delivered / ● Remaining split.`,
+        'info'
+      );
+    }
+    return;
+  }
+  openNewDeliveryModal();
+  selectSaleForDelivery(sale.id);
 }
 
 function resolveDeliverySalesStaff(receiptNo) {
@@ -4881,6 +5695,7 @@ function openNewDeliveryModal() {
   const resBox = document.getElementById('deliv-sale-results');
   if (resBox) resBox.style.display = 'none';
   ensureSalesLoadedForDeliveryLookup();
+  ensureDeliveriesLoadedForLookup();
   document.getElementById('modal-delivery-title').textContent = currentLang === 'tr' ? 'Yeni Teslimat Planla / Kaydet' : 'Schedule New Delivery';
   document.getElementById('btn-save-delivery').textContent = currentLang === 'tr' ? 'Teslimatı Kaydet' : 'Save Delivery';
   openModal('modal-delivery');
@@ -4933,6 +5748,15 @@ async function handleSaveDelivery(e) {
   e.preventDefault();
   const id = document.getElementById('deliv-id').value;
   const receiptNo = document.getElementById('deliv-receipt').value.trim().toUpperCase();
+  if (!id) {
+    await ensureDeliveriesLoadedForLookup();
+    await ensureSalesLoadedForDeliveryLookup();
+    const sale = (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === receiptNo);
+    if (isSaleFullyDelivered(sale || receiptNo)) {
+      toastSaleAlreadyDelivered(sale || { receipt_no: receiptNo });
+      return;
+    }
+  }
   const payload = {
     receipt_no: receiptNo,
     customer_name: document.getElementById('deliv-customer').value.trim(),
@@ -4959,16 +5783,55 @@ async function handleSaveDelivery(e) {
 
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData.error || (currentLang === 'tr' ? 'Teslimat kaydedilemedi' : 'Could not save delivery'));
+      throw new Error(localizeDeliverySaveError(errData));
     }
 
     closeModal('modal-delivery');
     showToast(currentLang === 'tr' ? 'Teslimat başarıyla kaydedildi!' : 'Delivery saved successfully!', 'success');
     loadDeliveries();
+    loadDeliveryBalance();
     loadDashboard();
   } catch (err) {
     showToast(err.message, 'error');
   }
+}
+
+function localizeDeliverySaveError(errData) {
+  const isTr = currentLang === 'tr';
+  const code = String(errData && errData.code || '').toUpperCase();
+  const receipt = String(errData && errData.receipt_no || '').trim().toUpperCase();
+  const remaining = Number(errData && errData.remaining);
+  const fmtRem = Number.isFinite(remaining) && remaining > 0
+    ? Math.round(remaining).toLocaleString('en-US')
+    : '';
+  if (code === 'UNPAID_BALANCE') {
+    return isTr
+      ? `Müşterinin${fmtRem ? ` ₦ ${fmtRem}` : ''} kalan bakiyesi var! Bakiye tamamen ödenmeden teslimat kaydı oluşturulamaz.`
+      : `Customer still has${fmtRem ? ` ₦ ${fmtRem}` : ''} unpaid balance! Delivery cannot be created until full payment is completed.`;
+  }
+  if (code === 'DUPLICATE_DELIVERY') {
+    return isTr
+      ? `Bu makbuz${receipt ? ` (${receipt})` : ''} için zaten teslimat kaydı oluşturulmuş!`
+      : `A delivery record already exists for this receipt${receipt ? ` (${receipt})` : ''}.`;
+  }
+  if (code === 'ALREADY_DELIVERED') {
+    return isTr
+      ? `Seçtiğiniz satış${receipt ? ` (${receipt})` : ''} zaten teslim edildi.`
+      : `The selected sale${receipt ? ` (${receipt})` : ''} is already delivered.`;
+  }
+  const raw = String(errData && errData.error || '').trim();
+  if (raw) {
+    // Strip legacy "TR / EN" mashed server messages when language is English
+    if (!isTr && raw.includes(' / ')) {
+      const parts = raw.split(' / ');
+      return parts[parts.length - 1].trim() || raw;
+    }
+    if (isTr && raw.includes(' / ')) {
+      return raw.split(' / ')[0].trim() || raw;
+    }
+    return raw;
+  }
+  return isTr ? 'Teslimat kaydedilemedi' : 'Could not save delivery';
 }
 
 async function deleteDeliveryRecord(id, receiptNo) {
@@ -5051,34 +5914,36 @@ async function exportExpensesPDF() {
   const qs = q.toString();
 
   if (window.electronAPI && typeof window.electronAPI.savePdf === 'function') {
-    const storePrefix = ((storeSettings && storeSettings.name) ? storeSettings.name : 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
     const period = q.get('period') || 'month';
-    const dateSuffix = (period === 'custom' && q.get('startDate') && q.get('endDate'))
-      ? `${q.get('startDate')}_${q.get('endDate')}`
-      : (period === 'today' ? getTodayDateStr().replace(/\./g, '_') : period);
-    const defaultFilename = currentLang === 'tr'
-      ? `${storePrefix}_Masraf_Raporu_${dateSuffix}.pdf`
-      : `${storePrefix}_Expenses_Report_${dateSuffix}.pdf`;
+    const datePart = (period === 'custom' && q.get('startDate') && q.get('endDate'))
+      ? formatExportDateRange(q.get('startDate'), q.get('endDate'))
+      : (period === 'today' ? formatExportDate(getTodayDateStr()) : cleanExportPart(period));
+    const defaultFilename = buildExportFileName([
+      storeExportLabel(),
+      currentLang === 'tr' ? 'Masraf Raporu' : 'Expenses Report',
+      datePart
+    ], 'pdf');
     try {
-      const res = await window.electronAPI.savePdf({
+      await savePdfWithProgress({
         urlPath: `/api/expenses/print-html?${qs}&autoprint=0`,
         defaultFilename,
         landscape: true,
         lang: currentLang
       });
-      if (res && res.canceled) return;
-      if (res && res.success) {
-        showToast(currentLang === 'tr' ? `PDF kaydedildi: ${res.fileName}` : `PDF saved: ${res.fileName}`, 'success');
-      } else {
-        showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + (res && res.error ? res.error : 'Unknown'), 'error');
-      }
-    } catch (err) {
-      showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + err.message, 'error');
-    }
+    } catch (_) {}
     return;
   }
 
-  window.open(`/api/expenses/print-html?${qs}`, '_blank');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/expenses/print-html?${qs}`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: currentLang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 async function loadExpenses() {
@@ -5207,7 +6072,14 @@ async function loadExpenses() {
 function openNewExpenseModal() {
   document.getElementById('form-expense').reset();
   document.getElementById('exp-id').value = '';
-  document.getElementById('exp-date').value = getTodayDateStr();
+  let expenseDate = getTodayDateStr();
+  if (currentView === 'daily-report' && typeof getDailyReportRange === 'function') {
+    try {
+      const range = getDailyReportRange();
+      if (range && range.startDate) expenseDate = range.startDate;
+    } catch (_) {}
+  }
+  document.getElementById('exp-date').value = expenseDate;
   const expType = document.getElementById('exp-type');
   if (expType) expType.value = 'NAKİT';
   document.getElementById('modal-expense-title').textContent = currentLang === 'tr' ? 'Yeni Mağaza Masrafı Ekle' : 'Add New Store Expense';
@@ -5257,12 +6129,25 @@ async function handleSaveExpense(e) {
     if (!res.ok) throw new Error('Kaydedilemedi');
 
     closeModal('modal-expense');
-    showToast(id ? 'Masraf kaydı güncellendi!' : 'Yeni masraf başarıyla kaydedildi!', 'success');
+    showResultModal({
+      status: id ? 'updated' : 'success',
+      title: id
+        ? (currentLang === 'tr' ? 'Güncellendi' : 'Updated')
+        : (currentLang === 'tr' ? 'Kaydedildi' : 'Saved'),
+      message: id
+        ? (currentLang === 'tr' ? 'Masraf kaydı güncellendi.' : 'Expense record updated.')
+        : (currentLang === 'tr' ? 'Yeni masraf kaydedildi.' : 'New expense saved.')
+    });
     loadExpenses();
     loadDashboard();
     if (currentView === 'daily-report') loadDailyReport();
   } catch (err) {
-    showToast('Hata: ' + err.message, 'error');
+    showResultModal({
+      status: 'error',
+      title: currentLang === 'tr' ? 'Başarısız' : 'Failed',
+      message: err.message || 'Error',
+      autoCloseMs: 0
+    });
   }
 }
 
@@ -5272,12 +6157,21 @@ async function deleteExpense(id) {
   try {
     const res = await fetch(`/api/expenses/${id}`, { method: 'DELETE' });
     if (!res.ok) throw new Error('Silinemedi');
-    showToast(currentLang === 'tr' ? 'Masraf kaydı silindi' : 'Expense record deleted', 'info');
+    showResultModal({
+      status: 'deleted',
+      title: currentLang === 'tr' ? 'Silindi' : 'Deleted',
+      message: currentLang === 'tr' ? 'Masraf kaydı silindi.' : 'Expense record deleted.'
+    });
     loadExpenses();
     loadDashboard();
     if (currentView === 'daily-report') loadDailyReport();
   } catch (err) {
-    showToast('Hata: ' + err.message, 'error');
+    showResultModal({
+      status: 'error',
+      title: currentLang === 'tr' ? 'Başarısız' : 'Failed',
+      message: err.message || 'Error',
+      autoCloseMs: 0
+    });
   }
 }
 
@@ -5901,8 +6795,7 @@ function exportComplaintsExcel() {
   const search = (document.getElementById('complaints-search') && document.getElementById('complaints-search').value) || '';
   const status = (document.getElementById('complaints-filter-status') && document.getElementById('complaints-filter-status').value) || 'ALL';
   const q = `search=${encodeURIComponent(search)}&status=${encodeURIComponent(status)}&lang=${currentLang}`;
-  showToast(currentLang === 'tr' ? 'Şikayet & Servis Excel (.xlsx) indiriliyor...' : 'Downloading Complaints & Service Excel (.xlsx)...', 'info');
-  window.location.href = `/api/complaints/excel?${q}`;
+  triggerExcelDownload(`/api/complaints/excel?${q}`);
 }
 
 async function exportComplaintsPDF() {
@@ -5911,31 +6804,32 @@ async function exportComplaintsPDF() {
   const q = `search=${encodeURIComponent(search)}&status=${encodeURIComponent(status)}&lang=${currentLang}`;
 
   if (window.electronAPI && typeof window.electronAPI.savePdf === 'function') {
-    const storePrefix = ((storeSettings && storeSettings.name) ? storeSettings.name : 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
-    const dateSuffix = typeof getTodayDateStr === 'function' ? getTodayDateStr().replace(/\./g, '_') : 'Report';
-    const defaultFilename = currentLang === 'tr'
-      ? `${storePrefix}_Sikayet_Servis_Raporu_${dateSuffix}.pdf`
-      : `${storePrefix}_Complaints_Service_Report_${dateSuffix}.pdf`;
+    const defaultFilename = buildExportFileName([
+      storeExportLabel(),
+      currentLang === 'tr' ? 'Sikayet Servis Raporu' : 'Complaints Service Report',
+      formatExportDate(typeof getTodayDateStr === 'function' ? getTodayDateStr() : '')
+    ], 'pdf');
     try {
-      const res = await window.electronAPI.savePdf({
+      await savePdfWithProgress({
         urlPath: `/api/complaints/print-html?${q}&autoprint=0`,
         defaultFilename,
         landscape: true,
         lang: currentLang
       });
-      if (res && res.canceled) return;
-      if (res && res.success) {
-        showToast(currentLang === 'tr' ? `PDF kaydedildi: ${res.fileName}` : `PDF saved: ${res.fileName}`, 'success');
-      } else {
-        showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + (res && res.error ? res.error : 'Unknown'), 'error');
-      }
-    } catch (err) {
-      showToast((currentLang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + err.message, 'error');
-    }
+    } catch (_) {}
     return;
   }
 
-  window.open(`/api/complaints/print-html?${q}`, '_blank');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/complaints/print-html?${q}`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: currentLang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 // CUSTOMERS VIEW (CRM & COMBINED CUSTOMER BALANCES)
@@ -6031,9 +6925,21 @@ async function openCustomerDetailByName(nameOrEncoded, isEncoded = false) {
       allCustomers = await res.json();
     } catch (e) { console.error(e); }
   }
+  await ensureDeliveriesLoadedForLookup();
+  await ensureSalesLoadedForDeliveryLookup();
   const key = (name || '').trim().toUpperCase().replace(/\s+/g, ' ');
-  const c = allCustomers.find(x => x.key === key);
-  if (!c) return;
+  let c = allCustomers.find(x => x.key === key);
+  if (!c) {
+    try {
+      const res = await fetch('/api/customers');
+      allCustomers = await res.json();
+      c = allCustomers.find(x => x.key === key);
+    } catch (_) {}
+  }
+  if (!c) {
+    showToast(currentLang === 'tr' ? 'Müşteri detayı bulunamadı.' : 'Customer detail not found.', 'error');
+    return;
+  }
 
   document.getElementById('cust-detail-name').textContent = c.customer_name;
   document.getElementById('cust-detail-phone').textContent = `📞 ${c.phone || '-'}  •  ${c.order_count} ${currentLang === 'tr' ? 'Fatura / Sipariş' : 'Invoices / Orders'}`;
@@ -6070,8 +6976,11 @@ async function openCustomerDetailByName(nameOrEncoded, isEncoded = false) {
         <div style="font-size:12px; font-weight:700;">${formatNaira(inv.total_amount)}</div>
         <div style="font-size:11px; color:var(--accent-green); font-weight:600;">${currentLang === 'tr' ? 'Ödenen:' : 'Paid:'} ${formatNaira(inv.paid_amount)}</div>
         <div style="font-size:11.5px; font-weight:800; color:${inv.balance > 0 ? 'var(--accent-red)' : 'var(--accent-green)'};">${currentLang === 'tr' ? 'Bakiye:' : 'Bal:'} ${formatNaira(inv.balance)}</div>
-        <div style="display:flex; gap:4px; justify-content:flex-end; margin-top:4px;">
+        <div style="display:flex; gap:4px; justify-content:flex-end; margin-top:4px; flex-wrap:wrap;">
           ${inv.balance > 0 ? `<button type="button" class="btn-secondary" style="padding:3px 8px; font-size:10.5px; font-weight:700; color:#059669; border-color:rgba(16,185,129,0.4); background:rgba(16,185,129,0.08);" onclick="closeModal('modal-customer-detail'); openBalancePaymentModal(${inv.id})">${currentLang === 'tr' ? '💰 Ödeme Al' : '💰 Pay'}</button>` : ''}
+          ${!isSaleFullyDelivered(inv)
+            ? `<button type="button" style="padding:3px 9px; font-size:10.5px; font-weight:800; color:#fff; background:#16a34a; border:1px solid #15803d; border-radius:6px; cursor:pointer;" onclick="openScheduleDeliveryForReceipt('${escapeHtml(inv.receipt_no)}')">${currentLang === 'tr' ? '🚚 Teslimat Hazırla' : '🚚 Prepare Delivery'}</button>`
+            : `<span style="font-size:10px; font-weight:800; color:#059669; padding:3px 6px;">${currentLang === 'tr' ? '✓ Teslim Edildi' : '✓ Delivered'}</span>`}
           <button type="button" class="btn-secondary" style="padding:3px 8px; font-size:10.5px;" onclick="closeModal('modal-customer-detail'); viewSaleByReceipt('${escapeHtml(inv.receipt_no)}')">${currentLang === 'tr' ? 'Makbuza Git' : 'Open Receipt'}</button>
         </div>
       </div>
@@ -6113,15 +7022,23 @@ function exportCustomersExcel() {
   const search = (document.getElementById('customers-search') && document.getElementById('customers-search').value) || '';
   const filter = (document.getElementById('customers-filter') && document.getElementById('customers-filter').value) || 'ALL';
   const q = `search=${encodeURIComponent(search)}&filter=${encodeURIComponent(filter)}&lang=${currentLang}`;
-  showToast(currentLang === 'tr' ? 'Müşteriler Excel (.xlsx) indiriliyor...' : 'Downloading Customers Excel (.xlsx)...', 'info');
-  window.location.href = `/api/customers/excel?${q}`;
+  triggerExcelDownload(`/api/customers/excel?${q}`);
 }
 
 async function exportCustomersPDF() {
   const search = (document.getElementById('customers-search') && document.getElementById('customers-search').value) || '';
   const filter = (document.getElementById('customers-filter') && document.getElementById('customers-filter').value) || 'ALL';
   const q = `search=${encodeURIComponent(search)}&filter=${encodeURIComponent(filter)}&lang=${currentLang}`;
-  window.open(`/api/customers/print-html?${q}`, '_blank');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/customers/print-html?${q}`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: currentLang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 // ============================================================
@@ -6133,6 +7050,8 @@ async function loadDeliveryBalance() {
   try {
     const res = await fetch('/api/delivery-balance');
     allDeliveryBalanceRows = await res.json();
+    await ensureSalesLoadedForDeliveryLookup();
+    await ensureDeliveriesLoadedForLookup();
     renderDeliveryBalanceTable();
   } catch (err) {
     console.error('loadDeliveryBalance error:', err);
@@ -6208,10 +7127,10 @@ function renderDeliveryBalanceTable() {
           <div style="font-size:10px; font-weight:700; color:var(--accent-blue); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(r.sales_staff || '')}</div>
         </td>
         <td style="overflow:hidden;">
-          <div style="font-weight:700; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(r.customer_name)}">${escapeHtml(r.customer_name)}</div>
+          <div style="font-weight:700; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; color:var(--text-main);" title="${escapeHtml(r.customer_name)}" onclick="openCustomerDetailByName('${encodeURIComponent(r.customer_name || '')}', true)">${escapeHtml(r.customer_name)}</div>
           <div style="font-size:10.5px; color:var(--text-muted);">📞 ${escapeHtml(r.phone || '-')}</div>
         </td>
-        <td style="overflow:hidden;">${renderProductItemCell(cleanItems, 'sale', r)}</td>
+        <td style="overflow:hidden;">${renderSplitDeliveryItemsHtml(r.receipt_no, cleanItems, 'sale', r)}</td>
         <td style="text-align:right; font-size:11px;">
           <div style="font-weight:700;">${formatNaira(r.total_amount)}</div>
           <div style="color:var(--accent-green); font-weight:600;">${formatNaira(r.paid_amount)}</div>
@@ -6227,6 +7146,9 @@ function renderDeliveryBalanceTable() {
           <div style="display:flex; flex-direction:column; align-items:flex-start; gap:4px;">
             <div style="display:flex; flex-wrap:wrap; gap:3px; align-items:center;">${badgesHtml || ''}</div>
             <div style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
+              ${(!r.is_cancelled && (!r.is_delivered || getSaleDeliveryItemSplit(r.receipt_no).remaining.length > 0))
+                ? `<button type="button" style="padding:3px 9px; font-size:10.5px; font-weight:800; color:#fff; background:#16a34a; border:1px solid #15803d; border-radius:6px; cursor:pointer; white-space:nowrap;" onclick="openScheduleDeliveryForReceipt('${escapeHtml(r.receipt_no)}')">🚚 ${isTr ? 'Teslimat Hazırla' : 'Prepare Delivery'}</button>`
+                : ''}
               <button type="button" class="btn-secondary" style="padding:2px 8px; font-size:10.5px; font-weight:700; color:var(--accent-blue); border-color:rgba(37,99,235,0.35); white-space:nowrap;" onclick="openSaleFollowupsModal(${r.id})">💬 ${isTr ? 'Takip / Not' : 'Follow-up'}</button>
               ${r.is_cancelled
                 ? `<button type="button" class="btn-secondary" style="padding:2px 8px; font-size:10.5px; font-weight:700; color:#059669; border-color:rgba(16,185,129,0.4); white-space:nowrap;" onclick="toggleSaleCancelled(${r.id}, false)">♻️ ${isTr ? 'Geri Getir' : 'Restore'}</button>`
@@ -6396,15 +7318,23 @@ async function toggleSaleCancelled(saleId, cancel) {
     });
     if (!res.ok) throw new Error('Update failed');
     closeModal('modal-sale-followups');
-    showToast(
-      cancel
+    showResultModal({
+      status: cancel ? 'deleted' : 'updated',
+      title: cancel
+        ? (isTr ? 'İptal edildi' : 'Cancelled')
+        : (isTr ? 'Geri getirildi' : 'Restored'),
+      message: cancel
         ? (isTr ? 'Sipariş iptal edildi ve aktif listeden gizlendi.' : 'Order cancelled and hidden from active list.')
-        : (isTr ? 'Sipariş aktif listeye geri getirildi!' : 'Order restored to active list!'),
-      'success'
-    );
+        : (isTr ? 'Sipariş aktif listeye geri getirildi.' : 'Order restored to active list.')
+    });
     await loadDeliveryBalance();
   } catch (err) {
-    showToast('Error: ' + err.message, 'error');
+    showResultModal({
+      status: 'error',
+      title: isTr ? 'İşlem başarısız' : 'Action failed',
+      message: err.message || 'Error',
+      autoCloseMs: 0
+    });
   }
 }
 
@@ -6412,8 +7342,17 @@ function exportDeliveryBalanceExcel() {
   triggerExcelDownload(`/api/delivery-balance/excel?lang=${currentLang}`);
 }
 
-function printDeliveryBalanceReport() {
-  window.open(`/api/delivery-balance/print-html?lang=${currentLang}&autoprint=1`, '_blank');
+async function printDeliveryBalanceReport() {
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/delivery-balance/print-html?lang=${currentLang}&autoprint=1`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: currentLang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 // ============================================================
@@ -6618,20 +7557,28 @@ async function handleSaveBalancePayment(e) {
     if (!res.ok) throw new Error(data.error || 'Payment failed');
 
     closeModal('modal-balance-payment');
-    showToast(
-      paymentId
-        ? (currentLang === 'tr' ? `Tahsilat güncellendi (${formatNaira(amount)})!` : `Payment updated (${formatNaira(amount)})!`)
+    showResultModal({
+      status: paymentId ? 'updated' : 'success',
+      title: paymentId
+        ? (currentLang === 'tr' ? 'Güncellendi' : 'Updated')
+        : (currentLang === 'tr' ? 'Kaydedildi' : 'Saved'),
+      message: paymentId
+        ? (currentLang === 'tr' ? `Tahsilat güncellendi (${formatNaira(amount)})` : `Payment updated (${formatNaira(amount)})`)
         : (currentLang === 'tr'
-          ? `Tahsilat kaydedildi (${formatNaira(amount)}) — Gün Sonu Raporuna işlendi!`
-          : `Payment recorded (${formatNaira(amount)}) — synced to Daily Report!`),
-      'success'
-    );
+          ? `Tahsilat kaydedildi (${formatNaira(amount)}) — Gün Sonu Raporuna işlendi`
+          : `Payment recorded (${formatNaira(amount)}) — synced to Daily Report`)
+    });
     loadSales();
     loadDashboard();
     if (currentView === 'customers') loadCustomers();
     if (currentView === 'daily-report') loadDailyReport();
   } catch (err) {
-    showToast((currentLang === 'tr' ? 'Hata: ' : 'Error: ') + err.message, 'error');
+    showResultModal({
+      status: 'error',
+      title: currentLang === 'tr' ? 'Başarısız' : 'Failed',
+      message: err.message || 'Error',
+      autoCloseMs: 0
+    });
   }
 }
 
@@ -7463,15 +8410,26 @@ function exportCustomerFollowupsExcel() {
   triggerExcelDownload(`/api/customer-followups/excel?startDate=${encodeURIComponent(sDmy)}&endDate=${encodeURIComponent(eDmy)}&staff=${encodeURIComponent(staff)}&status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}&lang=${currentLang === 'tr' ? 'tr' : 'en'}`);
 }
 
-function printCustomerFollowups() {
+async function printCustomerFollowups() {
   const todayIso = getTodayIsoDate();
   const sDmy = isoToDmy(document.getElementById('cf-start-date')?.value || todayIso);
   const eDmy = isoToDmy(document.getElementById('cf-end-date')?.value || todayIso);
   const staff = document.getElementById('cf-filter-staff')?.value || 'ALL';
   const status = document.getElementById('cf-filter-status')?.value || 'ALL';
   const search = document.getElementById('cf-search')?.value || '';
-  const url = `/api/customer-followups/print-html?startDate=${encodeURIComponent(sDmy)}&endDate=${encodeURIComponent(eDmy)}&staff=${encodeURIComponent(staff)}&status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}&lang=${currentLang === 'tr' ? 'tr' : 'en'}`;
-  window.open(url, '_blank');
+  const url = `/api/customer-followups/print-html?startDate=${encodeURIComponent(sDmy)}&endDate=${encodeURIComponent(eDmy)}&staff=${encodeURIComponent(staff)}&status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}&lang=${currentLang === 'tr' ? 'tr' : 'en'}&autoprint=0`;
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'Önizleme açılıyor...' : 'Opening preview...');
+      setProgress(55);
+      const w = Math.max(1100, Math.min(1600, (window.screen && window.screen.availWidth ? window.screen.availWidth - 80 : 1400)));
+      const h = Math.max(700, Math.min(940, (window.screen && window.screen.availHeight ? window.screen.availHeight - 100 : 860)));
+      window.open(url, '_blank', `noopener,width=${w},height=${h},left=40,top=30`);
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: currentLang === 'tr' ? 'Önizleme açıldı.' : 'Preview opened.' };
+    }, { title: currentLang === 'tr' ? 'Önizleme' : 'Preview' });
+  } catch (_) {}
 }
 
 async function copyCustomerFollowupPdfForWhatsApp() {
@@ -7483,47 +8441,43 @@ async function copyCustomerFollowupPdfForWhatsApp() {
   const search = document.getElementById('cf-search')?.value || '';
   const btn = document.getElementById('btn-cf-copy-pdf-wa');
   const origHtml = btn ? btn.innerHTML : '';
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = currentLang === 'tr' ? '⏳ PDF Hazırlanıyor...' : '⏳ Preparing PDF...';
-  }
+  if (btn) btn.disabled = true;
   try {
-    const res = await fetch('/api/customer-followups/copy-pdf', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        startDate: sDmy,
-        endDate: eDmy,
-        staff,
-        status,
-        search,
-        lang: currentLang === 'tr' ? 'tr' : 'en'
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
-    if (data.copiedToClipboard) {
-      showToast(
-        currentLang === 'tr'
-          ? `✅ PDF panoya kopyalandı (${data.fileName})! WhatsApp'a Ctrl+V ile yapıştırabilirsiniz.`
-          : `✅ PDF copied to clipboard (${data.fileName})! Paste into WhatsApp with Ctrl+V.`,
-        'success'
-      );
-    } else if (data.downloadUrl) {
-      window.location.href = data.downloadUrl;
-      showToast(
-        currentLang === 'tr'
-          ? `📄 PDF indirildi (${data.fileName}) — WhatsApp'a sürükleyebilirsiniz.`
-          : `📄 PDF downloaded (${data.fileName}) — drag into WhatsApp.`,
-        'info'
-      );
-    }
-  } catch (err) {
-    showToast((currentLang === 'tr' ? 'PDF kopyalama hatası: ' : 'PDF copy error: ') + err.message, 'error');
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(currentLang === 'tr' ? 'PDF hazırlanıyor...' : 'Preparing PDF...');
+      const res = await fetch('/api/customer-followups/copy-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          startDate: sDmy,
+          endDate: eDmy,
+          staff,
+          status,
+          search,
+          lang: currentLang === 'tr' ? 'tr' : 'en'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
+      setProgress(95);
+      if (data.downloadUrl) window.location.href = data.downloadUrl;
+      setProgress(100);
+      return {
+        success: true,
+        message: data.copiedToClipboard
+          ? (currentLang === 'tr'
+            ? `PDF panoya kopyalandı (${data.fileName})`
+            : `PDF copied to clipboard (${data.fileName})`)
+          : (currentLang === 'tr'
+            ? `PDF indirildi (${data.fileName})`
+            : `PDF downloaded (${data.fileName})`)
+      };
+    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.innerHTML = origHtml;
+      if (origHtml) btn.innerHTML = origHtml;
     }
   }
 }
@@ -9927,13 +10881,36 @@ function bootGoldFrom(text) {
   return text.length;
 }
 
+function fitBootIntroToViewport() {
+  const root = document.getElementById('boot-intro');
+  const nameEl = document.getElementById('boot-intro-name');
+  const subEl = document.getElementById('boot-intro-sub');
+  if (!root || !nameEl) return;
+  const maxW = Math.max(120, Math.min(window.innerWidth * 0.92, window.innerWidth - 24));
+  root.style.removeProperty('--boot-name-size');
+  const sample = (nameEl.querySelector('span') || (subEl && subEl.querySelector('span')));
+  let size = sample ? (parseFloat(window.getComputedStyle(sample).fontSize) || 48) : 48;
+  let guard = 0;
+  // One shared size for name + subtitle — shrink only until BOTH lines fit
+  while (guard < 48) {
+    const nameOverflow = nameEl.children.length && nameEl.scrollWidth > maxW;
+    const subOverflow = subEl && subEl.children.length && subEl.scrollWidth > maxW;
+    if (!nameOverflow && !subOverflow) break;
+    size = Math.max(18, size - 2);
+    root.style.setProperty('--boot-name-size', `${size}px`);
+    guard += 1;
+    if (size <= 18) break;
+  }
+}
+
 function paintBootIntro(name, sub) {
   const nameEl = document.getElementById('boot-intro-name');
   const subEl = document.getElementById('boot-intro-sub');
   if (!nameEl || !subEl) return 4000;
-  const step = 190;
+  const isNarrow = window.innerWidth <= 480;
+  const step = isNarrow ? 150 : 190;
   const fly = 550;
-  const lead = 800;
+  const lead = isNarrow ? 650 : 800;
   const nameChars = Array.from(name);
   const subChars = Array.from(sub);
   const nameGold = bootGoldFrom(name);
@@ -9942,7 +10919,8 @@ function paintBootIntro(name, sub) {
     ? line2Start + (subChars.length - 1) * step
     : lead + Math.max(0, nameChars.length - 1) * step) + fly + 350;
   const total = nameChars.length + subChars.length;
-  const fallStep = 210;
+  const fallStep = isNarrow ? 170 : 210;
+  const scatter = isNarrow ? 28 : 45;
   const place = (el, chars, goldFrom, timeAt) => {
     el.textContent = '';
     chars.forEach((ch, i) => {
@@ -9950,8 +10928,8 @@ function paintBootIntro(name, sub) {
       if (i >= goldFrom) span.className = 'boot-gold';
       span.textContent = ch === ' ' ? '\u00a0' : ch;
       const order = timeAt(i);
-      span.style.setProperty('--sx', `${Math.random() * 90 - 45}vw`);
-      span.style.setProperty('--sy', `${Math.random() * 80 - 40}vh`);
+      span.style.setProperty('--sx', `${Math.random() * (scatter * 2) - scatter}vw`);
+      span.style.setProperty('--sy', `${Math.random() * (scatter * 1.6) - scatter * 0.8}vh`);
       span.style.setProperty('--sr', `${Math.random() * 80 - 40}deg`);
       span.style.setProperty('--fx', `${Math.random() * 36 - 18}vw`);
       span.style.setProperty('--fr', `${Math.random() * 120 - 60}deg`);
@@ -9962,22 +10940,44 @@ function paintBootIntro(name, sub) {
   };
   place(nameEl, nameChars, nameGold, (i) => ({ in: lead + i * step, index: i }));
   place(subEl, subChars, 0, (i) => ({ in: line2Start + i * step, index: nameChars.length + i }));
+  fitBootIntroToViewport();
+  // Re-fit after fonts/layout settle (mobile Safari)
+  window.requestAnimationFrame(() => fitBootIntroToViewport());
+  window.setTimeout(fitBootIntroToViewport, 50);
   return assembled + Math.max(0, total - 1) * fallStep + 1000;
+}
+
+function resolveBootBrand() {
+  const rawName = String((storeSettings && storeSettings.name) || '').trim();
+  const rawSub = String((storeSettings && storeSettings.sub) || '').trim();
+  const rawLogo = String((storeSettings && storeSettings.logo) || '').trim();
+  const isDefaultName = !rawName || /^aykar\s*lite$/i.test(rawName);
+  const name = isDefaultName ? 'AykarLite' : rawName;
+  let sub = rawSub;
+  if (sub && (/^software$/i.test(sub) || name.toLowerCase().includes(sub.toLowerCase()))) sub = '';
+  let letter = rawLogo;
+  if (!letter || (letter.toUpperCase() === 'A' && !isDefaultName)) {
+    letter = (name.charAt(0) || 'A').toUpperCase();
+  } else {
+    letter = letter.slice(0, 16);
+  }
+  return { name, sub, letter, isDefaultName };
 }
 
 async function startBootIntro() {
   const root = document.getElementById('boot-intro');
   if (!root) return;
   try {
+    // Wait for real store settings — do not fall back to AykarLite/A after a short timeout
     await Promise.race([
       loadStoreSettingsFromDB(),
-      new Promise((resolve) => setTimeout(resolve, 500))
+      new Promise((resolve) => setTimeout(resolve, 2500))
     ]);
   } catch (_) {}
-  const name = String((storeSettings && storeSettings.name) || 'AykarLite').trim() || 'AykarLite';
-  let sub = String((storeSettings && storeSettings.sub) || '').trim();
-  if (sub && name.toLowerCase().includes(sub.toLowerCase())) sub = '';
-  const removeAt = paintBootIntro(name, sub);
+  const brand = resolveBootBrand();
+  const markLetter = root.querySelector('.boot-mark b');
+  if (markLetter) markLetter.textContent = brand.letter;
+  const removeAt = paintBootIntro(brand.name, brand.sub);
   window.setTimeout(() => {
     root.remove();
     startNewYearSnow();
@@ -9989,49 +10989,173 @@ function newYearSnowSeason() {
   return month === 11 || month === 0;
 }
 
+function buildSnowflakeSprites() {
+  // Bake crystals once — per-frame path+shadowBlur was causing stutter
+  const make = (arms, cool) => {
+    const size = 64;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d');
+    const cx = size / 2;
+    const cy = size / 2;
+    const r = 22;
+    g.translate(cx, cy);
+    g.strokeStyle = cool ? 'rgba(210, 228, 255, 0.95)' : 'rgba(255, 255, 255, 0.95)';
+    g.fillStyle = cool ? 'rgba(210, 228, 255, 0.95)' : 'rgba(255, 255, 255, 0.95)';
+    g.lineWidth = 2.1;
+    g.lineCap = 'round';
+    for (let i = 0; i < arms; i++) {
+      const ang = (Math.PI * 2 * i) / arms;
+      g.save();
+      g.rotate(ang);
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(0, -r);
+      g.stroke();
+      const b1 = r * 0.42;
+      const b2 = r * 0.68;
+      const spread = r * 0.28;
+      g.beginPath();
+      g.moveTo(0, -b1);
+      g.lineTo(-spread, -b1 - spread * 0.55);
+      g.moveTo(0, -b1);
+      g.lineTo(spread, -b1 - spread * 0.55);
+      g.moveTo(0, -b2);
+      g.lineTo(-spread * 0.7, -b2 - spread * 0.4);
+      g.moveTo(0, -b2);
+      g.lineTo(spread * 0.7, -b2 - spread * 0.4);
+      g.stroke();
+      g.restore();
+    }
+    g.beginPath();
+    g.arc(0, 0, 3.2, 0, Math.PI * 2);
+    g.fill();
+    return c;
+  };
+  const soft = document.createElement('canvas');
+  soft.width = 24;
+  soft.height = 24;
+  const sg = soft.getContext('2d');
+  const grd = sg.createRadialGradient(12, 12, 1, 12, 12, 10);
+  grd.addColorStop(0, 'rgba(255,255,255,0.95)');
+  grd.addColorStop(0.45, 'rgba(230,240,255,0.55)');
+  grd.addColorStop(1, 'rgba(230,240,255,0)');
+  sg.fillStyle = grd;
+  sg.beginPath();
+  sg.arc(12, 12, 10, 0, Math.PI * 2);
+  sg.fill();
+  return {
+    soft,
+    crystals: [make(6, false), make(6, true), make(8, false), make(8, true)]
+  };
+}
+
 function startNewYearSnow() {
   if (!newYearSnowSeason() || document.getElementById('newyear-snow')) return;
   const canvas = document.createElement('canvas');
   canvas.id = 'newyear-snow';
   document.body.appendChild(canvas);
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
+  const sprites = buildSnowflakeSprites();
   const flakes = [];
+  let dpr = 1;
+  let viewW = window.innerWidth;
+  let viewH = window.innerHeight;
+
+  const cores = navigator.hardwareConcurrency || 4;
+  const memGB = navigator.deviceMemory || 4;
+  const lowEnd = cores <= 4 || memGB <= 8;
+  const targetFps = lowEnd ? 28 : 36;
+  const frameBudget = 1 / targetFps;
+
   const resize = () => {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+    dpr = lowEnd ? 1 : Math.min(1.25, window.devicePixelRatio || 1);
+    viewW = window.innerWidth;
+    viewH = window.innerHeight;
+    canvas.width = Math.floor(viewW * dpr);
+    canvas.height = Math.floor(viewH * dpr);
+    canvas.style.width = `${viewW}px`;
+    canvas.style.height = `${viewH}px`;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resize();
   window.addEventListener('resize', resize);
-  const count = Math.max(68, Math.min(110, Math.round(window.innerWidth / 16)));
-  for (let i = 0; i < count; i++) {
-    flakes.push({
-      x: Math.random() * canvas.width,
-      y: Math.random() * canvas.height,
-      r: 1.8 + Math.random() * 1.8,
-      s: 0.7 + Math.random() * 1.1,
-      w: Math.random() * Math.PI * 2,
-      a: 0.72 + Math.random() * 0.28
-    });
-  }
-  let running = true;
-  const draw = () => {
-    if (!running) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    flakes.forEach((flake) => {
-      flake.y += flake.s;
-      flake.x += Math.sin(flake.w + flake.y * 0.008) * 0.4;
-      if (flake.y > canvas.height + 6) {
-        flake.y = -6;
-        flake.x = Math.random() * canvas.width;
-      }
-      ctx.fillStyle = `rgba(255,255,255,${flake.a})`;
-      ctx.beginPath();
-      ctx.arc(flake.x, flake.y, flake.r, 0, Math.PI * 2);
-      ctx.fill();
-    });
-    requestAnimationFrame(draw);
+
+  const resetFlake = (flake, anywhere) => {
+    const depth = Math.random();
+    const near = depth > 0.7;
+    const mid = depth > 0.35 && !near;
+    flake.x = Math.random() * viewW;
+    flake.y = anywhere ? Math.random() * viewH : -14 - Math.random() * 50;
+    // Slightly larger / brighter so flakes stay obvious without piles
+    flake.r = near ? (4 + Math.random() * 2.8) : mid ? (2.4 + Math.random() * 1.6) : (1.4 + Math.random() * 1.1);
+    flake.vy = near ? (40 + Math.random() * 34) : mid ? (24 + Math.random() * 24) : (14 + Math.random() * 16);
+    flake.vx = ((Math.random() * 14 + 5) * (Math.random() < 0.5 ? -1 : 1));
+    flake.wobble = Math.random() * Math.PI * 2;
+    flake.wobbleSpeed = 0.9 + Math.random() * 1.2;
+    flake.rot = Math.random() * Math.PI * 2;
+    flake.spin = (Math.random() * 0.45 + 0.12) * (Math.random() < 0.5 ? -1 : 1);
+    flake.a = near ? (0.82 + Math.random() * 0.18) : mid ? (0.55 + Math.random() * 0.28) : (0.32 + Math.random() * 0.28);
+    flake.crystal = near && Math.random() < 0.4;
+    flake.sprite = flake.crystal
+      ? sprites.crystals[(Math.random() * sprites.crystals.length) | 0]
+      : sprites.soft;
+    flake.depth = depth;
+    return flake;
   };
-  draw();
+
+  const count = lowEnd
+    ? Math.max(48, Math.min(75, Math.round(viewW / 20)))
+    : Math.max(65, Math.min(105, Math.round(viewW / 14)));
+  for (let i = 0; i < count; i++) flakes.push(resetFlake({}, true));
+
+  let running = true;
+  let lastTs = 0;
+  let paintAcc = 0;
+
+  const draw = (ts) => {
+    if (!running) return;
+    requestAnimationFrame(draw);
+    if (!lastTs) lastTs = ts;
+    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    paintAcc += dt;
+
+    for (let i = 0; i < flakes.length; i++) {
+      const flake = flakes[i];
+      flake.wobble += flake.wobbleSpeed * dt;
+      if (flake.crystal) flake.rot += flake.spin * dt;
+      flake.y += flake.vy * dt;
+      flake.x += (flake.vx + Math.sin(flake.wobble) * (8 + flake.depth * 12)) * dt;
+      if (flake.y > viewH + 20 || flake.x < -40 || flake.x > viewW + 40) {
+        resetFlake(flake, false);
+      }
+    }
+
+    if (paintAcc < frameBudget) return;
+    paintAcc = 0;
+
+    ctx.clearRect(0, 0, viewW, viewH);
+    for (let i = 0; i < flakes.length; i++) {
+      const flake = flakes[i];
+      const size = flake.crystal ? flake.r * 2.3 : flake.r * 2.15;
+      const half = size * 0.5;
+      ctx.globalAlpha = flake.a;
+      if (flake.crystal) {
+        ctx.save();
+        ctx.translate(flake.x, flake.y);
+        ctx.rotate(flake.rot);
+        ctx.drawImage(flake.sprite, -half, -half, size, size);
+        ctx.restore();
+      } else {
+        ctx.drawImage(flake.sprite, flake.x - half, flake.y - half, size, size);
+      }
+    }
+    ctx.globalAlpha = 1;
+  };
+  requestAnimationFrame(draw);
+
   const burst = () => {
     if (!newYearSnowSeason()) {
       running = false;
@@ -10247,27 +11371,40 @@ function renderSentBadgeHtml(sentAt, toggleFnCall) {
 async function copyFormPdfToWhatsApp(endpoint, onDone) {
   const lang = currentLang === 'tr' ? 'tr' : 'en';
   try {
-    showToast(lang === 'tr' ? '⏳ PDF hazırlanıp panoya kopyalanıyor...' : '⏳ Generating PDF for WhatsApp...', 'info');
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ lang })
-    });
-    const data = await resp.json();
-    if (!resp.ok || !data.success) throw new Error(data.error || 'PDF error');
-    if (data.copiedToClipboard) {
-      showToast(lang === 'tr'
-        ? `📋 PDF kopyalandı (${data.fileName})! WhatsApp'ta Ctrl+V ile yapıştırın.`
-        : `📋 PDF copied (${data.fileName})! Paste in WhatsApp with Ctrl+V.`, 'success');
-    } else if (data.downloadUrl) {
-      window.open(data.downloadUrl, '_blank');
-      showToast(lang === 'tr'
-        ? `📄 PDF indirildi (${data.fileName}) — WhatsApp'a sürükleyip gönderin.`
-        : `📄 PDF downloaded (${data.fileName}) — drag into WhatsApp to send.`, 'success');
-    }
-    if (typeof onDone === 'function') onDone();
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'PDF hazırlanıyor...' : 'Generating PDF...');
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lang })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.success) throw new Error(data.error || 'PDF error');
+      setProgress(95);
+      if (data.downloadUrl) window.open(data.downloadUrl, '_blank');
+      setProgress(100);
+      if (typeof onDone === 'function') onDone();
+      if (data.copiedToClipboard) {
+        return {
+          success: true,
+          message: lang === 'tr'
+            ? `PDF kopyalandı (${data.fileName}) — WhatsApp'ta Ctrl+V`
+            : `PDF copied (${data.fileName}) — Ctrl+V in WhatsApp`
+        };
+      }
+      return {
+        success: true,
+        message: lang === 'tr'
+          ? `PDF indirildi (${data.fileName})`
+          : `PDF downloaded (${data.fileName})`
+      };
+    }, { title: lang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
   } catch (err) {
-    showToast((lang === 'tr' ? 'PDF kopyalama hatası: ' : 'Copy PDF error: ') + err.message, 'error');
+    // runWithDownloadProgress already shows error modal when thrown from workFn
+    // but if open failed before that:
+    if (!document.getElementById('modal-download-progress')?.classList.contains('active')) {
+      showToast((lang === 'tr' ? 'PDF kopyalama hatası: ' : 'Copy PDF error: ') + err.message, 'error');
+    }
   }
 }
 
@@ -10571,25 +11708,35 @@ function downloadReservationExcel(id) {
 
 async function downloadReservationPdf(id, receiptNo = '') {
   const lang = currentLang === 'tr' ? 'tr' : 'en';
-  const safeRcpt = String(receiptNo || id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const filename = `${lang === 'tr' ? 'URUN_AYIRMA' : 'ITEM_RESERVATION'}_${safeRcpt}.pdf`;
+  const filename = buildExportFileName([
+    lang === 'tr' ? 'Urun Ayirma' : 'Item Reservation',
+    cleanExportPart(String(receiptNo || id).replace(/\//g, '-'))
+  ], 'pdf');
   if (window.electronAPI && typeof window.electronAPI.savePdf === 'function') {
-    const res = await window.electronAPI.savePdf({
-      urlPath: `/api/reservations/${id}/print-html?lang=${lang}&autoprint=0`,
-      defaultFilename: filename,
-      landscape: true,
-      lang
-    });
-    if (res && res.success) {
-      await fetch(`/api/reservations/${id}/mark-sent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-      showToast((lang === 'tr' ? '📄 PDF Kaydedildi: ' : '📄 PDF Saved: ') + res.fileName, 'success');
-      loadReservations();
-    } else if (res && !res.canceled && res.error) {
-      showToast((lang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + res.error, 'error');
-    }
+    try {
+      const res = await savePdfWithProgress({
+        urlPath: `/api/reservations/${id}/print-html?lang=${lang}&autoprint=0`,
+        defaultFilename: filename,
+        landscape: true,
+        lang
+      });
+      if (res && res.success) {
+        await fetch(`/api/reservations/${id}/mark-sent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+        loadReservations();
+      }
+    } catch (_) {}
     return;
   }
-  window.open(`/api/reservations/${id}/print-html?lang=${lang}&autoprint=1`, '_blank');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/reservations/${id}/print-html?lang=${lang}&autoprint=1`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: lang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: lang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 async function downloadReservationExcelFromModal() {
@@ -10869,23 +12016,35 @@ function downloadProductionExcel(id) {
 
 async function downloadProductionPdf(id, receiptNo = '') {
   const lang = currentLang === 'tr' ? 'tr' : 'en';
-  const safeRcpt = String(receiptNo || id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const filename = `${lang === 'tr' ? 'URETIM_FORMU' : 'PRODUCTION_FORM'}_${safeRcpt}.pdf`;
+  const filename = buildExportFileName([
+    lang === 'tr' ? 'Uretim Formu' : 'Production Form',
+    cleanExportPart(String(receiptNo || id).replace(/\//g, '-'))
+  ], 'pdf');
   if (window.electronAPI && typeof window.electronAPI.savePdf === 'function') {
-    const res = await window.electronAPI.savePdf({
-      urlPath: `/api/production-forms/${id}/print-html?lang=${lang}&autoprint=0`,
-      defaultFilename: filename,
-      landscape: true,
-      lang
-    });
-    if (res && res.success) {
-      await fetch(`/api/production-forms/${id}/mark-sent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-      showToast((lang === 'tr' ? '📄 PDF Kaydedildi: ' : '📄 PDF Saved: ') + res.fileName, 'success');
-      loadProductionForms();
-    }
+    try {
+      const res = await savePdfWithProgress({
+        urlPath: `/api/production-forms/${id}/print-html?lang=${lang}&autoprint=0`,
+        defaultFilename: filename,
+        landscape: true,
+        lang
+      });
+      if (res && res.success) {
+        await fetch(`/api/production-forms/${id}/mark-sent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+        loadProductionForms();
+      }
+    } catch (_) {}
     return;
   }
-  window.open(`/api/production-forms/${id}/print-html?lang=${lang}&autoprint=1`, '_blank');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/production-forms/${id}/print-html?lang=${lang}&autoprint=1`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: lang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: lang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 function copyProductionPdfFromModal() {
@@ -11127,23 +12286,35 @@ function downloadItemRequestExcel(id) {
 
 async function downloadItemRequestPdf(id, reqNo = '') {
   const lang = currentLang === 'tr' ? 'tr' : 'en';
-  const safeNo = String(reqNo || id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const filename = `${lang === 'tr' ? 'URUN_TALEP' : 'ITEMS_REQUEST'}_${safeNo}.pdf`;
+  const filename = buildExportFileName([
+    lang === 'tr' ? 'Urun Talep' : 'Items Request',
+    cleanExportPart(String(reqNo || id).replace(/\//g, '-'))
+  ], 'pdf');
   if (window.electronAPI && typeof window.electronAPI.savePdf === 'function') {
-    const res = await window.electronAPI.savePdf({
-      urlPath: `/api/item-requests/${id}/print-html?lang=${lang}&autoprint=0`,
-      defaultFilename: filename,
-      landscape: false,
-      lang
-    });
-    if (res && res.success) {
-      await fetch(`/api/item-requests/${id}/mark-sent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
-      showToast((lang === 'tr' ? '📄 PDF Kaydedildi: ' : '📄 PDF Saved: ') + res.fileName, 'success');
-      loadItemRequests();
-    }
+    try {
+      const res = await savePdfWithProgress({
+        urlPath: `/api/item-requests/${id}/print-html?lang=${lang}&autoprint=0`,
+        defaultFilename: filename,
+        landscape: false,
+        lang
+      });
+      if (res && res.success) {
+        await fetch(`/api/item-requests/${id}/mark-sent`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+        loadItemRequests();
+      }
+    } catch (_) {}
     return;
   }
-  window.open(`/api/item-requests/${id}/print-html?lang=${lang}&autoprint=1`, '_blank');
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'PDF açılıyor...' : 'Opening PDF...');
+      setProgress(55);
+      window.open(`/api/item-requests/${id}/print-html?lang=${lang}&autoprint=1`, '_blank');
+      await new Promise((r) => setTimeout(r, 500));
+      setProgress(100);
+      return { success: true, message: lang === 'tr' ? 'PDF açıldı.' : 'PDF opened.' };
+    }, { title: lang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+  } catch (_) {}
 }
 
 function copyItemRequestPdfFromModal() {

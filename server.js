@@ -22,6 +22,45 @@ const wss = new WebSocketServer({ server });
 
 const PORT = process.env.PORT || 5000;
 
+/** Readable export filenames: "Turco Multilink - Daily Closing Report - 01.12.2026 - 09.12.2026.pdf" */
+function formatExportDate(d) {
+  const s = String(d || '').trim();
+  if (!s) return '';
+  if (/^\d{2}\.\d{2}\.\d{4}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const [y, m, day] = s.slice(0, 10).split('-');
+    return `${day}.${m}.${y}`;
+  }
+  return s.replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function formatExportDateRange(start, end) {
+  const a = formatExportDate(start);
+  const b = formatExportDate(end);
+  if (a && b && a !== b) return `${a} - ${b}`;
+  return a || b || '';
+}
+function cleanExportPart(s) {
+  return String(s || '')
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+    .replace(/_+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function buildExportFileName(parts, ext) {
+  const name = (Array.isArray(parts) ? parts : [parts])
+    .map(cleanExportPart)
+    .filter(Boolean)
+    .join(' - ');
+  const e = String(ext || 'bin').replace(/^\./, '');
+  return `${name || 'AykarLite'}.${e}`;
+}
+function setDownloadFilename(res, fileName) {
+  const safe = cleanExportPart(fileName) || 'download.bin';
+  const ascii = safe.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
+  const encoded = encodeURIComponent(safe);
+  res.setHeader('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`);
+}
+
 // --- sale_items helpers (modal: name / qty / price) ---
 function parseSaleItemsMoney(v) {
   const cleaned = String(v || '').replace(/[^\d]/g, '');
@@ -270,7 +309,13 @@ function getRemoteClientsSnapshot() {
     const meta = client._clientMeta;
     if (!meta || meta.isLocal) return;
     if (!byIp.has(meta.ip)) {
-      byIp.set(meta.ip, { ip: meta.ip, device: meta.device, connectedAt: meta.connectedAt, tabs: 1 });
+      byIp.set(meta.ip, {
+        ip: meta.ip,
+        device: meta.device || 'Laptop',
+        deviceKind: meta.deviceKind || 'laptop',
+        connectedAt: meta.connectedAt,
+        tabs: 1
+      });
     } else {
       byIp.get(meta.ip).tabs += 1;
     }
@@ -283,14 +328,31 @@ function broadcastRemoteClients() {
   broadcast('REMOTE_CLIENTS_UPDATED', getRemoteClientsSnapshot());
 }
 
+function detectClientDevice(uaRaw) {
+  const ua = String(uaRaw || '');
+  if (/Smart[- ]?TV|BRAVIA|AppleTV|HbbTV|WebOS|Tizen|CrKey|AFT[A-Z]|Android TV|GoogleTV|Roku|Viera|NetCast/i.test(ua)) {
+    return { kind: 'tv', label: 'TV' };
+  }
+  if (/iPad|Tablet|PlayBook|Silk\/|Kindle|Android(?!.*Mobile)/i.test(ua)
+      || (/Android/i.test(ua) && !/Mobile/i.test(ua))) {
+    return { kind: 'tablet', label: 'Tablet' };
+  }
+  if (/iPhone|iPod|Android.*Mobile|Mobile|Windows Phone|BlackBerry|IEMobile|Opera Mini/i.test(ua)) {
+    return { kind: 'phone', label: 'Phone' };
+  }
+  // Desktop / laptop browsers share the same UA family — show as laptop (store terminal)
+  return { kind: 'laptop', label: 'Laptop' };
+}
+
 wss.on('connection', (ws, req) => {
   const rawIp = String((req && req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
   const isLocal = !rawIp || rawIp === '127.0.0.1' || rawIp === '::1';
   const ua = String((req && req.headers && req.headers['user-agent']) || '');
-  const device = /Android|iPhone|iPad|Mobile/i.test(ua) ? 'Mobile' : 'PC';
+  const detected = detectClientDevice(ua);
   ws._clientMeta = {
     ip: rawIp || 'unknown',
-    device,
+    device: detected.label,
+    deviceKind: detected.kind,
     isLocal,
     connectedAt: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
   };
@@ -637,12 +699,18 @@ app.use('/api', (req, res, next) => {
     res.send = (body) => {
       try {
         const disp = String(res.getHeader('Content-Disposition') || '');
-        const m = disp.match(/filename="?([^";]+)"?/i);
-        if (m && Buffer.isBuffer(body)) {
+        let origName = '';
+        const mStar = disp.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+        if (mStar) {
+          try { origName = decodeURIComponent(mStar[1].trim()); } catch (_) { origName = mStar[1].trim(); }
+        } else {
+          const m = disp.match(/filename="?([^";]+)"?/i);
+          if (m) origName = m[1].trim();
+        }
+        if (origName && Buffer.isBuffer(body)) {
           const downloadsDir = path.join(os.homedir(), 'Downloads');
           if (!fs.existsSync(downloadsDir)) fs.mkdirSync(downloadsDir, { recursive: true });
-          const origName = m[1].trim();
-          const ext = path.extname(origName);
+          const ext = path.extname(origName) || '.xlsx';
           const base = path.basename(origName, ext);
           let dest = path.join(downloadsDir, origName);
           let counter = 1;
@@ -906,7 +974,7 @@ app.get('/api/dashboard/stats', (req, res) => {
             AND UPPER(status) NOT LIKE '%PARÇA%'
         )
       ORDER BY (substr(date, 7, 4) || substr(date, 4, 2) || substr(date, 1, 2)) ASC, id ASC
-      LIMIT 8
+      LIMIT 14
     `).all();
 
     // 5. Carry-Over: Kalan Bakiye & Vade Takibi (Grouped by customer -> combined total debt across all invoices!)
@@ -1021,10 +1089,13 @@ app.get('/api/sales/excel', async (req, res) => {
       lang
     });
 
-    const fileSuffix = startDate && endDate ? `${startDate}_${endDate}` : (lang === 'tr' ? 'Tum_Kayitlar' : 'All_Records');
-    const filePrefix = lang === 'tr' ? 'Satis_Raporu' : 'Sales_Report';
+    const excelFileName = buildExportFileName([
+      storeName,
+      lang === 'tr' ? 'Satis Raporu' : 'Sales Report',
+      formatExportDateRange(startDate, endDate) || (lang === 'tr' ? 'Tum Kayitlar' : 'All Records')
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}_${fileSuffix}.xlsx"`);
+    setDownloadFilename(res, excelFileName);
     res.send(buffer);
   } catch (err) {
     res.status(500).send(`Excel export error: ${err.message}`);
@@ -1254,23 +1325,35 @@ app.post('/api/deliveries', (req, res) => {
       if (dup) {
         return res.status(409).json({
           code: 'DUPLICATE_DELIVERY',
-          error: `Bu makbuz numarası (${normReceipt}) için zaten teslimat kaydı oluşturulmuş! / A delivery record already exists for receipt ${normReceipt}.`
+          receipt_no: normReceipt,
+          error: `A delivery record already exists for receipt ${normReceipt}.`
         });
       }
       // Block delivery creation if the linked sale still has an unpaid balance
       const linkedSale = db.prepare(`
-        SELECT id, receipt_no, customer_name, total_amount, paid_amount
+        SELECT id, receipt_no, customer_name, total_amount, paid_amount, status
         FROM sales
         WHERE UPPER(TRIM(receipt_no)) = ? AND COALESCE(is_cancelled, 0) = 0
       `).get(normReceipt);
       if (linkedSale) {
+        const saleSt = String(linkedSale.status || '').toUpperCase();
+        const saleFullyDelivered = (saleSt.includes('DELIVER') || saleSt.includes('GİTTİ') || saleSt.includes('GITTI') || saleSt.includes('TESLİM') || saleSt.includes('TESLIM'))
+          && !saleSt.includes('PARTIAL') && !saleSt.includes('PARÇA') && !saleSt.includes('PARCA');
+        if (saleFullyDelivered) {
+          return res.status(409).json({
+            code: 'ALREADY_DELIVERED',
+            receipt_no: normReceipt,
+            error: `The selected sale (${normReceipt}) is already delivered.`
+          });
+        }
         const remaining = Math.max(0, (parseFloat(linkedSale.total_amount) || 0) - (parseFloat(linkedSale.paid_amount) || 0));
         if (remaining > 0.01) {
           const fmtRem = Math.round(remaining).toLocaleString('en-US');
           return res.status(400).json({
             code: 'UNPAID_BALANCE',
+            receipt_no: normReceipt,
             remaining: Math.round(remaining),
-            error: `Müşterinin ₦ ${fmtRem} kalan bakiyesi var! Bakiye tamamen ödenmeden teslimat kaydı oluşturulamaz. / Customer still has an unpaid balance of ₦ ${fmtRem}! Delivery cannot be created until full payment is completed.`
+            error: `Customer still has an unpaid balance of ₦ ${fmtRem}! Delivery cannot be created until full payment is completed.`
           });
         }
       }
@@ -1494,14 +1577,18 @@ app.get('/api/expenses/excel', async (req, res) => {
       category: category || 'ALL',
       lang
     });
-    const filePrefix = lang === 'tr' ? 'Masraf_Raporu' : 'Expenses_Report';
-    const fileSuffix = (period === 'custom' && startDate && endDate)
-      ? `${startDate}_${endDate}`
+    const datePart = (period === 'custom' && startDate && endDate)
+      ? formatExportDateRange(startDate, endDate)
       : (period === 'today' || date)
-        ? (date || getTodayStr())
-        : (period === 'month' ? 'Ay' : (lang === 'tr' ? 'Tum_Kayitlar' : 'All_Records'));
+        ? formatExportDate(date || getTodayStr())
+        : (period === 'month' ? (lang === 'tr' ? 'Bu Ay' : 'This Month') : (lang === 'tr' ? 'Tum Kayitlar' : 'All Records'));
+    const excelFileName = buildExportFileName([
+      storeName,
+      lang === 'tr' ? 'Masraf Raporu' : 'Expenses Report',
+      datePart
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${filePrefix}_${fileSuffix}.xlsx"`);
+    setDownloadFilename(res, excelFileName);
     res.send(buffer);
   } catch (err) {
     res.status(500).send(`Excel export error: ${err.message}`);
@@ -1900,9 +1987,13 @@ app.get('/api/complaints/excel', async (req, res) => {
     ];
 
     const buffer = await wb.xlsx.writeBuffer();
-    const filename = isTr ? 'Sikayet_ve_Servis_Raporu.xlsx' : 'Complaints_Service_Report.xlsx';
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const filename = buildExportFileName([
+      (storeRow && storeRow.value) || 'AykarLite',
+      isTr ? 'Sikayet ve Servis Raporu' : 'Complaints Service Report'
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    setDownloadFilename(res, filename);
     res.send(Buffer.from(buffer));
   } catch (err) {
     res.status(500).send(`Complaints Excel export error: ${err.message}`);
@@ -2198,11 +2289,13 @@ app.get('/api/daily-report/excel', async (req, res) => {
     const lang = req.query.lang || 'en';
     const data = dailyReportService.getDailyReportData(db, reportDate, endDate);
     const buffer = await dailyReportService.generateExcelXlsx(data, lang);
-    const safeDate = reportDate.replace(/\./g, '_');
-    const storePrefix = (data.storeName || 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
-    const excelFileName = lang === 'tr' ? `${storePrefix}_Gun_Sonu_Raporu_${safeDate}.xlsx` : `${storePrefix}_Daily_Closing_Report_${safeDate}.xlsx`;
+    const excelFileName = buildExportFileName([
+      data.storeName || 'AykarLite',
+      lang === 'tr' ? 'Gun Sonu Raporu' : 'Daily Closing Report',
+      formatExportDateRange(reportDate, endDate)
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${excelFileName}"`);
+    setDownloadFilename(res, excelFileName);
     res.send(buffer);
   } catch (err) {
     res.status(500).send(`Excel export error: ${err.message}`);
@@ -2262,13 +2355,11 @@ app.post('/api/daily-report/copy-pdf', (req, res) => {
     const data = dailyReportService.getDailyReportData(db, reportDate, endDate);
     const html = dailyReportService.generateReportPrintHtml(data, lang, false);
     const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
-    const storePrefix = ((storeRow && storeRow.value) || 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
-    const cleanStart = String(reportDate).replace(/[\.\/\\]/g, '_');
-    const cleanEnd = endDate ? String(endDate).replace(/[\.\/\\]/g, '_') : '';
-    const dateSuffix = cleanEnd && cleanEnd !== cleanStart ? `${cleanStart}_${cleanEnd}` : cleanStart;
-    const targetName = lang === 'tr'
-      ? `${storePrefix}_Gun_Sonu_Raporu_${dateSuffix}.pdf`
-      : `${storePrefix}_Daily_Closing_Report_${dateSuffix}.pdf`;
+    const targetName = buildExportFileName([
+      (storeRow && storeRow.value) || 'AykarLite',
+      lang === 'tr' ? 'Gun Sonu Raporu' : 'Daily Closing Report',
+      formatExportDateRange(reportDate, endDate)
+    ], 'pdf');
 
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
@@ -2419,15 +2510,13 @@ app.post('/api/settings', (req, res) => {
       monthly_sales_target: Number.isFinite(parsedCurTarget) && parsedCurTarget >= 0 ? parsedCurTarget : 0
     };
 
-    try {
-      brandService.applyInstalledBrand({
-        store_name: name,
-        store_logo: logo,
-        store_logo_image: fullSettings.store_logo_image
-      });
-    } catch (brandErr) {
-      console.error('[Server] Brand sync error:', brandErr.message);
-    }
+    Promise.resolve(brandService.applyInstalledBrand({
+      store_name: name,
+      store_logo: logo,
+      store_logo_image: fullSettings.store_logo_image
+    })).catch((brandErr) => {
+      console.error('[Server] Brand sync error:', brandErr && brandErr.message ? brandErr.message : brandErr);
+    });
 
     broadcast('SETTINGS_UPDATED', fullSettings);
     res.json({ success: true, ...fullSettings });
@@ -2445,7 +2534,7 @@ app.get('/api/database/backup', (req, res) => {
       try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
       const data = fs.readFileSync(dbFile);
       res.setHeader('Content-Type', 'application/x-sqlite3');
-      res.setHeader('Content-Disposition', `attachment; filename="AykarLite_Database_Backup_${dateStr}.db"`);
+      setDownloadFilename(res, buildExportFileName(['AykarLite', 'Database Backup', formatExportDate(dateStr)], 'db'));
       res.setHeader('Content-Length', data.length);
       res.send(data);
     } catch (e) {
@@ -3178,9 +3267,13 @@ app.get('/api/customers/excel', async (req, res) => {
     ];
 
     const buffer = await wb.xlsx.writeBuffer();
-    const filename = isTr ? 'Musteriler_ve_Bakiyeler.xlsx' : 'Customers_Balance_Report.xlsx';
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const filename = buildExportFileName([
+      (storeRow && storeRow.value) || 'AykarLite',
+      isTr ? 'Musteriler ve Bakiyeler' : 'Customers Balance Report'
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    setDownloadFilename(res, filename);
     res.send(Buffer.from(buffer));
   } catch (err) {
     res.status(500).send(`Customers Excel export error: ${err.message}`);
@@ -3722,7 +3815,7 @@ app.post('/api/sales/:id/copy-pdf', (req, res) => {
     if (!sale) return res.status(404).json({ error: 'Sale record not found' });
     const lang = ((req.body && req.body.lang) || req.query.lang) === 'en' ? 'en' : 'tr';
     const docType = ((req.body && req.body.type) || req.query.type) === 'waybill' ? 'waybill' : 'invoice';
-    const cleanRec = String(sale.receipt_no || sale.id).replace(/[^a-zA-Z0-9]/g, '_');
+    const recLabel = cleanExportPart(String(sale.receipt_no || sale.id).replace(/\//g, '-'));
 
     let html = '';
     let targetName = '';
@@ -3745,14 +3838,14 @@ app.post('/api/sales/:id/copy-pdf', (req, res) => {
         notes: (linkedDelivery && linkedDelivery.feedback) || sale.notes
       };
       html = documentService.generateWaybillHtml(db, info, lang, false);
-      targetName = lang === 'tr' ? `Sevk_Irsaliyesi_${cleanRec}.pdf` : `Waybill_${cleanRec}.pdf`;
+      targetName = buildExportFileName([lang === 'tr' ? 'Sevk Irsaliyesi' : 'Waybill', recLabel], 'pdf');
     } else {
       let payments = [];
       try {
         payments = db.prepare('SELECT * FROM sale_payments WHERE sale_id = ? ORDER BY id ASC').all(sale.id);
       } catch (e) {}
       html = documentService.generateInvoiceHtml(db, sale, payments, lang, false);
-      targetName = lang === 'tr' ? `Fatura_${cleanRec}.pdf` : `Invoice_${cleanRec}.pdf`;
+      targetName = buildExportFileName([lang === 'tr' ? 'Fatura' : 'Invoice', recLabel], 'pdf');
     }
 
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
@@ -3779,7 +3872,7 @@ app.post('/api/deliveries/:id/copy-pdf', (req, res) => {
       }
     } catch (e) {}
     const lang = ((req.body && req.body.lang) || req.query.lang) === 'en' ? 'en' : 'tr';
-    const cleanRec = String(deliv.receipt_no || deliv.id).replace(/[^a-zA-Z0-9]/g, '_');
+    const recLabel = cleanExportPart(String(deliv.receipt_no || deliv.id).replace(/\//g, '-'));
     const info = {
       id: deliv.id,
       receipt_no: deliv.receipt_no,
@@ -3794,7 +3887,7 @@ app.post('/api/deliveries/:id/copy-pdf', (req, res) => {
       notes: deliv.feedback || (linkedSale ? linkedSale.notes : '')
     };
     const html = documentService.generateWaybillHtml(db, info, lang, false);
-    const targetName = lang === 'tr' ? `Sevk_Irsaliyesi_${cleanRec}.pdf` : `Waybill_${cleanRec}.pdf`;
+    const targetName = buildExportFileName([lang === 'tr' ? 'Sevk Irsaliyesi' : 'Waybill', recLabel], 'pdf');
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
     res.json({
@@ -4546,7 +4639,11 @@ app.get('/api/delivery-balance/excel', async (req, res) => {
 
     const buf = await wb.xlsx.writeBuffer();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="Delivery_Balance_${new Date().toISOString().slice(0,10)}.xlsx"`);
+    setDownloadFilename(res, buildExportFileName([
+      'AykarLite',
+      'Delivery Balance',
+      formatExportDate(new Date().toISOString().slice(0, 10))
+    ], 'xlsx'));
     res.send(Buffer.from(buf));
   } catch (err) {
     res.status(500).send(err.message);
@@ -4751,7 +4848,11 @@ app.get('/api/pr/excel', async (req, res) => {
     });
     const buf = await wb.xlsx.writeBuffer();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="Turco_PR_Outreach_${new Date().toISOString().slice(0, 10)}.xlsx"`);
+    setDownloadFilename(res, buildExportFileName([
+      'AykarLite',
+      'PR Outreach',
+      formatExportDate(new Date().toISOString().slice(0, 10))
+    ], 'xlsx'));
     res.send(Buffer.from(buf));
   } catch (err) {
     res.status(500).send(err.message);
@@ -5133,14 +5234,14 @@ app.get('/api/customer-followups/excel', async (req, res) => {
     ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
 
     ws.mergeCells('H1:J1');
-    ws.getCell('H1').value = isTr ? 'TEKLİFLER (OFFERS)' : 'OFFERS';
+    ws.getCell('H1').value = isTr ? 'TEKLİFLER' : 'OFFERS';
     ws.getCell('H1').font = { bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
     ws.getCell('H1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0284C7' } };
     ws.getCell('H1').alignment = { horizontal: 'center', vertical: 'middle' };
 
     const headers = isTr
       ? ['#', 'Müşteri Adı', 'Satış Personeli', 'Satış Durumu', 'Satış Nedeni', 'Satılmama Nedeni', 'Açıklama', 'Ürünler', 'Mağaza Fiyatı', 'Müşteri Teklifi']
-      : ['#', 'Customer (Name)', 'Sales Staff', 'Sales Status', 'Sold (Reason)', 'Not Sold (Reason)', 'Explanation', 'PRODUCTS', 'BAFFI PRICE', 'CUSTOMER PRICE'];
+      : ['#', 'Customer Name', 'Sales Staff', 'Sales Status', 'Sold Reason', 'Not Sold Reason', 'Explanation', 'Products', 'Store Price', 'Customer Price'];
     ws.addRow(headers);
     ws.getRow(2).font = { bold: true };
     ws.getColumn(1).width = 5;
@@ -5169,7 +5270,12 @@ app.get('/api/customer-followups/excel', async (req, res) => {
 
     const buf = await wb.xlsx.writeBuffer();
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="Turco_Customer_FollowUp_${startDate.replace(/\./g, '-')}.xlsx"`);
+    const storeRowFu = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    setDownloadFilename(res, buildExportFileName([
+      (storeRowFu && storeRowFu.value) || 'AykarLite',
+      isTr ? 'Musteri Takip' : 'Customer FollowUp',
+      formatExportDateRange(startDate, endDate)
+    ], 'xlsx'));
     res.send(Buffer.from(buf));
   } catch (err) {
     res.status(500).send(err.message);
@@ -5184,11 +5290,12 @@ function buildCustomerFollowupPrintHtml(reqQuery, lang = 'en', autoPrint = true)
 
   const bodyRows = rows.map((r, i) => {
     const isSold = String(r.sales_status || '').toUpperCase() === 'SOLD';
+    const statusClass = isSold ? 'status-sold' : 'status-not-sold';
     return `<tr>
       <td style="text-align:center;">${i + 1}</td>
       <td style="font-style:italic;font-weight:700;">${esc(r.customer_name)}</td>
       <td style="text-align:center;font-style:italic;">${esc(r.sales_staff)}</td>
-      <td style="text-align:center;font-weight:800;color:#fff;background:${isSold ? '#16a34a' : '#dc2626'};">${esc(r.sales_status)}</td>
+      <td class="${statusClass}">${esc(r.sales_status)}</td>
       <td>${esc(r.sold_reason)}</td>
       <td>${esc(r.not_sold_reason)}</td>
       <td>${esc(r.explanation)}</td>
@@ -5198,32 +5305,83 @@ function buildCustomerFollowupPrintHtml(reqQuery, lang = 'en', autoPrint = true)
     </tr>`;
   }).join('');
 
-  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Daily Customer Follow-up</title>
-  <style>@page{size:A4 landscape;margin:8mm;}body{font-family:'Segoe UI',Arial,sans-serif;font-size:10px;color:#0f172a;}
-  table{width:100%;border-collapse:collapse;}th,td{border:1px solid #334155;padding:4px 5px;vertical-align:middle;}
+  const pageTitle = isTr ? 'Günlük Müşteri Takip' : 'Daily Customer Follow-up';
+  const sheetTitle = isTr
+    ? `TURCO MÜŞTERİ TAKİP — ${esc(startDate)}${endDate !== startDate ? ' - ' + esc(endDate) : ''}`
+    : `TURCO CUSTOMER FOLLOW-UP — ${esc(startDate)}${endDate !== startDate ? ' - ' + esc(endDate) : ''}`;
+  const hdrForm = isTr ? 'Günlük Müşteri Takip Formu' : 'Daily Customer Follow-up Form';
+  const hdrOffers = isTr ? 'TEKLİFLER' : 'OFFERS';
+  const colHeaders = isTr
+    ? ['#', 'Müşteri Adı', 'Satış Personeli', 'Satış Durumu', 'Satış Nedeni', 'Satılmama Nedeni', 'Açıklama', 'Ürünler', 'Mağaza Fiyatı', 'Müşteri Teklifi']
+    : ['#', 'Customer Name', 'Sales Staff', 'Sales Status', 'Sold Reason', 'Not Sold Reason', 'Explanation', 'Products', 'Store Price', 'Customer Price'];
+
+  return `<!DOCTYPE html><html lang="${isTr ? 'tr' : 'en'}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${pageTitle}</title>
+  <style>
+    @page{size:A4 landscape;margin:8mm;}
+    *,*::before,*::after{box-sizing:border-box;}
+    html,body{width:100%;height:100%;margin:0;padding:0;
+      -webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;color-adjust:exact!important;}
+    body{font-family:'Segoe UI',Arial,sans-serif;font-size:10px;color:#0f172a;background:#fff;}
+    .sheet{width:100%;max-width:none;padding:12px 14px;}
+    .title{font-weight:800;font-size:13px;margin:0 0 8px;}
+    table{width:100%!important;border-collapse:collapse;table-layout:fixed;}
+    th,td{border:1px solid #334155;padding:5px 6px;vertical-align:middle;word-wrap:break-word;overflow-wrap:anywhere;
+      -webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    th{background-clip:padding-box;}
+    .status-sold{text-align:center;font-weight:800;color:#fff!important;background:#16a34a!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    .status-not-sold{text-align:center;font-weight:800;color:#fff!important;background:#dc2626!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    .hdr-form{background:#f59e0b!important;color:#0f172a!important;text-align:center;font-size:11px;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    .hdr-offers{background:#0284c7!important;color:#fff!important;text-align:center;font-size:11px;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    .hdr-row{background:#f1f5f9!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    .hdr-sold{background:#16a34a!important;color:#fff!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    .hdr-not-sold{background:#dc2626!important;color:#fff!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    /* Screen preview: fill the whole window (not a tiny print strip on the left) */
+    @media screen{
+      html,body{width:100vw!important;min-width:100vw!important;max-width:100vw!important;overflow-x:hidden;}
+      body{background:#e2e8f0;padding:12px;min-height:100vh;}
+      .sheet{display:block;width:100%!important;max-width:none!important;min-width:0;background:#fff;min-height:calc(100vh - 24px);border-radius:8px;box-shadow:0 2px 14px rgba(15,23,42,.08);padding:14px 16px;}
+      table{width:100%!important;min-width:100%!important;table-layout:fixed!important;font-size:11px;}
+      th,td{padding:6px 7px;}
+      col.c-num{width:3%;} col.c-cust{width:12%;} col.c-staff{width:9%;} col.c-status{width:8%;}
+      col.c-sold{width:12%;} col.c-nsold{width:12%;} col.c-expl{width:14%;}
+      col.c-prod{width:14%;} col.c-bp{width:8%;} col.c-cp{width:8%;}
+    }
+    @media print{
+      body{background:#fff;padding:0;}
+      .sheet{padding:0;min-height:0;box-shadow:none;border-radius:0;width:100%;}
+      table{table-layout:auto;}
+    }
   </style></head><body>
-  <div style="font-weight:800;font-size:13px;margin-bottom:6px;">TURCO CUSTOMER FOLLOW UP — ${esc(startDate)}${endDate !== startDate ? ' - ' + esc(endDate) : ''}</div>
+  <div class="sheet">
+  <div class="title">${sheetTitle}</div>
   <table>
+    <colgroup>
+      <col class="c-num"><col class="c-cust"><col class="c-staff"><col class="c-status">
+      <col class="c-sold"><col class="c-nsold"><col class="c-expl">
+      <col class="c-prod"><col class="c-bp"><col class="c-cp">
+    </colgroup>
     <thead>
       <tr>
-        <th colspan="7" style="background:#f59e0b;color:#0f172a;text-align:center;font-size:11px;">${isTr ? 'Günlük Müşteri Takip Formu' : 'Daily Customer Follow-up Form'}</th>
-        <th colspan="3" style="background:#0284c7;color:#fff;text-align:center;font-size:11px;">${isTr ? 'TEKLİFLER (OFFERS)' : 'OFFERS'}</th>
+        <th colspan="7" class="hdr-form">${hdrForm}</th>
+        <th colspan="3" class="hdr-offers">${hdrOffers}</th>
       </tr>
-      <tr style="background:#f1f5f9;">
-        <th>#</th>
-        <th>${isTr ? 'Müşteri Adı' : 'Customer (Name)'}</th>
-        <th>${isTr ? 'Satış Personeli' : 'Satış Personeli (İsim)'}</th>
-        <th>${isTr ? 'Satış Durumu' : 'Sales Status'}</th>
-        <th style="background:#16a34a;color:#fff;">${isTr ? 'Satış Nedeni' : 'Sold (Reason)'}</th>
-        <th style="background:#dc2626;color:#fff;">${isTr ? 'Satılmama Nedeni' : 'Not Sold (Reason)'}</th>
-        <th>${isTr ? 'Açıklama' : 'Explanation'}</th>
-        <th>${isTr ? 'ÜRÜNLER' : 'PRODUCTS'}</th>
-        <th>${isTr ? 'MAĞAZA FİYATI' : 'BAFFI PRICE'}</th>
-        <th>${isTr ? 'MÜŞTERİ TEKLİFİ' : 'CUSTOMER PRICE'}</th>
+      <tr class="hdr-row">
+        <th>${colHeaders[0]}</th>
+        <th>${colHeaders[1]}</th>
+        <th>${colHeaders[2]}</th>
+        <th>${colHeaders[3]}</th>
+        <th class="hdr-sold">${colHeaders[4]}</th>
+        <th class="hdr-not-sold">${colHeaders[5]}</th>
+        <th>${colHeaders[6]}</th>
+        <th>${colHeaders[7]}</th>
+        <th>${colHeaders[8]}</th>
+        <th>${colHeaders[9]}</th>
       </tr>
     </thead>
     <tbody>${bodyRows || `<tr><td colspan="10" style="text-align:center;padding:16px;">${isTr ? 'Bu tarih için kayıt yok.' : 'No records for this date.'}</td></tr>`}</tbody>
   </table>
+  </div>
   ${autoPrint ? '<script>window.onload=function(){setTimeout(function(){window.print();},250);}</script>' : ''}
   </body></html>`;
 }
@@ -5245,11 +5403,11 @@ app.post('/api/customer-followups/copy-pdf', (req, res) => {
     const lang = b.lang === 'tr' ? 'tr' : 'en';
     const html = buildCustomerFollowupPrintHtml(b, lang, false);
     const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
-    const storePrefix = ((storeRow && storeRow.value) || 'AykarLite').replace(/[^a-zA-Z0-9]/g, '_');
-    const cleanDate = String(b.startDate || getTodayStr()).replace(/[\.\/\\]/g, '_');
-    const targetName = lang === 'tr'
-      ? `${storePrefix}_Musteri_Takip_${cleanDate}.pdf`
-      : `${storePrefix}_Customer_FollowUp_${cleanDate}.pdf`;
+    const targetName = buildExportFileName([
+      (storeRow && storeRow.value) || 'AykarLite',
+      lang === 'tr' ? 'Musteri Takip' : 'Customer FollowUp',
+      formatExportDate(b.startDate || getTodayStr())
+    ], 'pdf');
 
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
@@ -5277,11 +5435,13 @@ app.get('/api/monthly-report/excel', async (req, res) => {
     const lang = req.query.lang === 'tr' ? 'tr' : 'en';
     const buf = await monthlyReportService.generateMonthlyReportWorkbook(db, monthKey, lang, startDate, endDate);
     const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
-    const safeStore = String((storeRow && storeRow.value) || 'AykarLite').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || 'AykarLite';
-    const reportTag = lang === 'tr' ? 'AYLIK_RAPOR' : 'MONTHLY_REPORT';
-    const fileLabel = (startDate && endDate) ? `${startDate.replace(/\./g, '-')}_to_${endDate.replace(/\./g, '-')}` : monthKey;
+    const excelFileName = buildExportFileName([
+      (storeRow && storeRow.value) || 'AykarLite',
+      lang === 'tr' ? 'Aylik Rapor' : 'Monthly Report',
+      formatExportDateRange(startDate, endDate) || monthKey
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeStore}_${reportTag}_${fileLabel}.xlsx"`);
+    setDownloadFilename(res, excelFileName);
     res.send(buf);
   } catch (err) {
     res.status(500).send(err.message);
@@ -5439,10 +5599,12 @@ app.get('/api/reservations/:id/excel', async (req, res) => {
     const stamp = formatSentStamp();
     db.prepare('UPDATE warehouse_reservations SET sent_at = ? WHERE id = ?').run(stamp, r.id);
     broadcast('RESERVATIONS_UPDATED', { id: r.id, sent_at: stamp });
-    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const prefix = lang === 'tr' ? 'URUN_AYIRMA' : 'ITEM_RESERVATION';
+    const excelName = buildExportFileName([
+      lang === 'tr' ? 'Urun Ayirma' : 'Item Reservation',
+      cleanExportPart(String(r.receipt_no || r.id).replace(/\//g, '-'))
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${prefix}_${safeRcpt}.xlsx"`);
+    setDownloadFilename(res, excelName);
     res.send(buf);
   } catch (err) {
     res.status(500).send(err.message);
@@ -5483,8 +5645,10 @@ app.post('/api/reservations/:id/copy-pdf', (req, res) => {
     if (!r) return res.status(404).json({ error: 'Reservation record not found.' });
     const lang = ((req.body && req.body.lang) || req.query.lang) === 'tr' ? 'tr' : 'en';
     const html = warehouseFormService.generateReservationPrintHtml(db, r, lang, false);
-    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const targetName = `${lang === 'tr' ? 'URUN_AYIRMA' : 'ITEM_RESERVATION'}_${safeRcpt}.pdf`;
+    const targetName = buildExportFileName([
+      lang === 'tr' ? 'Urun Ayirma' : 'Item Reservation',
+      cleanExportPart(String(r.receipt_no || r.id).replace(/\//g, '-'))
+    ], 'pdf');
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
     const stamp = formatSentStamp();
@@ -5672,10 +5836,12 @@ app.get('/api/production-forms/:id/excel', async (req, res) => {
     const stamp = formatSentStamp();
     db.prepare('UPDATE production_forms SET sent_at = ? WHERE id = ?').run(stamp, r.id);
     broadcast('PRODUCTION_UPDATED', { id: r.id, sent_at: stamp });
-    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const prefix = lang === 'tr' ? 'URETIM_FORMU' : 'PRODUCTION_FORM';
+    const excelName = buildExportFileName([
+      lang === 'tr' ? 'Uretim Formu' : 'Production Form',
+      cleanExportPart(String(r.receipt_no || r.id).replace(/\//g, '-'))
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${prefix}_${safeRcpt}.xlsx"`);
+    setDownloadFilename(res, excelName);
     res.send(buf);
   } catch (err) {
     res.status(500).send(err.message);
@@ -5701,8 +5867,10 @@ app.post('/api/production-forms/:id/copy-pdf', (req, res) => {
     if (!r) return res.status(404).json({ error: 'Production form not found.' });
     const lang = ((req.body && req.body.lang) || req.query.lang) === 'tr' ? 'tr' : 'en';
     const html = warehouseFormService.generateProductionPrintHtml(db, r, lang, false);
-    const safeRcpt = String(r.receipt_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const targetName = `${lang === 'tr' ? 'URETIM_FORMU' : 'PRODUCTION_FORM'}_${safeRcpt}.pdf`;
+    const targetName = buildExportFileName([
+      lang === 'tr' ? 'Uretim Formu' : 'Production Form',
+      cleanExportPart(String(r.receipt_no || r.id).replace(/\//g, '-'))
+    ], 'pdf');
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
     const stamp = formatSentStamp();
@@ -5914,10 +6082,12 @@ app.get('/api/item-requests/:id/excel', async (req, res) => {
     const stamp = formatSentStamp();
     db.prepare('UPDATE item_requests SET sent_at = ? WHERE id = ?').run(stamp, r.id);
     broadcast('ITEM_REQUESTS_UPDATED', { id: r.id, sent_at: stamp });
-    const safeNo = String(r.request_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const prefix = lang === 'tr' ? 'URUN_TALEP' : 'ITEMS_REQUEST';
+    const excelName = buildExportFileName([
+      lang === 'tr' ? 'Urun Talep' : 'Items Request',
+      cleanExportPart(String(r.request_no || r.id).replace(/\//g, '-'))
+    ], 'xlsx');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${prefix}_${safeNo}.xlsx"`);
+    setDownloadFilename(res, excelName);
     res.send(buf);
   } catch (err) {
     res.status(500).send(err.message);
@@ -5943,8 +6113,10 @@ app.post('/api/item-requests/:id/copy-pdf', (req, res) => {
     if (!r) return res.status(404).json({ error: 'Item request not found.' });
     const lang = ((req.body && req.body.lang) || req.query.lang) === 'tr' ? 'tr' : 'en';
     const html = warehouseFormService.generateItemRequestPrintHtml(db, r, lang, false);
-    const safeNo = String(r.request_no || r.id).replace(/[^a-zA-Z0-9_-]+/g, '_');
-    const targetName = `${lang === 'tr' ? 'URUN_TALEP' : 'ITEMS_REQUEST'}_${safeNo}.pdf`;
+    const targetName = buildExportFileName([
+      lang === 'tr' ? 'Urun Talep' : 'Items Request',
+      cleanExportPart(String(r.request_no || r.id).replace(/\//g, '-'))
+    ], 'pdf');
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
     const stamp = formatSentStamp();
@@ -5977,12 +6149,6 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  try {
-    const branded = brandService.applyInstalledBrandFromDb(db);
-    console.log(`[Brand] ${branded.name} / ${branded.logo}`);
-  } catch (brandErr) {
-    console.error('[Brand] Startup sync error:', brandErr.message);
-  }
   const localIp = getLocalIp();
   const meta = getAppPackageMeta();
   console.log('==================================================');
@@ -5990,5 +6156,18 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`📍 Bu Bilgisayardan Giriş:   http://localhost:${PORT}`);
   console.log(`📡 Mağaza İçi Diğer PC'ler: http://${localIp}:${PORT}`);
   console.log('==================================================');
+
+  // Brand/icon PowerShell must NOT block first HTTP responses (was ~20–30s white screen)
+  setTimeout(() => {
+    Promise.resolve()
+      .then(() => brandService.applyInstalledBrandFromDb(db))
+      .then((branded) => {
+        if (branded && branded.skipped) console.log(`[Brand] Cached: ${branded.name} / ${branded.logo}`);
+        else if (branded) console.log(`[Brand] Synced: ${branded.name} / ${branded.logo}`);
+      })
+      .catch((brandErr) => {
+        console.error('[Brand] Startup sync error:', brandErr && brandErr.message ? brandErr.message : brandErr);
+      });
+  }, 25);
 });
 

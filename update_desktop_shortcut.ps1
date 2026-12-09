@@ -15,13 +15,34 @@ if ($clean.Length -gt 80) { $clean = $clean.Substring(0, 80) }
 
 $ws = New-Object -ComObject WScript.Shell
 $desk = [Environment]::GetFolderPath('Desktop')
+$appDirNorm = [System.IO.Path]::GetFullPath($AppDir).TrimEnd('\')
 $foundLinks = New-Object System.Collections.Generic.List[string]
 Get-ChildItem -LiteralPath $desk -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {
-  $s = $ws.CreateShortcut($_.FullName)
-  $wd = [string]$s.WorkingDirectory
-  $argLine = [string]$s.Arguments
-  if ($wd -eq $AppDir -and $argLine -match 'launch-app\.js') {
-    $foundLinks.Add($_.FullName)
+  try {
+    $s = $ws.CreateShortcut($_.FullName)
+    $wd = [string]$s.WorkingDirectory
+    $argLine = [string]$s.Arguments
+    $target = [string]$s.TargetPath
+    $wdNorm = ''
+    if ($wd) {
+      try { $wdNorm = [System.IO.Path]::GetFullPath($wd).TrimEnd('\') } catch { $wdNorm = $wd.TrimEnd('\') }
+    }
+    $pointsHere = ($wdNorm -and ($wdNorm -ieq $appDirNorm)) -or
+      ($argLine -and ($argLine -like "*$AppDir*")) -or
+      ($argLine -match 'launch-app\.js') -or
+      ($target -and ($target -like "*AykarLite*") -and ($argLine -like "*$AppDir*"))
+    # Also catch Electron shortcuts: target is electron/.exe and args quote AppDir
+    if (-not $pointsHere -and $argLine -and ($argLine -like "*`"*$appDirNorm*`"*" -or $argLine -like "*$appDirNorm*")) {
+      $pointsHere = $true
+    }
+    if ($pointsHere) { $foundLinks.Add($_.FullName) }
+  } catch {}
+}
+# Also remove known stale branding aliases that may no longer point correctly
+foreach ($stale in @('AykarLite.lnk', 'TURCO.lnk', 'TURCOMULTILINK.lnk', 'Turco Showroom.lnk', 'Turco Multilink Showroom.lnk')) {
+  $p = Join-Path $desk $stale
+  if ((Test-Path -LiteralPath $p) -and -not $foundLinks.Contains($p) -and ($stale -ne ($clean + '.lnk'))) {
+    try { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } catch {}
   }
 }
 
