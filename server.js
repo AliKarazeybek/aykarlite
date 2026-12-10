@@ -686,7 +686,7 @@ app.use('/api', (req, res, next) => {
         pinRequired: false
       });
     }
-    const isProtectedMethod = ['PUT', 'PATCH', 'DELETE'].includes(req.method) || req.path === '/monthly-report/excel';
+    const isProtectedMethod = ['PUT', 'PATCH', 'DELETE'].includes(req.method);
     if (isProtectedMethod) {
       const anyPinEnabled = hasAnyOverridePin();
       const suppliedPin = String(req.headers['x-manager-pin'] || '').trim();

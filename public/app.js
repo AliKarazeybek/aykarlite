@@ -2519,8 +2519,6 @@ async function updateLanInfo(ip) {
       window.isHostPc = info.isHostPc !== false;
       window.managerPinEnabled = Boolean(info.managerPinEnabled);
       if (typeof renderManagerPinStatusUi === 'function') renderManagerPinStatusUi();
-      const mrNav = document.getElementById('nav-item-monthly-report');
-      if (mrNav) mrNav.style.display = window.isHostPc ? '' : 'none';
       document.querySelectorAll('.host-only-nav, .host-only-section').forEach(el => {
         el.style.display = window.isHostPc ? '' : 'none';
       });
@@ -3840,17 +3838,12 @@ function initMonthlyReportView() {
   const banner = document.getElementById('mr-host-only-banner');
   const b1 = document.getElementById('btn-mr-download-month');
   const b2 = document.getElementById('btn-mr-download-range');
-  const isHost = window.isHostPc !== false;
-  if (banner) banner.style.display = isHost ? 'none' : 'block';
-  if (b1) b1.disabled = !isHost;
-  if (b2) b2.disabled = !isHost;
+  if (banner) banner.style.display = 'none';
+  if (b1) b1.disabled = false;
+  if (b2) b2.disabled = false;
 }
 
 function downloadFullMonthlyReportExcel(mode = 'month') {
-  if (window.isHostPc === false) {
-    showToast(currentLang === 'tr' ? 'Bu rapor yalnızca Ana Terminal PC üzerinden indirilebilir.' : 'This report can only be downloaded from the Main Terminal PC.', 'error');
-    return;
-  }
   const now = new Date();
   const defMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   if (mode === 'range') {
