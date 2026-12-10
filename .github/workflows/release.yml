@@ -21,11 +21,11 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           NOTES="$(printf '%s\n' \
-            'Yeni kurulum AykarLite_Setup.exe dosyasıyladır. Bilgisayarda Node yüklü olmak zorunda değildir. Windows SmartScreen uyarısında More info, ardından Run anyway.' \
+            'Dün gönderilen ekran işleri bu sürümde. Açıkken tekrar tıklayınca ikinci pencere açılmaz.' \
             '' \
-            'Kurulu kopyalar uygulamayı açınca güncellemeyi görür. Şimdi Güncelle düğmesi mağaza verisini silmez.' \
+            'Yeni kurulum AykarLite_Setup.exe dosyasıyladır. Node gerekmez. SmartScreen uyarısında More info, ardından Run anyway.' \
             '' \
-            'Bu sürümde açılış animasyonu, Aralık ve Ocak boyunca kar, ve mağaza adı ile logosunun kısayola yansıması var.')"
+            'Kurulu kopyalar açılışta güncellemeyi görür. Şimdi Güncelle mağaza verisini silmez.')"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/AykarLite_Update.zip --clobber
             gh release edit "$TAG" --notes "$NOTES"

@@ -1,7 +1,7 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const APP_DIR = __dirname;
 const PORT = 5000;
@@ -36,6 +36,62 @@ function findBrowser() {
   return 'msedge.exe';
 }
 
+function focusExistingWindow() {
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class AykarFocus {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int n);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr extra);
+  public static IntPtr Found = IntPtr.Zero;
+  public static bool Collect(IntPtr h, IntPtr l) {
+    if (!IsWindowVisible(h) || Found != IntPtr.Zero) return true;
+    var sb = new StringBuilder(512);
+    GetWindowText(h, sb, sb.Capacity);
+    var t = sb.ToString();
+    if (!t.EndsWith(" Management")) return true;
+    if (t.Contains(" - Google Chrome") || t.Contains(" - Microsoft Edge")) return true;
+    uint pid;
+    GetWindowThreadProcessId(h, out pid);
+    try {
+      var name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+      if (name != "chrome" && name != "msedge") return true;
+    } catch { return true; }
+    Found = h;
+    return true;
+  }
+}
+"@
+[AykarFocus]::Found = [IntPtr]::Zero
+[AykarFocus]::EnumWindows([AykarFocus+EnumProc]{ param($h,$l) [AykarFocus]::Collect($h,$l) }, [IntPtr]::Zero) | Out-Null
+if ([AykarFocus]::Found -eq [IntPtr]::Zero) { Write-Output 'NONE'; exit 0 }
+$hwnd = [AykarFocus]::Found
+if ([AykarFocus]::IsIconic($hwnd)) { [void][AykarFocus]::ShowWindow($hwnd, 9) } else { [void][AykarFocus]::ShowWindow($hwnd, 5) }
+[AykarFocus]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
+[void][AykarFocus]::SetForegroundWindow($hwnd)
+[AykarFocus]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+Write-Output 'FOCUSED'
+`;
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const result = spawnSync('powershell.exe', [
+    '-NoProfile',
+    '-ExecutionPolicy', 'Bypass',
+    '-EncodedCommand', encoded
+  ], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+  return String(result.stdout || '').includes('FOCUSED');
+}
+
 function launchBrowser() {
   const browser = findBrowser();
   const child = spawn(browser, [`--app=${URL}`, '--window-size=1440,900'], {
@@ -48,6 +104,8 @@ function launchBrowser() {
 }
 
 async function main() {
+  if (focusExistingWindow()) return;
+
   const up = await isServerUp();
   if (!up) {
     const serverChild = spawn(process.execPath, [path.join(APP_DIR, 'server.js')], {
