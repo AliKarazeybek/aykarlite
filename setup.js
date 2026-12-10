@@ -50,14 +50,27 @@ function copyFileWithRetry(src, dest) {
 }
 
 function copyDirSync(src, dest) {
+  // Preserve live DB and this store's custom brand icons on reinstall/update via setup.
+  const skipNames = new Set([
+    'aykarlite.db', 'aykarlite.db-wal', 'aykarlite.db-shm',
+    'turco_store.db', 'turco_store.db-wal', 'turco_store.db-shm',
+    '.brand_stamp',
+    'app_icon_custom.ico',
+    'app_icon_aykar.ico'
+  ]);
   if (!fs.existsSync(dest)) fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (skipNames.has(entry.name)) continue;
     if (entry.name.endsWith('.db') || entry.name.endsWith('.bak')) continue;
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
     if (entry.isDirectory()) {
       copyDirSync(srcPath, destPath);
     } else {
+      // If target already has a custom favicon from branding, keep it until brand re-applies
+      if (entry.name === 'favicon.ico' && fs.existsSync(destPath) && dest.includes(path.sep + 'public')) {
+        continue;
+      }
       copyFileWithRetry(srcPath, destPath);
     }
   }
@@ -78,10 +91,26 @@ try {
 
 copyDirSync(SRC_APP, TARGET);
 
-console.log('[2/3] Creating Desktop & Startup shortcuts...');
-const safeNode = NODE_EXE.replace(/'/g, "''");
-const safeTarget = TARGET.replace(/'/g, "''");
-const psScript = `
+console.log('[2/3] Restoring this store brand (name/logo/shortcut) from local database...');
+try {
+  const stampPath = path.join(TARGET, '.brand_stamp');
+  if (fs.existsSync(stampPath)) fs.unlinkSync(stampPath);
+  // Run brand from TARGET so shortcuts/icons land in the installed copy
+  execFileSync(NODE_EXE, ['-e', `
+    const brand = require(${JSON.stringify(path.join(TARGET, 'brand_service.js'))});
+    const db = require(${JSON.stringify(path.join(TARGET, 'db.js'))});
+    brand.applyInstalledBrandFromDb(db, { force: true }).then(() => process.exit(0)).catch((e) => {
+      console.error(e && e.message ? e.message : e);
+      process.exit(0);
+    });
+  `], { cwd: TARGET, stdio: 'ignore', timeout: 90000 });
+} catch (e) {
+  console.log('Brand restore warning:', e.message);
+  // Fallback generic shortcut only if brand restore failed (first install / empty DB)
+  try {
+    const safeNode = NODE_EXE.replace(/'/g, "''");
+    const safeTarget = TARGET.replace(/'/g, "''");
+    const psScript = `
 $ws = New-Object -ComObject WScript.Shell
 $desk = [Environment]::GetFolderPath('Desktop')
 $lnk = $ws.CreateShortcut((Join-Path $desk 'AykarLite.lnk'))
@@ -92,7 +121,6 @@ $lnk.WindowStyle = 7
 $lnk.IconLocation = '${safeTarget}\\app_icon_white_v4.ico,0'
 $lnk.Description = 'AykarLite Showroom Management - Powered by Aykarprime'
 $lnk.Save()
-
 $st = [Environment]::GetFolderPath('Startup')
 $lnk2 = $ws.CreateShortcut((Join-Path $st 'AykarLite_Server.lnk'))
 $lnk2.TargetPath = '${safeNode}'
@@ -103,11 +131,10 @@ $lnk2.IconLocation = '${safeTarget}\\app_icon_white_v4.ico,0'
 $lnk2.Description = 'AykarLite Local Server'
 $lnk2.Save()
 `;
-
-try {
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', psScript], { stdio: 'ignore' });
-} catch (e) {
-  console.log('Shortcut warning:', e.message);
+    execFileSync('powershell.exe', ['-NoProfile', '-Command', psScript], { stdio: 'ignore' });
+  } catch (e2) {
+    console.log('Shortcut warning:', e2.message);
+  }
 }
 
 console.log('[3/3] Launching AykarLite...');
@@ -121,5 +148,6 @@ child.unref();
 
 console.log('\n======================================================');
 console.log('   INSTALLATION COMPLETE!');
+console.log('   Store name/logo restored from local database when present.');
 console.log('   You can now open AykarLite from your Desktop icon.');
 console.log('======================================================');

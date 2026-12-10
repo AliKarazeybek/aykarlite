@@ -49,6 +49,7 @@ function syncDesktopShortcutFromSettings(settings) {
     // Single branding path (letter/logo + one desktop shortcut). Avoids duplicate Electron vs Node icons.
     return brandService.applyInstalledBrand({
       store_name: settings && settings.store_name,
+      store_sub: settings && settings.store_sub,
       store_logo: settings && settings.store_logo,
       store_logo_image: settings && settings.store_logo_image
     });

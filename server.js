@@ -2512,9 +2512,10 @@ app.post('/api/settings', (req, res) => {
 
     Promise.resolve(brandService.applyInstalledBrand({
       store_name: name,
+      store_sub: sub,
       store_logo: logo,
       store_logo_image: fullSettings.store_logo_image
-    })).catch((brandErr) => {
+    }, { force: true })).catch((brandErr) => {
       console.error('[Server] Brand sync error:', brandErr && brandErr.message ? brandErr.message : brandErr);
     });
 
@@ -4244,7 +4245,17 @@ function httpsDownloadFile(url, destPath, redirectsLeft = 6) {
 }
 
 function copyUpdateFilesSafe(srcDir, destDir) {
-  const skipNames = new Set(['aykarlite.db', 'aykarlite.db-wal', 'aykarlite.db-shm', 'turco_store.db', 'turco_store.db-wal', 'turco_store.db-shm', 'node_modules']);
+  // Never clobber live store data or per-store branding artifacts.
+  // Overwriting custom icons + keeping an old .brand_stamp caused other shops
+  // (e.g. Furniture City) to wake up after update looking like default AykarLite.
+  const skipNames = new Set([
+    'aykarlite.db', 'aykarlite.db-wal', 'aykarlite.db-shm',
+    'turco_store.db', 'turco_store.db-wal', 'turco_store.db-shm',
+    'node_modules',
+    '.brand_stamp',
+    'app_icon_custom.ico',
+    'app_icon_aykar.ico'
+  ]);
   for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
     if (skipNames.has(entry.name)) continue;
     if (entry.name.endsWith('.db') || entry.name.endsWith('.db-wal') || entry.name.endsWith('.db-shm') || entry.name.endsWith('.bak')) continue;
@@ -4358,8 +4369,17 @@ app.post('/api/system/apply-update', async (req, res) => {
       throw new Error('Invalid update package: server.js not found.');
     }
 
-    // 4. Copy application files safely (never touches turco_store.db or node_modules)
+    // 4. Copy application files safely (never touches DB / custom brand icons)
     copyUpdateFilesSafe(sourceAppDir, __dirname);
+
+    // Force brand rebuild from THIS store's DB so desktop name/logo are not left as AykarLite defaults
+    try {
+      const stampPath = path.join(__dirname, '.brand_stamp');
+      if (fs.existsSync(stampPath)) fs.unlinkSync(stampPath);
+      await brandService.applyInstalledBrandFromDb(db, { force: true });
+    } catch (brandErr) {
+      console.warn('[AutoUpdate] Brand re-apply after update failed:', brandErr && brandErr.message ? brandErr.message : brandErr);
+    }
 
     // Cleanup temp folder
     try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch (e) {}
@@ -6160,7 +6180,21 @@ server.listen(PORT, '0.0.0.0', () => {
   // Brand/icon PowerShell must NOT block first HTTP responses (was ~20–30s white screen)
   setTimeout(() => {
     Promise.resolve()
-      .then(() => brandService.applyInstalledBrandFromDb(db))
+      .then(() => {
+        // After a bad update, desktop may still say AykarLite while DB has the real store name.
+        // Force one rebrand so Furniture City / Elba / Yeditepe etc. self-heal on next launch.
+        try {
+          const desk = process.env.USERPROFILE
+            ? path.join(process.env.USERPROFILE, 'Desktop', 'AykarLite.lnk')
+            : '';
+          const nameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+          const storeName = String(nameRow && nameRow.value || '').trim();
+          const needsHeal = desk && fs.existsSync(desk) && storeName && !/^aykar\s*lite$/i.test(storeName);
+          return brandService.applyInstalledBrandFromDb(db, needsHeal ? { force: true } : undefined);
+        } catch (_) {
+          return brandService.applyInstalledBrandFromDb(db);
+        }
+      })
       .then((branded) => {
         if (branded && branded.skipped) console.log(`[Brand] Cached: ${branded.name} / ${branded.logo}`);
         else if (branded) console.log(`[Brand] Synced: ${branded.name} / ${branded.logo}`);

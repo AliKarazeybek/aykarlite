@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$StoreName = 'AykarLite',
   [string]$IconPath = '',
   [string]$AppDir = '',
@@ -38,8 +38,8 @@ Get-ChildItem -LiteralPath $desk -Filter *.lnk -ErrorAction SilentlyContinue | F
     if ($pointsHere) { $foundLinks.Add($_.FullName) }
   } catch {}
 }
-# Also remove known stale branding aliases that may no longer point correctly
-foreach ($stale in @('AykarLite.lnk', 'TURCO.lnk', 'TURCOMULTILINK.lnk', 'Turco Showroom.lnk', 'Turco Multilink Showroom.lnk')) {
+# Only remove the generic installer shortcut name — never hardcode other shops (Turco, Furniture City, …)
+foreach ($stale in @('AykarLite.lnk')) {
   $p = Join-Path $desk $stale
   if ((Test-Path -LiteralPath $p) -and -not $foundLinks.Contains($p) -and ($stale -ne ($clean + '.lnk'))) {
     try { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } catch {}

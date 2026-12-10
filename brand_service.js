@@ -35,10 +35,12 @@ function runPsAsync(script, args) {
 
 function brandFingerprint(settings) {
   const name = String((settings && settings.store_name) || 'AykarLite').trim() || 'AykarLite';
+  const sub = String((settings && settings.store_sub) || '').trim();
   const logo = String((settings && settings.store_logo) || 'A').trim();
   const image = String((settings && settings.store_logo_image) || '');
   return [
     name,
+    sub,
     logo,
     String(image.length),
     image.slice(0, 24),
@@ -97,9 +99,15 @@ async function writeImageIcon(dataUrl) {
   return LIVE_ICO;
 }
 
-async function syncDesktopShortcut(storeName, iconPath) {
+async function syncDesktopShortcut(storeName, iconPath, storeSub) {
+  const name = String(storeName || 'AykarLite').trim() || 'AykarLite';
+  const sub = String(storeSub || '').trim();
+  // Desktop label = store identity (name + subtitle), not hardcoded AykarLite / Turco
+  const desktopLabel = sub && !new RegExp(`\\b${sub.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(name)
+    ? `${name} ${sub}`.trim()
+    : name;
   await runPsAsync(SHORTCUT_SCRIPT, [
-    '-StoreName', String(storeName || 'AykarLite'),
+    '-StoreName', desktopLabel,
     '-IconPath', iconPath,
     '-AppDir', APP_DIR,
     '-NodeExe', process.execPath
@@ -122,15 +130,19 @@ function resolveExistingIconPath() {
   return LIVE_ICO;
 }
 
-async function applyInstalledBrand(settings) {
+async function applyInstalledBrand(settings, opts) {
+  const options = opts || {};
   const name = String((settings && settings.store_name) || 'AykarLite').trim() || 'AykarLite';
+  const sub = String((settings && settings.store_sub) || '').trim();
   const image = String((settings && settings.store_logo_image) || '');
   const logo = resolveBrandLetter(name, settings && settings.store_logo);
-  const fp = brandFingerprint({ store_name: name, store_logo: logo, store_logo_image: image });
+  const fp = brandFingerprint({ store_name: name, store_logo: logo, store_logo_image: image, store_sub: sub });
   const existingIcon = resolveExistingIconPath();
+  const customOk = fs.existsSync(CUSTOM_ICO);
 
-  // Fast path: brand already synced — never block boot with PowerShell
-  if (readStamp() === fp && fs.existsSync(existingIcon)) {
+  // Fast path only when stamp matches AND custom/live icon still looks store-branded.
+  // After updates, package icons can overwrite live files while stamp still matches — never skip then.
+  if (!options.force && readStamp() === fp && customOk && fs.existsSync(existingIcon)) {
     return { name, logo, iconPath: existingIcon, skipped: true };
   }
 
@@ -143,7 +155,7 @@ async function applyInstalledBrand(settings) {
     iconPath = await ensureDefaultIcons();
   }
   try {
-    await syncDesktopShortcut(name, iconPath);
+    await syncDesktopShortcut(name, iconPath, sub);
   } catch (e) {
     console.warn('[Brand] Shortcut sync skipped:', e.message);
   }
@@ -151,16 +163,17 @@ async function applyInstalledBrand(settings) {
   return { name, logo, iconPath, skipped: false };
 }
 
-async function applyInstalledBrandFromDb(db) {
+async function applyInstalledBrandFromDb(db, opts) {
   const read = (key) => {
     const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
     return row ? row.value : '';
   };
   return applyInstalledBrand({
     store_name: read('store_name') || 'AykarLite',
+    store_sub: read('store_sub') || '',
     store_logo: read('store_logo') || 'A',
     store_logo_image: read('store_logo_image') || ''
-  });
+  }, opts);
 }
 
 module.exports = {
