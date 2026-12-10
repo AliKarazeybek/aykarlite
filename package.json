@@ -1,10 +1,6 @@
 {
   "name": "aykarlite",
-<<<<<<< HEAD
-  "version": "1.5.19",
-=======
   "version": "1.5.20",
->>>>>>> 2799604 (Fix v1.5.20: stop updates from wiping other stores brand name and logo.)
   "updateRepo": "AliKarazeybek/aykarlite",
   "description": "AykarLite Showroom Management — Powered by Aykarprime",
   "main": "electron-main.js",
