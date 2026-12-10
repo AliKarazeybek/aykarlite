@@ -58,7 +58,7 @@ const translations = {
     aykarprime_promo_title: "🚀 Aykarprime — E-Ticaret & Bulut ERP",
     aykarprime_promo_desc: "%0 Komisyonlu Online Mağaza, Çoklu Şube Stok & Entegre ERP",
     settings_pin_title: "Yetkili / Müdür Yardımcısı PIN Kilidi",
-    settings_pin_desc: "Diğer PC'lerden (Sales Rep) düzenleme/silme yapılırken tek seferlik bu 4-8 haneli PIN istenir. İşlem bitince kilit otomatik kapanır.",
+    settings_pin_desc: "PIN aktifken tüm silme işlemleri (Ana Terminal dahil) ile uzak PC düzenleme/silme için Müdür / Yardımcı PIN gerekir. İşlem bitince kilit otomatik kapanır.",
     btn_save_pin: "💾 PIN Kaydet",
     btn_clear_pin: "🗑️ Kaldır",
     pin_modal_title: "Yetkili PIN Onayı",
@@ -511,7 +511,7 @@ const translations = {
     bp_lbl_amount: "Tahsil Edilen Tutar (₦) *",
     bp_lbl_channel: "Ödeme Kanalı (Banka / Kasa) *",
     bp_btn_save: "💰 Tahsilatı Kaydet",
-    onedrive_backup_title: "☁️ Otomatik Günlük OneDrive Yedekleme",
+    onedrive_backup_title: "☁️ Otomatik Günlük Yedek (Yerel + Google Drive / Dropbox)",
     btn_backup_now: "🛡️ Şimdi Yedekle",
     toggle_sidebar_title: "Menüyü Daralt / Genişlet",
     staff_perf_title: "Satış Ekibi ve Performans Metrikleri",
@@ -638,6 +638,7 @@ const translations = {
     btn_copy_pdf_whatsapp: "📎 WhatsApp PDF Kopyala",
     btn_copy_whatsapp: "💬 WhatsApp Metni",
     btn_today: "Bugün",
+    btn_date_all: "Tümü",
     btn_today_title: "Bugünün Raporuna Git",
     btn_clear_filter: "Tarih Filtresini Temizle",
     btn_cancel: "Vazgeç",
@@ -806,7 +807,7 @@ const translations = {
     aykarprime_promo_title: "🚀 Aykarprime — E-Commerce & Cloud ERP",
     aykarprime_promo_desc: "0% Commission Online Storefront, Multi-Branch Stock & Integrated ERP",
     settings_pin_title: "Manager / Assistant Override PIN",
-    settings_pin_desc: "Remote PCs (Sales Reps) must enter this one-time 4-8 digit PIN to edit or delete records. Automatically locks again after each action.",
+    settings_pin_desc: "While PIN is active, every delete (including Main Terminal) and remote edit/delete requires Manager / Assistant PIN. Locks again after each action.",
     btn_save_pin: "💾 Save PIN",
     btn_clear_pin: "🗑️ Remove",
     pin_modal_title: "Manager PIN Authorization",
@@ -1259,7 +1260,7 @@ const translations = {
     bp_lbl_amount: "Amount Collected (₦) *",
     bp_lbl_channel: "Payment Channel (Bank / Cash) *",
     bp_btn_save: "💰 Record Payment",
-    onedrive_backup_title: "☁️ Automatic Daily OneDrive Backup",
+    onedrive_backup_title: "☁️ Automatic Daily Backup (Local + Google Drive / Dropbox)",
     btn_backup_now: "🛡️ Backup Now",
     toggle_sidebar_title: "Collapse / Expand Menu",
     staff_perf_title: "Sales Team & Performance Metrics",
@@ -1386,6 +1387,7 @@ const translations = {
     btn_copy_pdf_whatsapp: "📎 Copy PDF (WhatsApp)",
     btn_copy_whatsapp: "💬 WhatsApp Summary",
     btn_today: "Today",
+    btn_date_all: "All",
     btn_today_title: "Go to Today's Report",
     btn_clear_filter: "Clear Date Filter",
     btn_cancel: "Cancel",
@@ -5180,8 +5182,49 @@ async function handleSaveSale(e) {
 }
 
 // DELIVERIES VIEW
+function ensureDeliveriesDateDefaults() {
+  const sEl = document.getElementById('deliveries-start-date');
+  const eEl = document.getElementById('deliveries-end-date');
+  if (!sEl || !eEl) return;
+  // First visit: current month → today (so range is useful immediately)
+  if (!sEl.dataset.ready) {
+    const today = getTodayIsoDate();
+    const [y, m] = today.split('-');
+    sEl.value = `${y}-${m}-01`;
+    eEl.value = today;
+    sEl.dataset.ready = '1';
+  }
+}
+
+function setDeliveriesDateToday() {
+  const today = getTodayIsoDate();
+  const sEl = document.getElementById('deliveries-start-date');
+  const eEl = document.getElementById('deliveries-end-date');
+  if (sEl) { sEl.value = today; sEl.dataset.ready = '1'; }
+  if (eEl) eEl.value = today;
+  loadDeliveries();
+}
+
+function setDeliveriesDateAll() {
+  const sEl = document.getElementById('deliveries-start-date');
+  const eEl = document.getElementById('deliveries-end-date');
+  if (sEl) { sEl.value = ''; sEl.dataset.ready = '1'; }
+  if (eEl) eEl.value = '';
+  loadDeliveries();
+}
+
+function deliveryDateInSelectedRange(deliveryDateDmy, startIso, endIso) {
+  if (!startIso && !endIso) return true;
+  const iso = dmyToIso(deliveryDateDmy);
+  if (!iso) return false;
+  if (startIso && iso < startIso) return false;
+  if (endIso && iso > endIso) return false;
+  return true;
+}
+
 async function loadDeliveries() {
   try {
+    ensureDeliveriesDateDefaults();
     const res = await fetch('/api/deliveries');
     allDeliveries = await res.json();
     await ensureSalesLoadedForDeliveryLookup();
@@ -5194,8 +5237,12 @@ async function loadDeliveries() {
     const q = (searchInput && searchInput.value || '').trim().toLowerCase();
     const statusFilter = document.getElementById('deliveries-filter-status');
     const selectedStatus = (statusFilter && statusFilter.value || 'ALL').toUpperCase();
+    const startIso = (document.getElementById('deliveries-start-date') || {}).value || '';
+    const endIso = (document.getElementById('deliveries-end-date') || {}).value || '';
 
     const filtered = allDeliveries.filter(d => {
+      if (!deliveryDateInSelectedRange(d.delivery_date, startIso, endIso)) return false;
+
       if (q) {
         const match = 
           (d.receipt_no && d.receipt_no.toLowerCase().includes(q)) ||
@@ -5220,7 +5267,7 @@ async function loadDeliveries() {
     });
 
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; color:var(--text-muted); padding:18px;">${currentLang === 'tr' ? 'Arama kriterine uygun teslimat kaydı bulunamadı.' : 'No delivery records match the search criteria.'}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; color:var(--text-muted); padding:18px;">${currentLang === 'tr' ? 'Seçili tarih / arama kriterine uygun teslimat kaydı bulunamadı.' : 'No delivery records match the selected date range or search.'}</td></tr>`;
       return;
     }
 
@@ -7167,11 +7214,13 @@ function openSaleFollowupsModal(saleId) {
   const isTr = currentLang === 'tr';
   document.getElementById('fu-sale-id').value = r.id;
   document.getElementById('fu-receipt-no').value = r.receipt_no;
+  document.getElementById('fu-edit-id').value = '';
   document.getElementById('fu-promised-date').value = r.promised_delivery_date || r.delivery_date || '';
   document.getElementById('fu-agreement-note').value = r.agreement_note || '';
   document.getElementById('fu-sent-date').value = getTodayDateStr();
   document.getElementById('fu-note').value = '';
   document.getElementById('fu-staff').value = r.sales_staff || '';
+  setSaleFollowupEditMode(false);
   document.getElementById('fu-modal-title').textContent = `💬 ${r.receipt_no} — ${r.customer_name}`;
   document.getElementById('fu-summary-card').innerHTML = `
     <div>
@@ -7218,16 +7267,87 @@ function openSaleFollowupsModal(saleId) {
             </div>
             ${f.note ? `<div style="margin-top:4px; color:var(--text-main); white-space:pre-line;">${escapeHtml(f.note)}</div>` : ''}
           </div>
-          <button type="button" onclick="deleteSaleFollowup(${f.id})" title="${isTr ? 'Sil' : 'Delete'}" style="background:none; border:none; color:#dc2626; cursor:pointer; font-weight:800; font-size:15px; line-height:1;">&times;</button>
+          <div style="display:flex; align-items:center; gap:2px; flex-shrink:0;">
+            <button type="button" onclick="editSaleFollowup(${f.id})" title="${isTr ? 'Düzenle' : 'Edit'}" style="background:none; border:none; color:#2563eb; cursor:pointer; font-size:14px; line-height:1; padding:2px 5px;">✏️</button>
+            <button type="button" onclick="deleteSaleFollowup(${f.id})" title="${isTr ? 'Sil (PIN gerekli)' : 'Delete (PIN required)'}" style="background:none; border:none; color:#dc2626; cursor:pointer; font-weight:800; font-size:15px; line-height:1; padding:2px 5px;">&times;</button>
+          </div>
         </div>
       `).join('');
   openModal('modal-sale-followups');
+}
+
+function setSaleFollowupEditMode(on) {
+  const saveBtn = document.getElementById('btn-fu-save');
+  const cancelBtn = document.getElementById('btn-fu-cancel-edit');
+  const isTr = currentLang === 'tr';
+  if (saveBtn) saveBtn.textContent = on
+    ? (isTr ? '💾 Güncelle' : '💾 Update')
+    : (isTr ? '+ Kaydet' : '+ Save');
+  if (cancelBtn) cancelBtn.style.display = on ? 'inline-flex' : 'none';
+}
+
+function cancelEditSaleFollowup() {
+  const editEl = document.getElementById('fu-edit-id');
+  if (editEl) editEl.value = '';
+  const noteEl = document.getElementById('fu-note');
+  if (noteEl) noteEl.value = '';
+  const dateEl = document.getElementById('fu-sent-date');
+  if (dateEl) dateEl.value = getTodayDateStr();
+  setSaleFollowupEditMode(false);
+}
+
+function editSaleFollowup(id) {
+  const saleId = parseInt(document.getElementById('fu-sale-id').value, 10);
+  const r = (allDeliveryBalanceRows || []).find(x => x.id === saleId);
+  const f = ((r && r.followups) || []).find(x => Number(x.id) === Number(id));
+  if (!f) {
+    showToast(currentLang === 'tr' ? 'Not bulunamadı.' : 'Note not found.', 'error');
+    return;
+  }
+  document.getElementById('fu-edit-id').value = String(f.id);
+  document.getElementById('fu-msg-type').value = f.msg_type || 'NOTE';
+  document.getElementById('fu-sent-date').value = f.sent_date || getTodayDateStr();
+  document.getElementById('fu-staff').value = f.staff || '';
+  document.getElementById('fu-note').value = f.note || '';
+  setSaleFollowupEditMode(true);
+  const noteEl = document.getElementById('fu-note');
+  if (noteEl) {
+    noteEl.focus();
+    noteEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  showToast(
+    currentLang === 'tr'
+      ? '✏️ Not forma yüklendi — düzenleyip Güncelle’ye bas.'
+      : '✏️ Note loaded into the form — edit and press Update.',
+    'info'
+  );
 }
 
 async function saveDeliveryTrackingMeta() {
   const id = document.getElementById('fu-sale-id').value;
   const promised_delivery_date = document.getElementById('fu-promised-date').value.trim();
   const agreement_note = document.getElementById('fu-agreement-note').value.trim();
+  const noteEl = document.getElementById('fu-agreement-note');
+  if (!promised_delivery_date && !agreement_note) {
+    showToast(
+      currentLang === 'tr'
+        ? 'Lütfen teslim tarihi veya anlaşma / özel not bilgisini girin.'
+        : 'Please enter a delivery date or an agreement / special note.',
+      'error'
+    );
+    if (noteEl) noteEl.focus();
+    return;
+  }
+  if (!agreement_note) {
+    showToast(
+      currentLang === 'tr'
+        ? 'Anlaşma / özel not boş olamaz. Lütfen bilgi girin.'
+        : 'Agreement / special note cannot be empty. Please enter the details.',
+      'error'
+    );
+    if (noteEl) noteEl.focus();
+    return;
+  }
   try {
     const res = await fetch(`/api/sales/${id}/delivery-tracking`, {
       method: 'PATCH',
@@ -7249,17 +7369,30 @@ async function handleSaveSaleFollowup(e) {
   e.preventDefault();
   const sale_id = parseInt(document.getElementById('fu-sale-id').value, 10);
   const receipt_no = document.getElementById('fu-receipt-no').value;
+  const editId = parseInt(document.getElementById('fu-edit-id').value, 10) || 0;
   const msg_type = document.getElementById('fu-msg-type').value;
   const sent_date = document.getElementById('fu-sent-date').value.trim();
   const staff = document.getElementById('fu-staff').value.trim();
   const note = document.getElementById('fu-note').value.trim();
-  if (msg_type === 'NOTE' && !note) {
-    showToast(currentLang === 'tr' ? 'Lütfen açıklama / görüşme notu yazın.' : 'Please enter a description or call note.', 'error');
+  const noteEl = document.getElementById('fu-note');
+  if (!note) {
+    showToast(
+      currentLang === 'tr'
+        ? 'Takip notu boş kaydedilemez. Lütfen müşteri cevabı veya açıklama yazın.'
+        : 'Follow-up note cannot be empty. Please enter the customer reply or note.',
+      'error'
+    );
+    if (noteEl) noteEl.focus();
+    return;
+  }
+  if (!sent_date) {
+    showToast(currentLang === 'tr' ? 'Lütfen tarih girin.' : 'Please enter a date.', 'error');
     return;
   }
   try {
-    const res = await fetch('/api/sale-followups', {
-      method: 'POST',
+    const isEdit = editId > 0;
+    const res = await fetch(isEdit ? `/api/sale-followups/${editId}` : '/api/sale-followups', {
+      method: isEdit ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sale_id, receipt_no, msg_type, sent_date, note, staff })
     });
@@ -7267,7 +7400,12 @@ async function handleSaveSaleFollowup(e) {
       const errData = await res.json().catch(() => ({}));
       throw new Error(errData.error || 'Save failed');
     }
-    showToast(currentLang === 'tr' ? 'Takip kaydı eklendi!' : 'Follow-up added!', 'success');
+    showToast(
+      currentLang === 'tr'
+        ? (isEdit ? 'Takip kaydı güncellendi!' : 'Takip kaydı eklendi!')
+        : (isEdit ? 'Follow-up updated!' : 'Follow-up added!'),
+      'success'
+    );
     await loadDeliveryBalance();
     openSaleFollowupsModal(sale_id);
   } catch (err) {
@@ -7277,9 +7415,52 @@ async function handleSaveSaleFollowup(e) {
 
 async function deleteSaleFollowup(id) {
   const saleId = parseInt(document.getElementById('fu-sale-id').value, 10);
+  const isTr = currentLang === 'tr';
+
+  // Manager / Assistant PIN required when configured (host + remote)
+  let pinHeader = null;
+  if (window.managerPinEnabled) {
+    const enteredPin = await showManagerPinPrompt(
+      isTr
+        ? '🔐 Bu notu silmek için Müdür / Yardımcı PIN gerekir. Yoksa elini çek buradan 😄'
+        : '🔐 Manager / Assistant PIN required to delete this note.'
+    );
+    if (!enteredPin) {
+      showToast(
+        isTr
+          ? '🚫 Silinmedi — yetkin yoksa siktir git buradan 😄'
+          : '🚫 Not deleted — no PIN, no delete.',
+        'error'
+      );
+      return;
+    }
+    pinHeader = enteredPin;
+  } else if (window.isHostPc === false) {
+    showToast(
+      isTr
+        ? '🚫 Takip notunu silmek için Ana Terminal’de Yetkili PIN tanımlanmalı.'
+        : '🚫 A Manager PIN must be set on the Main Terminal to delete notes.',
+      'error'
+    );
+    return;
+  }
+
+  const ok = await showAppConfirm(
+    isTr
+      ? 'Bu takip notunu silmek istediğinize emin misiniz?'
+      : 'Delete this follow-up note?'
+  );
+  if (!ok) return;
+
   try {
-    const res = await fetch(`/api/sale-followups/${id}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Delete failed');
+    const headers = {};
+    if (pinHeader) headers['X-Manager-Pin'] = pinHeader;
+    const res = await fetch(`/api/sale-followups/${id}`, { method: 'DELETE', headers });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || (isTr ? 'Silinemedi' : 'Delete failed'));
+    }
+    showToast(isTr ? 'Not silindi.' : 'Note deleted.', 'success');
     await loadDeliveryBalance();
     openSaleFollowupsModal(saleId);
   } catch (err) {
@@ -7305,18 +7486,43 @@ function openFollowupWhatsApp() {
 
 async function toggleSaleCancelled(saleId, cancel) {
   const isTr = currentLang === 'tr';
+  // Cancel / Hide is sensitive: if Manager PIN is enabled, require it even on the Main Terminal
+  // (remote PCs already required PIN via server middleware).
+  let pinHeader = null;
+  if (window.managerPinEnabled) {
+    const enteredPin = await showManagerPinPrompt(
+      isTr
+        ? 'İptal / Gizle için Yetkili PIN gerekli.'
+        : 'Manager PIN required for Cancel / Hide.'
+    );
+    if (!enteredPin) return;
+    pinHeader = enteredPin;
+  } else if (window.isHostPc === false) {
+    showToast(
+      isTr
+        ? '🔒 İptal / Gizle yalnızca Ana Terminal PC üzerinden veya Yetkili PIN ile yapılabilir.'
+        : '🔒 Cancel / Hide is only allowed on the Main Terminal PC or with Manager PIN.',
+      'error'
+    );
+    return;
+  }
   const msg = cancel
     ? (isTr ? 'Bu siparişi İptal / Gizle olarak işaretlemek istiyor musunuz? Veriler silinmez, "İptal Edilenler" filtresinden istediğiniz zaman geri getirebilirsiniz.' : 'Mark this order as Cancelled / Hidden? Nothing is deleted—you can restore it anytime from the Cancelled filter.')
     : (isTr ? 'Bu siparişi tekrar aktif listeye geri getirmek istiyor musunuz?' : 'Restore this order back to the active list?');
   const ok = await showAppConfirm(msg, { title: cancel ? (isTr ? 'Siparişi İptal Et' : 'Cancel Order') : (isTr ? 'Siparişi Geri Getir' : 'Restore Order'), danger: cancel });
   if (!ok) return;
   try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (pinHeader) headers['X-Manager-Pin'] = pinHeader;
     const res = await fetch(`/api/sales/${saleId}/cancel-toggle`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ cancel })
     });
-    if (!res.ok) throw new Error('Update failed');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || 'Update failed');
+    }
     closeModal('modal-sale-followups');
     showResultModal({
       status: cancel ? 'deleted' : 'updated',
@@ -7588,14 +7794,21 @@ async function loadBackupStatus() {
   try {
     const res = await fetch('/api/backups/status');
     const data = await res.json();
+    const cloudTxt = (data.cloudRoots && data.cloudRoots.length)
+      ? data.cloudRoots.map((c) => `${c.label}: ${c.dir}`).join(' | ')
+      : (currentLang === 'tr'
+        ? 'Bulut yok — Google Drive veya Dropbox kurup giriş yapın (veya USB’ye Yedeği İndir alın)'
+        : 'No cloud — install Google Drive or Dropbox and sign in (or Download .db to USB)');
     if (data.latestFile) {
       const dt = data.latestTime ? new Date(data.latestTime).toLocaleString(currentLang === 'tr' ? 'tr-TR' : 'en-GB') : '';
       const kb = Math.round((data.sizeBytes || 0) / 1024);
       el.textContent = currentLang === 'tr'
-        ? `Son yedek: ${data.latestFile} (${kb} KB • ${dt}) — ${data.totalBackups} günlük yedek • ${data.backupDir}`
-        : `Latest: ${data.latestFile} (${kb} KB • ${dt}) — ${data.totalBackups} daily backups • ${data.backupDir}`;
+        ? `Son yedek: ${data.latestFile} (${kb} KB • ${dt}) — Yerel: ${data.localDir || data.backupDir} — ${cloudTxt}`
+        : `Latest: ${data.latestFile} (${kb} KB • ${dt}) — Local: ${data.localDir || data.backupDir} — ${cloudTxt}`;
     } else {
-      el.textContent = currentLang === 'tr' ? `Klasör: ${data.backupDir} (Henüz yedek alınmadı)` : `Folder: ${data.backupDir} (No backup yet)`;
+      el.textContent = currentLang === 'tr'
+        ? `Yerel: ${data.localDir || data.backupDir} (Henüz yedek yok) — ${cloudTxt}`
+        : `Local: ${data.localDir || data.backupDir} (No backup yet) — ${cloudTxt}`;
     }
   } catch (e) {
     el.textContent = '-';
@@ -7837,9 +8050,16 @@ async function triggerManualBackup() {
     const res = await fetch('/api/backups/now', { method: 'POST' });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'Backup failed');
+    const cloudN = (data.cloudCopies && data.cloudCopies.length) || 0;
     showToast(
-      currentLang === 'tr' ? `OneDrive yedeği alındı: ${data.latestFile}` : `OneDrive backup saved: ${data.latestFile}`,
-      'success'
+      currentLang === 'tr'
+        ? (cloudN
+          ? `Yedek alındı: ${data.latestFile} (yerel + ${cloudN} bulut kopyası)`
+          : `Yedek alındı: ${data.latestFile} (yalnızca yerel — Google Drive/Dropbox yok)`)
+        : (cloudN
+          ? `Backup saved: ${data.latestFile} (local + ${cloudN} cloud copy)`
+          : `Backup saved: ${data.latestFile} (local only — no Google Drive/Dropbox)`),
+      cloudN ? 'success' : 'info'
     );
     loadBackupStatus();
   } catch (err) {

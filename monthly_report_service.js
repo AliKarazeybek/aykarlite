@@ -274,9 +274,11 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     const resolvedRep = (!rawRep || rawRep.toLowerCase() === 'store staff')
       ? (salesRepByReceipt.get(rk) || d.in_charge || '')
       : rawRep;
+    // DB columns: team, in_charge, sales_staff, feedback (no driver_team/notes/customer_feedback)
+    const feedbackNote = String(d.feedback || '').trim();
     const row = wsDel.addRow([
       d.receipt_no, d.delivery_date || '', d.items || '', picLabel,
-      d.driver_team || '', d.in_charge || '', resolvedRep, d.notes || '', d.customer_feedback || ''
+      d.team || '', d.in_charge || '', resolvedRep, feedbackNote, feedbackNote
     ]);
     styleDataRow(row, idx, { 1: 'center', 2: 'center', 4: 'center', 5: 'center', 6: 'center', 7: 'center' });
   });

@@ -654,6 +654,29 @@ app.use('/api', (req, res, next) => {
     }
   });
 
+  // App-wide delete + Cancel/Hide: if Manager PIN is configured, require it even on the
+  // Main Terminal PC so only Müdür / Yardımcı (PIN holders) can erase data.
+  const isCancelToggle = req.method === 'PATCH' && /\/sales\/[^/]+\/cancel-toggle$/i.test(req.path);
+  const isAnyDelete = req.method === 'DELETE';
+  if ((isCancelToggle || isAnyDelete) && hasAnyOverridePin()) {
+    const suppliedPin = String(req.headers['x-manager-pin'] || '').trim();
+    const actor = suppliedPin ? resolvePinActor(suppliedPin) : null;
+    if (!actor) {
+      const msgNoPin = isAnyDelete
+        ? 'Veri silmek yalnızca Müdür / Yardımcı PIN ile yapılabilir. Yetkin yoksa elini çek 😄 / Only Manager / Assistant PIN holders can delete data.'
+        : 'İptal / Gizle için Yetkili PIN onayı gereklidir. / Manager PIN is required for Cancel / Hide.';
+      return res.status(403).json({
+        error: suppliedPin
+          ? 'Hatalı Yönetici PIN kodu! / Incorrect Manager PIN!'
+          : msgNoPin,
+        hostOnly: true,
+        pinRequired: true,
+        invalidPin: Boolean(suppliedPin)
+      });
+    }
+    req._pinActor = actor;
+  }
+
   if (!isLocalClientReq(req)) {
     const isAdminPostOnly = req.method === 'POST' && /^\/(settings|banks|staff$|security\/pin|database\/restore|backup|update\/apply)/i.test(req.path);
     if (isAdminPostOnly) {
@@ -3492,51 +3515,136 @@ app.delete('/api/sale-payments/:paymentId', (req, res) => {
   }
 });
 
-// Automatic Daily OneDrive Backup Service
-function getBackupDir() {
-  const oneDriveDir = path.join(os.homedir(), 'OneDrive');
-  if (fs.existsSync(oneDriveDir)) {
-    return path.join(oneDriveDir, 'AykarLite_Backups');
-  }
+// Automatic daily backup: ALWAYS local + mirror to real cloud folders (Google Drive / Dropbox / synced OneDrive)
+function getLocalBackupDir() {
   return path.join(__dirname, 'backups');
+}
+
+function isOneDriveClientRunning() {
+  if (process.platform !== 'win32') return false;
+  try {
+    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq OneDrive.exe', '/NH'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 4000
+    });
+    return /OneDrive\.exe/i.test(String(out || ''));
+  } catch (_) {
+    return false;
+  }
+}
+
+function detectCloudBackupRoots() {
+  const home = os.homedir();
+  const found = [];
+  const pushUnique = (p, label) => {
+    const full = path.resolve(p);
+    if (!fs.existsSync(full)) return;
+    if (found.some((x) => x.path === full)) return;
+    found.push({ path: full, label });
+  };
+
+  // Google Drive for desktop (folder sync + Drive File Stream letter mounts like G:\My Drive)
+  [
+    path.join(home, 'Google Drive', 'My Drive'),
+    path.join(home, 'Google Drive'),
+    path.join(home, 'My Drive'),
+    'G:\\My Drive',
+    'H:\\My Drive',
+    'I:\\My Drive'
+  ].forEach((p) => pushUnique(p, 'Google Drive'));
+  // Also pick up any drive letter titled "Google Drive"
+  try {
+    for (const letter of 'DEFGHIJKLMNOPQRSTUVWXYZ') {
+      const root = `${letter}:\\`;
+      const myDrive = path.join(root, 'My Drive');
+      if (fs.existsSync(myDrive)) pushUnique(myDrive, 'Google Drive');
+    }
+  } catch (_) {}
+
+  // Dropbox
+  pushUnique(path.join(home, 'Dropbox'), 'Dropbox');
+
+  // Custom folder from Settings (optional): settings.backup_cloud_dir
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('backup_cloud_dir');
+    const custom = String(row && row.value || '').trim();
+    if (custom) pushUnique(custom, 'Custom');
+  } catch (_) {}
+
+  // OneDrive ONLY if the real sync client is running (orphan local folder is NOT cloud)
+  const oneDriveDir = path.join(home, 'OneDrive');
+  if (fs.existsSync(oneDriveDir) && isOneDriveClientRunning()) {
+    pushUnique(oneDriveDir, 'OneDrive');
+  }
+
+  return found;
+}
+
+/** @deprecated use getLocalBackupDir + detectCloudBackupRoots — kept for older call sites */
+function getBackupDir() {
+  return getLocalBackupDir();
+}
+
+function pruneDailyBackups(dir) {
+  if (!fs.existsSync(dir)) return 0;
+  const files = fs.readdirSync(dir)
+    .filter((f) => f.startsWith('aykarlite_backup_') && f.endsWith('.db'))
+    .sort()
+    .reverse();
+  files.slice(30).forEach((oldFile) => {
+    try { fs.unlinkSync(path.join(dir, oldFile)); } catch (e) {}
+  });
+  return Math.min(files.length, 30);
 }
 
 function runAutoBackup(force = false) {
   try {
-    const backupDir = getBackupDir();
-    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+    const localDir = getLocalBackupDir();
+    if (!fs.existsSync(localDir)) fs.mkdirSync(localDir, { recursive: true });
 
     const now = new Date();
     const yyyy = now.getFullYear();
     const mm = String(now.getMonth() + 1).padStart(2, '0');
     const dd = String(now.getDate()).padStart(2, '0');
     const filename = `aykarlite_backup_${yyyy}-${mm}-${dd}.db`;
-    const destPath = path.join(backupDir, filename);
+    const localPath = path.join(localDir, filename);
     const srcPath = db.dbFilePath || path.join(__dirname, 'aykarlite.db');
 
     if (!fs.existsSync(srcPath)) return { ok: false, error: 'Database file not found' };
-    if (force || !fs.existsSync(destPath)) {
-      try { db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch (_) {}
-      fs.copyFileSync(srcPath, destPath);
+
+    // Always refresh today's backup (boot + every 6h + manual "Backup Now")
+    try { db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch (_) {}
+    fs.copyFileSync(srcPath, localPath);
+
+    const totalLocal = pruneDailyBackups(localDir);
+    const cloudCopies = [];
+    const cloudErrors = [];
+    for (const root of detectCloudBackupRoots()) {
+      try {
+        const cloudDir = path.join(root.path, 'AykarLite_Backups');
+        if (!fs.existsSync(cloudDir)) fs.mkdirSync(cloudDir, { recursive: true });
+        const cloudPath = path.join(cloudDir, filename);
+        fs.copyFileSync(localPath, cloudPath);
+        pruneDailyBackups(cloudDir);
+        cloudCopies.push({ label: root.label, dir: cloudDir });
+      } catch (e) {
+        cloudErrors.push({ label: root.label, error: e.message });
+      }
     }
 
-    // Keep latest 30 daily backups
-    const files = fs.readdirSync(backupDir)
-      .filter(f => f.startsWith('aykarlite_backup_') && f.endsWith('.db'))
-      .sort()
-      .reverse();
-    files.slice(30).forEach(oldFile => {
-      try { fs.unlinkSync(path.join(backupDir, oldFile)); } catch (e) {}
-    });
-
-    const stat = fs.statSync(destPath);
+    const stat = fs.statSync(localPath);
     return {
       ok: true,
-      backupDir,
+      backupDir: localDir,
+      localDir,
+      cloudCopies,
+      cloudErrors,
+      cloudReady: cloudCopies.length > 0,
       latestFile: filename,
       latestTime: stat.mtime.toISOString(),
       sizeBytes: stat.size,
-      totalBackups: Math.min(files.length, 30)
+      totalBackups: totalLocal
     };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -3545,23 +3653,33 @@ function runAutoBackup(force = false) {
 
 app.get('/api/backups/status', (req, res) => {
   try {
-    const backupDir = getBackupDir();
+    const localDir = getLocalBackupDir();
     let files = [];
-    if (fs.existsSync(backupDir)) {
-      files = fs.readdirSync(backupDir)
-        .filter(f => f.startsWith('aykarlite_backup_') && f.endsWith('.db'))
+    if (fs.existsSync(localDir)) {
+      files = fs.readdirSync(localDir)
+        .filter((f) => f.startsWith('aykarlite_backup_') && f.endsWith('.db'))
         .sort()
         .reverse();
     }
     let latestTime = null;
     let sizeBytes = 0;
     if (files.length > 0) {
-      const st = fs.statSync(path.join(backupDir, files[0]));
+      const st = fs.statSync(path.join(localDir, files[0]));
       latestTime = st.mtime.toISOString();
       sizeBytes = st.size;
     }
+    const cloudRoots = detectCloudBackupRoots().map((r) => ({
+      label: r.label,
+      dir: path.join(r.path, 'AykarLite_Backups')
+    }));
     res.json({
-      backupDir,
+      backupDir: localDir,
+      localDir,
+      cloudRoots,
+      cloudReady: cloudRoots.length > 0,
+      warning: cloudRoots.length === 0
+        ? 'No synced Google Drive / Dropbox / OneDrive folder detected. Backups are local-only until a cloud folder is available.'
+        : null,
       latestFile: files[0] || null,
       latestTime,
       sizeBytes,
@@ -3576,6 +3694,24 @@ app.post('/api/backups/now', (req, res) => {
   const result = runAutoBackup(true);
   if (!result.ok) return res.status(500).json(result);
   res.json(result);
+});
+
+// Optional: set extra cloud/custom folder (e.g. a Google Drive path you choose)
+app.post('/api/backups/cloud-dir', (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) {
+      return res.status(403).json({ error: 'Host PC only', hostOnly: true });
+    }
+    const dir = String((req.body && req.body.dir) || '').trim();
+    if (dir && !fs.existsSync(dir)) {
+      return res.status(400).json({ error: 'Folder does not exist' });
+    }
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('backup_cloud_dir', dir);
+    const result = runAutoBackup(true);
+    res.json({ ok: true, dir, backup: result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // Run automatic daily backup on boot and every 6 hours
@@ -4601,6 +4737,29 @@ app.post('/api/sale-followups', (req, res) => {
     const created = db.prepare('SELECT * FROM sale_followups WHERE id = ?').get(info.lastInsertRowid);
     broadcast('SALE_UPDATED', { id: saleIdNum });
     res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/sale-followups/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM sale_followups WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Follow-up not found' });
+    const msg_type = String((req.body && req.body.msg_type) || existing.msg_type || 'NOTE').toUpperCase();
+    const sent_date = String((req.body && req.body.sent_date) || existing.sent_date || '').trim() || getTodayStr();
+    const note = String((req.body && req.body.note) != null ? req.body.note : existing.note || '').trim();
+    const staff = String((req.body && req.body.staff) != null ? req.body.staff : existing.staff || '').trim();
+    if (!note) return res.status(400).json({ error: 'Note cannot be empty' });
+    db.prepare(`
+      UPDATE sale_followups
+      SET msg_type = ?, sent_date = ?, note = ?, staff = ?
+      WHERE id = ?
+    `).run(msg_type, sent_date, note, staff, id);
+    const updated = db.prepare('SELECT * FROM sale_followups WHERE id = ?').get(id);
+    broadcast('SALE_UPDATED', { id: existing.sale_id });
+    res.json(updated);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

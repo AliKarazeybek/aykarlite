@@ -683,8 +683,16 @@
       <!-- DELIVERIES VIEW -->
       <section id="view-deliveries" class="view-section" style="display: none;">
         <div class="table-container">
-          <div class="table-toolbar" style="flex-wrap: wrap; gap: 8px;">
-            <div style="display: flex; gap: 8px; align-items: center; flex: 1; min-width: 300px; flex-wrap: wrap;">
+          <div class="table-toolbar" style="flex-wrap: wrap; gap: 8px; align-items: center;">
+            <div style="display: inline-flex; align-items: center; gap: 5px; background: var(--bg-main); border: 1px solid var(--border-color); border-radius: 8px; padding: 4px 8px;">
+              <span style="font-size: 11px; font-weight: 700; color: var(--text-muted);" data-i18n="lbl_date_range">Tarih:</span>
+              <input type="date" id="deliveries-start-date" class="form-input" style="padding: 2px 6px; font-size: 11.5px; width: 118px; height: 26px;" onchange="loadDeliveries()">
+              <span style="font-size: 11px; color: var(--text-muted);">-</span>
+              <input type="date" id="deliveries-end-date" class="form-input" style="padding: 2px 6px; font-size: 11.5px; width: 118px; height: 26px;" onchange="loadDeliveries()">
+              <button type="button" class="btn-secondary" style="padding: 3px 8px; font-size: 11px;" onclick="setDeliveriesDateToday()" data-i18n="btn_today">Bugün</button>
+              <button type="button" class="btn-secondary" style="padding: 3px 8px; font-size: 11px;" onclick="setDeliveriesDateAll()" data-i18n="btn_date_all">Tümü</button>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center; flex: 1; min-width: 260px; flex-wrap: wrap;">
               <input type="text" id="deliveries-search" class="search-input" style="min-width: 200px;" placeholder="Makbuz No, Müşteri, Ekip veya Ürün Ara..." data-i18n-placeholder="search_deliveries_ph">
               <select id="deliveries-filter-status" class="filter-select">
                 <option value="ALL" data-i18n="opt_all_statuses">Tüm Durumlar</option>
@@ -1791,7 +1799,7 @@
 
           <div style="background: rgba(37, 99, 235, 0.05); border: 1px solid rgba(37, 99, 235, 0.22); border-radius: 8px; padding: 11px 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px;">
             <div style="min-width: 0;">
-              <div style="font-size: 12px; font-weight: 800; color: var(--accent-blue);" data-i18n="onedrive_backup_title">☁️ Otomatik Günlük OneDrive Yedekleme</div>
+              <div style="font-size: 12px; font-weight: 800; color: var(--accent-blue);" data-i18n="onedrive_backup_title">☁️ Otomatik Günlük Yedek (Yerel + Google Drive / Dropbox)</div>
               <div id="backup-status-text" style="font-size: 11px; color: var(--text-muted); margin-top: 2px; word-break: break-all;">Checking backup status...</div>
             </div>
             <button type="button" class="btn-secondary" style="padding: 6px 11px; font-size: 11.5px; font-weight: 700; white-space: nowrap; border-color: rgba(37,99,235,0.35); color: var(--accent-blue);" onclick="triggerManualBackup()" data-i18n="btn_backup_now">🛡️ Şimdi Yedekle</button>
@@ -1817,7 +1825,7 @@
                   <span id="settings-pin-status-badge" style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin-left: 4px;"></span>
                 </div>
                 <div style="font-size: 11px; color: var(--text-muted); margin-top: 3px; line-height: 1.4;" data-i18n="settings_pin_desc">
-                  Diğer PC'lerden (Sales Rep) düzenleme/silme yapılırken tek seferlik bu 4-8 haneli PIN istenir. İşlem bitince kilit otomatik kapanır.
+                  PIN aktifken tüm silme işlemleri (Ana Terminal dahil) ile uzak PC düzenleme/silme için Müdür / Yardımcı PIN gerekir. İşlem bitince kilit otomatik kapanır.
                 </div>
               </div>
               <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
@@ -3106,6 +3114,7 @@
       <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px; max-height: 82vh; overflow-y: auto;">
         <input type="hidden" id="fu-sale-id">
         <input type="hidden" id="fu-receipt-no">
+        <input type="hidden" id="fu-edit-id" value="">
         <div id="fu-summary-card" style="background: var(--bg-main); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;"></div>
 
         <div style="display: grid; grid-template-columns: 150px 1fr auto; gap: 8px; align-items: end; background: var(--bg-main); padding: 10px; border-radius: 8px; border: 1px solid var(--border-color);">
@@ -3145,7 +3154,8 @@
           <div style="display: flex; gap: 8px; align-items: center;">
             <input type="text" id="fu-note" class="form-input" style="flex: 1;" placeholder="Müşteri cevabı / açıklama yazın..." data-i18n-placeholder="db_ph_fu_note">
             <button type="button" class="btn-secondary" style="color: #059669; border-color: rgba(16,185,129,0.4); font-weight: 700; white-space: nowrap;" onclick="openFollowupWhatsApp()" data-i18n-title="db_wa_title" title="Hazır mesajla WhatsApp'ı aç">💬 WhatsApp</button>
-            <button type="submit" class="btn-primary" style="white-space: nowrap;" data-i18n="btn_add">+ Kaydet</button>
+            <button type="button" id="btn-fu-cancel-edit" class="btn-secondary" style="display:none; white-space:nowrap; font-weight:700;" onclick="cancelEditSaleFollowup()" data-i18n="btn_cancel">İptal</button>
+            <button type="submit" id="btn-fu-save" class="btn-primary" style="white-space: nowrap;" data-i18n="btn_add">+ Kaydet</button>
           </div>
         </form>
 
@@ -3648,6 +3658,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=8.38"></script>
+  <script src="app.js?v=8.44"></script>
 </body>
 </html>
