@@ -4252,6 +4252,8 @@ function copyUpdateFilesSafe(srcDir, destDir) {
     'aykarlite.db', 'aykarlite.db-wal', 'aykarlite.db-shm',
     'turco_store.db', 'turco_store.db-wal', 'turco_store.db-shm',
     'node_modules',
+    'backups',
+    'dist',
     '.brand_stamp',
     'app_icon_custom.ico',
     'app_icon_aykar.ico'
@@ -4266,6 +4268,49 @@ function copyUpdateFilesSafe(srcDir, destDir) {
       copyUpdateFilesSafe(srcPath, destPath);
     } else {
       fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+/** After every version bump: restore THIS shop brand from DB (never leave AykarLite defaults). */
+function syncInstalledAppVersionAndBrand(forceBrand) {
+  const meta = getAppPackageMeta();
+  const verRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('installed_app_version');
+  const prev = String(verRow && verRow.value || '').trim();
+  const cur = String(meta.version || '').trim();
+  const versionChanged = !prev || prev !== cur;
+  if (versionChanged) {
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('installed_app_version', cur);
+  }
+  const deskAykar = process.env.USERPROFILE
+    ? path.join(process.env.USERPROFILE, 'Desktop', 'AykarLite.lnk')
+    : '';
+  const nameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+  const storeName = String(nameRow && nameRow.value || '').trim();
+  const leftoverDefaultShortcut = !!(deskAykar && fs.existsSync(deskAykar) && storeName && !/^aykar\s*lite$/i.test(storeName));
+  const mustForce = Boolean(forceBrand || versionChanged || leftoverDefaultShortcut);
+  return brandService.applyInstalledBrandFromDb(db, mustForce ? { force: true } : undefined)
+    .then((branded) => ({ branded, versionChanged, prev, cur, mustForce }));
+}
+
+function assertLocalDatabaseIntact(dbFile, beforeStat, backupPath) {
+  if (!fs.existsSync(dbFile)) {
+    if (backupPath && fs.existsSync(backupPath)) {
+      fs.copyFileSync(backupPath, dbFile);
+      console.error('[AutoUpdate] CRITICAL: DB missing after file copy — restored from pre-update backup.');
+      return;
+    }
+    throw new Error('CRITICAL: local database missing after update. Aborted without destroying shop data backup.');
+  }
+  if (beforeStat && Number(beforeStat.size) > 0) {
+    const after = fs.statSync(dbFile);
+    if (Number(after.size) < Math.floor(Number(beforeStat.size) * 0.5)) {
+      if (backupPath && fs.existsSync(backupPath)) {
+        fs.copyFileSync(backupPath, dbFile);
+        console.error('[AutoUpdate] CRITICAL: DB shrank after update — restored from pre-update backup.');
+        return;
+      }
+      throw new Error('CRITICAL: local database looks damaged after update.');
     }
   }
 }
@@ -4345,10 +4390,15 @@ app.post('/api/system/apply-update', async (req, res) => {
     // 2. Safety backup of local SQLite database BEFORE updating any files
     try { runAutoBackup(true); } catch (e) {}
     const dbFile = db.dbFilePath || path.join(__dirname, 'aykarlite.db');
+    let dbBeforeStat = null;
+    let safeBak = '';
     if (fs.existsSync(dbFile)) {
       try { db.exec('PRAGMA wal_checkpoint(TRUNCATE);'); } catch (_) {}
-      const safeBak = path.join(__dirname, `aykarlite.pre_update_v${meta.version}.bak`);
+      dbBeforeStat = fs.statSync(dbFile);
+      safeBak = path.join(__dirname, `aykarlite.pre_update_v${meta.version}.bak`);
       fs.copyFileSync(dbFile, safeBak);
+    } else {
+      throw new Error('Local database not found — refusing to update (protecting shop from empty install).');
     }
 
     // 3. Download and extract update ZIP
@@ -4368,14 +4418,23 @@ app.post('/api/system/apply-update', async (req, res) => {
     if (!fs.existsSync(path.join(sourceAppDir, 'server.js'))) {
       throw new Error('Invalid update package: server.js not found.');
     }
+    // Belt-and-suspenders: never allow a packaged DB to sit in the extract tree as a footgun
+    for (const dangerous of ['aykarlite.db', 'turco_store.db']) {
+      const p = path.join(sourceAppDir, dangerous);
+      if (fs.existsSync(p)) {
+        try { fs.unlinkSync(p); } catch (_) {}
+      }
+    }
 
     // 4. Copy application files safely (never touches DB / custom brand icons)
     copyUpdateFilesSafe(sourceAppDir, __dirname);
+    assertLocalDatabaseIntact(dbFile, dbBeforeStat, safeBak);
 
-    // Force brand rebuild from THIS store's DB so desktop name/logo are not left as AykarLite defaults
+    // 5. Always restore THIS shop brand from DB after code update
     try {
       const stampPath = path.join(__dirname, '.brand_stamp');
       if (fs.existsSync(stampPath)) fs.unlinkSync(stampPath);
+      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('installed_app_version', String(latestVersion || meta.version));
       await brandService.applyInstalledBrandFromDb(db, { force: true });
     } catch (brandErr) {
       console.warn('[AutoUpdate] Brand re-apply after update failed:', brandErr && brandErr.message ? brandErr.message : brandErr);
@@ -6177,25 +6236,17 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`📡 Mağaza İçi Diğer PC'ler: http://${localIp}:${PORT}`);
   console.log('==================================================');
 
-  // Brand/icon PowerShell must NOT block first HTTP responses (was ~20–30s white screen)
+  // Brand/icon PowerShell must NOT block first HTTP responses (was ~20–30s white screen).
+  // Every version change forces brand restore from THIS shop DB — so tomorrow's update
+  // cannot leave Furniture City / Elba / Yeditepe as "AykarLite" again.
   setTimeout(() => {
     Promise.resolve()
-      .then(() => {
-        // After a bad update, desktop may still say AykarLite while DB has the real store name.
-        // Force one rebrand so Furniture City / Elba / Yeditepe etc. self-heal on next launch.
-        try {
-          const desk = process.env.USERPROFILE
-            ? path.join(process.env.USERPROFILE, 'Desktop', 'AykarLite.lnk')
-            : '';
-          const nameRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
-          const storeName = String(nameRow && nameRow.value || '').trim();
-          const needsHeal = desk && fs.existsSync(desk) && storeName && !/^aykar\s*lite$/i.test(storeName);
-          return brandService.applyInstalledBrandFromDb(db, needsHeal ? { force: true } : undefined);
-        } catch (_) {
-          return brandService.applyInstalledBrandFromDb(db);
+      .then(() => syncInstalledAppVersionAndBrand(false))
+      .then((result) => {
+        const branded = result && result.branded;
+        if (result && result.versionChanged) {
+          console.log(`[Brand] Version ${result.prev || '?'} → ${result.cur}: forced restore for this shop`);
         }
-      })
-      .then((branded) => {
         if (branded && branded.skipped) console.log(`[Brand] Cached: ${branded.name} / ${branded.logo}`);
         else if (branded) console.log(`[Brand] Synced: ${branded.name} / ${branded.logo}`);
       })
