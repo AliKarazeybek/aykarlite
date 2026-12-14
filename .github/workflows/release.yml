@@ -21,7 +21,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           NOTES="$(printf '%s\n' \
-            'Dün gönderilen ekran işleri bu sürümde. Açıkken tekrar tıklayınca ikinci pencere açılmaz.' \
+            'Analiz menüsündeki aylık rapor artık diğer bilgisayarda da görünür ve indirilir.' \
             '' \
             'Yeni kurulum AykarLite_Setup.exe dosyasıyladır. Node gerekmez. SmartScreen uyarısında More info, ardından Run anyway.' \
             '' \
