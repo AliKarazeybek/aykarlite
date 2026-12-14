@@ -83,6 +83,7 @@ function initDatabase() {
       sales_staff TEXT,
       picture_uploaded INTEGER DEFAULT 0,
       feedback TEXT,
+      customer_feedback TEXT DEFAULT '',
       status TEXT DEFAULT 'BEKLİYOR',
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
@@ -374,18 +375,59 @@ function initDatabase() {
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
+
+    CREATE TABLE IF NOT EXISTS attendance_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      employee_no TEXT NOT NULL,
+      employee_name TEXT DEFAULT '',
+      staff_id INTEGER,
+      punch_time TEXT NOT NULL,
+      punch_date TEXT NOT NULL,
+      verify_mode TEXT DEFAULT '',
+      source TEXT DEFAULT 'HIKVISION',
+      device_serial INTEGER DEFAULT 0,
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(employee_no, punch_time)
+    );
   `);
 
   try {
     db.exec('CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_att_punch_date ON attendance_logs(punch_date)');
   } catch (e) {
-    console.warn('[DB] sale_items index warning:', e.message);
+    console.warn('[DB] index warning:', e.message);
   }
 
   // Safe migration for warehouse_reservations.sent_at
   const wrCols = db.prepare('PRAGMA table_info(warehouse_reservations)').all().map(c => c.name);
   if (!wrCols.includes('sent_at')) {
     try { db.exec("ALTER TABLE warehouse_reservations ADD COLUMN sent_at TEXT DEFAULT ''"); } catch (e) {}
+  }
+
+  // Safe migration for staff.hik_employee_no and staff.off_day
+  const staffColsHik = db.prepare('PRAGMA table_info(staff)').all().map(c => c.name);
+  if (!staffColsHik.includes('hik_employee_no')) {
+    try { db.exec("ALTER TABLE staff ADD COLUMN hik_employee_no TEXT DEFAULT ''"); } catch (e) {}
+  }
+  if (!staffColsHik.includes('off_day')) {
+    try { db.exec("ALTER TABLE staff ADD COLUMN off_day INTEGER DEFAULT NULL"); } catch (e) {}
+  }
+
+  // Seed default Hikvision attendance settings if not present
+  const defaultHikSettings = {
+    hik_ip: '192.168.1.151',
+    hik_user: 'admin',
+    hik_pass: 'turco2026',
+    hik_shift_start: '08:00',
+    hik_shift_end: '19:00',
+    hik_sun_start: '12:00',
+    hik_sun_end: '17:00',
+    hik_grace_mins: '10'
+  };
+  for (const [k, v] of Object.entries(defaultHikSettings)) {
+    try {
+      db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(k, v);
+    } catch (_) {}
   }
 
   // Safe migrations for sales table
@@ -410,6 +452,9 @@ function initDatabase() {
   }
   if (!delivCols.includes('phone')) {
     try { db.exec('ALTER TABLE deliveries ADD COLUMN phone TEXT'); } catch (e) {}
+  }
+  if (!delivCols.includes('customer_feedback')) {
+    try { db.exec("ALTER TABLE deliveries ADD COLUMN customer_feedback TEXT DEFAULT ''"); } catch (e) {}
   }
 
   // Replace placeholder "Store Staff" with the real seller from the linked sale

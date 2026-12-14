@@ -15,6 +15,7 @@ const documentService = require('./document_service');
 const pdfClipboardService = require('./pdf_clipboard_service');
 const warehouseFormService = require('./warehouse_form_service');
 const brandService = require('./brand_service');
+const hikvisionService = require('./hikvision_service');
 
 const app = express();
 const server = http.createServer(app);
@@ -686,7 +687,7 @@ app.use('/api', (req, res, next) => {
         pinRequired: false
       });
     }
-    const isProtectedMethod = ['PUT', 'PATCH', 'DELETE'].includes(req.method) || req.path === '/monthly-report/excel';
+    const isProtectedMethod = ['PUT', 'PATCH', 'DELETE'].includes(req.method);
     if (isProtectedMethod) {
       const anyPinEnabled = hasAnyOverridePin();
       const suppliedPin = String(req.headers['x-manager-pin'] || '').trim();
@@ -924,7 +925,11 @@ app.get('/api/dashboard/stats', (req, res) => {
       if (!n) return;
       if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ASISTANT') || r.includes('ASİSTAN') ||
           r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
-          r.includes('MONTAJ') || r.includes('ASSEMBLY') || n.includes('MÜDÜR') || n.includes('MANAGER')) {
+          r.includes('MONTAJ') || r.includes('ASSEMBLY') || r.includes('CLEANER') || r.includes('TEMİZLİK') ||
+          r.includes('TEMIZLIK') || r.includes('INSTALLER') || r.includes('KURULUM') || r.includes('DRIVER') ||
+          r.includes('ŞOFÖR') || r.includes('SOFOR') || r.includes('SECURITY') || r.includes('GÜVENLİK') ||
+          r.includes('GUVENLIK') || r.includes('WAREHOUSE') || r.includes('DEPO') ||
+          n.includes('MÜDÜR') || n.includes('MANAGER')) {
         return;
       }
       staffMap.set(n, { sales_staff: n, count: 0, total: 0 });
@@ -1340,7 +1345,7 @@ app.get('/api/deliveries', (req, res) => {
 
 app.post('/api/deliveries', (req, res) => {
   try {
-    const { receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, status } = req.body;
+    const { receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, customer_feedback, status } = req.body;
     const normReceipt = String(receipt_no || '').trim().toUpperCase();
     const resolvedStaff = resolveDeliverySalesStaff(normReceipt, sales_staff);
     if (normReceipt) {
@@ -1382,10 +1387,13 @@ app.post('/api/deliveries', (req, res) => {
       }
     }
     const stmt = db.prepare(`
-      INSERT INTO deliveries (receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO deliveries (receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, customer_feedback, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stmt.run(normReceipt || receipt_no, customer_name || '', phone || '', delivery_date, items, team, in_charge, resolvedStaff, picture_uploaded ? 1 : 0, feedback || '', status || 'DELIVERED');
+    stmt.run(
+      normReceipt || receipt_no, customer_name || '', phone || '', delivery_date, items, team, in_charge, resolvedStaff,
+      picture_uploaded ? 1 : 0, feedback || '', customer_feedback || '', status || 'DELIVERED'
+    );
     const delivStatusUpper = String(status || 'DELIVERED').toUpperCase();
     if (normReceipt && (delivStatusUpper.includes('DELIVER') || delivStatusUpper.includes('GİTTİ') || delivStatusUpper.includes('GITTI') || delivStatusUpper.includes('TESLİM')) && !delivStatusUpper.includes('PARTIAL') && !delivStatusUpper.includes('PARÇA')) {
       try {
@@ -1403,15 +1411,19 @@ app.post('/api/deliveries', (req, res) => {
 app.put('/api/deliveries/:id', (req, res) => {
   try {
     const id = req.params.id;
-    const { receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, status } = req.body;
+    const { receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, customer_feedback, status } = req.body;
     const normReceipt = String(receipt_no || '').trim().toUpperCase();
     const resolvedStaff = resolveDeliverySalesStaff(normReceipt, sales_staff);
     db.prepare(`
       UPDATE deliveries SET
         receipt_no = ?, customer_name = COALESCE(?, customer_name), phone = COALESCE(?, phone),
-        delivery_date = ?, items = ?, team = ?, in_charge = ?, sales_staff = ?, picture_uploaded = ?, feedback = ?, status = ?
+        delivery_date = ?, items = ?, team = ?, in_charge = ?, sales_staff = ?, picture_uploaded = ?,
+        feedback = ?, customer_feedback = ?, status = ?
       WHERE id = ?
-    `).run(normReceipt || receipt_no, customer_name ?? null, phone ?? null, delivery_date, items, team, in_charge, resolvedStaff, picture_uploaded ? 1 : 0, feedback || '', status, id);
+    `).run(
+      normReceipt || receipt_no, customer_name ?? null, phone ?? null, delivery_date, items, team, in_charge, resolvedStaff,
+      picture_uploaded ? 1 : 0, feedback || '', customer_feedback || '', status, id
+    );
     const delivStatusUpper = String(status || '').toUpperCase();
     if (normReceipt && (delivStatusUpper.includes('DELIVER') || delivStatusUpper.includes('GİTTİ') || delivStatusUpper.includes('GITTI') || delivStatusUpper.includes('TESLİM')) && !delivStatusUpper.includes('PARTIAL') && !delivStatusUpper.includes('PARÇA')) {
       try {
@@ -2221,6 +2233,13 @@ app.post('/api/staff', (req, res) => {
     );
     const newStaff = db.prepare('SELECT * FROM staff WHERE id = ?').get(result.lastInsertRowid);
     broadcast('STAFF_UPDATED', newStaff);
+    // Auto-sync new staff member to Hikvision terminal in background
+    try {
+      const cfg = hikvisionService.getHikConfig(db);
+      if (cfg.ip && cfg.pass) {
+        hikvisionService.pushStaffToDevice(cfg, db).catch(() => {});
+      }
+    } catch (_) {}
     res.status(201).json(newStaff);
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -2230,8 +2249,15 @@ app.post('/api/staff', (req, res) => {
 app.delete('/api/staff/:id', (req, res) => {
   try {
     const id = req.params.id;
+    const existing = db.prepare('SELECT hik_employee_no FROM staff WHERE id = ?').get(id);
     db.prepare('DELETE FROM staff WHERE id = ?').run(id);
     broadcast('STAFF_UPDATED', { id });
+    try {
+      const cfg = hikvisionService.getHikConfig(db);
+      if (cfg.ip && cfg.pass && existing && existing.hik_employee_no) {
+        hikvisionService.syncSingleStaffToDevice(cfg, db, id, existing.hik_employee_no).catch(() => {});
+      }
+    } catch (_) {}
     res.json({ success: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -2241,7 +2267,7 @@ app.delete('/api/staff/:id', (req, res) => {
 app.put('/api/staff/:id', (req, res) => {
   try {
     const id = req.params.id;
-    const { name, role, active, phone, email, address, start_date, avatar, pin } = req.body;
+    const { name, role, active, phone, email, address, start_date, avatar, pin, off_day } = req.body;
     let pinParam = null;
     if (pin !== undefined && isLocalClientReq(req)) {
       const cleanPin = String(pin || '').trim();
@@ -2280,11 +2306,21 @@ app.put('/api/staff/:id', (req, res) => {
       active !== undefined ? (active ? 1 : 0) : null,
       id
     );
+    if (off_day !== undefined) {
+      const cleanOff = (off_day === '' || off_day === null) ? null : Number(off_day);
+      db.prepare('UPDATE staff SET off_day = ? WHERE id = ?').run(Number.isInteger(cleanOff) && cleanOff >= 0 && cleanOff <= 6 ? cleanOff : null, id);
+    }
     const updated = db.prepare('SELECT * FROM staff WHERE id = ?').get(id);
     broadcast('STAFF_UPDATED', updated);
     if (pinParam !== null) {
       broadcast('PIN_STATUS_UPDATED', { enabled: hasAnyOverridePin() });
     }
+    try {
+      const cfg = hikvisionService.getHikConfig(db);
+      if (cfg.ip && cfg.pass) {
+        hikvisionService.syncSingleStaffToDevice(cfg, db, id).catch(() => {});
+      }
+    } catch (_) {}
     res.json({ ...updated, has_pin: Boolean(updated && updated.pin && String(updated.pin).trim()) });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -5155,7 +5191,11 @@ app.get('/api/staff/evaluation', (req, res) => {
       if (!n) return;
       if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ASISTANT') || r.includes('ASİSTAN') ||
           r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
-          r.includes('MONTAJ') || r.includes('ASSEMBLY') || n.includes('MÜDÜR') || n.includes('MANAGER')) {
+          r.includes('MONTAJ') || r.includes('ASSEMBLY') || r.includes('CLEANER') || r.includes('TEMİZLİK') ||
+          r.includes('TEMIZLIK') || r.includes('INSTALLER') || r.includes('KURULUM') || r.includes('DRIVER') ||
+          r.includes('ŞOFÖR') || r.includes('SOFOR') || r.includes('SECURITY') || r.includes('GÜVENLİK') ||
+          r.includes('GUVENLIK') || r.includes('WAREHOUSE') || r.includes('DEPO') ||
+          n.includes('MÜDÜR') || n.includes('MANAGER')) {
         return;
       }
       ensure(n);
@@ -5269,6 +5309,214 @@ app.get('/api/staff/evaluation', (req, res) => {
       },
       staffEvaluations
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// PRODUCT DEMAND (Host Terminal): sold products + daily follow-up interest
+// =========================================================================
+function normalizeDemandProductName(raw) {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/\(\s*(GIFT|HEDİYE|HEDIYE|PAID|PRODUCTION)[^)]*\)/gi, ' ')
+    .replace(/\b(GIFT|HEDİYE|HEDIYE|PRODUCTION|REFURBISHMENT)\b/gi, ' ')
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Collapse SET / 3.3.1.1 / 3 3 1 1 spelling variants into one model key.
+ *  Keeps distinct piece sales (SINGLES, TEKLI, 3 SEATER, ARMCHAIR, COMBO, BED, …). */
+function canonicalizeDemandProductName(raw) {
+  let s = normalizeDemandProductName(raw);
+  if (!s) return '';
+
+  // Common typo: "SOFA ET" / "BED ET" meant SET
+  s = s.replace(/\b(SOFA|BED|TABLE|DINING)\s+ET\b/g, '$1 SET');
+
+  let prev = '';
+  while (s !== prev) {
+    prev = s;
+    // Strip SET anywhere (FLORANSA SOFA SET → FLORANSA SOFA)
+    s = s.replace(/\bSET\b/g, ' ').replace(/\s+/g, ' ').trim();
+    // Strip trailing seating layout codes: 3.3.1.1 → 3 3 1 1, or "SET 3"
+    s = s.replace(/(?:\s+\d{1,2})+$/g, '').trim();
+  }
+
+  // Do not merge clearly different piece types into the sofa model
+  // (SINGLES / TEKLI / ARMCHAIR / CHAIR stay as typed after SET strip)
+  return s;
+}
+
+function splitDemandProductTokens(raw) {
+  return String(raw || '')
+    .split(/(?:[,+/|\n]+|\s+&\s+|\s+AND\s+)/i)
+    .map((p) => canonicalizeDemandProductName(p))
+    .filter((p) => p && p.length >= 2);
+}
+
+function shiftMonthKey(monthKey, deltaMonths) {
+  const [y, m] = String(monthKey).split('-').map((x) => parseInt(x, 10));
+  const d = new Date(y, (m - 1) + deltaMonths, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function aggregateSoldProductsForMonth(monthKey) {
+  const [yr, mo] = String(monthKey).split('-');
+  const pattern = `%.${mo}.${yr}`;
+  const map = new Map();
+  const bump = (nameRaw, qty, unitPrice) => {
+    const name = canonicalizeDemandProductName(nameRaw);
+    if (!name) return;
+    const q = Math.max(1, parseInt(qty, 10) || 1);
+    const price = Math.max(0, parseFloat(unitPrice) || 0);
+    if (!map.has(name)) {
+      map.set(name, {
+        name,
+        sold_qty: 0,
+        sold_revenue: 0,
+        priced_qty: 0,
+        priced_revenue: 0,
+        sale_lines: 0
+      });
+    }
+    const e = map.get(name);
+    e.sold_qty += q;
+    e.sold_revenue += q * price;
+    e.sale_lines += 1;
+    if (price > 0) {
+      e.priced_qty += q;
+      e.priced_revenue += q * price;
+    }
+  };
+
+  const sales = db.prepare(`
+    SELECT id, items, total_amount FROM sales
+    WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ?
+  `).all(pattern);
+
+  for (const sale of sales) {
+    let lines = getSaleLineItems(sale.id);
+    if (!lines || !lines.length) {
+      lines = sale.items ? parseLegacySaleItemsText(sale.items) : [];
+    }
+    if (!lines.length) continue;
+
+    // Fill missing @ unit prices from remaining sale total (common for older receipts)
+    const enriched = lines.map((ln) => ({
+      name: ln.name,
+      qty: Math.max(1, parseInt(ln.qty, 10) || 1),
+      unit_price: Math.max(0, parseFloat(ln.unit_price) || 0),
+      isGift: /\b(GIFT|HED[Iİ]YE)\b/i.test(String(ln.name || ''))
+    }));
+    const pricedSum = enriched.reduce((s, ln) => s + (ln.unit_price > 0 ? ln.qty * ln.unit_price : 0), 0);
+    const unpriced = enriched.filter((ln) => ln.unit_price <= 0 && !ln.isGift);
+    const saleTotal = Math.max(0, parseFloat(sale.total_amount) || 0);
+    const remainder = Math.max(0, saleTotal - pricedSum);
+    const unpricedQty = unpriced.reduce((s, ln) => s + ln.qty, 0);
+    if (remainder > 0 && unpricedQty > 0) {
+      const perUnit = remainder / unpricedQty;
+      unpriced.forEach((ln) => { ln.unit_price = perUnit; });
+    }
+
+    enriched.forEach((ln) => bump(ln.name, ln.qty, ln.unit_price));
+  }
+  return map;
+}
+
+function aggregateFollowupProductsForMonth(monthKey) {
+  const [yr, mo] = String(monthKey).split('-');
+  const pattern = `%.${mo}.${yr}`;
+  const map = new Map();
+  const rows = db.prepare(`
+    SELECT products FROM customer_followups
+    WHERE date LIKE ? AND TRIM(COALESCE(products, '')) != ''
+  `).all(pattern);
+  rows.forEach((r) => {
+    splitDemandProductTokens(r.products).forEach((name) => {
+      map.set(name, (map.get(name) || 0) + 1);
+    });
+  });
+  return map;
+}
+
+function buildProductDemandPayload(monthKey) {
+  const prevKey = shiftMonthKey(monthKey, -1);
+  const sold = aggregateSoldProductsForMonth(monthKey);
+  const prevSold = aggregateSoldProductsForMonth(prevKey);
+  const fu = aggregateFollowupProductsForMonth(monthKey);
+  const prevFu = aggregateFollowupProductsForMonth(prevKey);
+
+  const names = new Set([...sold.keys(), ...prevSold.keys(), ...fu.keys(), ...prevFu.keys()]);
+  const products = Array.from(names).map((name) => {
+    const cur = sold.get(name) || { sold_qty: 0, sold_revenue: 0, priced_qty: 0, priced_revenue: 0, sale_lines: 0 };
+    const prev = prevSold.get(name) || { sold_qty: 0, sold_revenue: 0, priced_qty: 0, priced_revenue: 0, sale_lines: 0 };
+    const followup_mentions = fu.get(name) || 0;
+    const prev_followup_mentions = prevFu.get(name) || 0;
+    const avg_unit_price = cur.priced_qty > 0 ? Math.round(cur.priced_revenue / cur.priced_qty) : 0;
+    const prev_avg_unit_price = prev.priced_qty > 0 ? Math.round(prev.priced_revenue / prev.priced_qty) : 0;
+    return {
+      name,
+      sold_qty: cur.sold_qty,
+      sold_revenue: Math.round(cur.sold_revenue),
+      avg_unit_price,
+      sale_lines: cur.sale_lines,
+      followup_mentions,
+      prev_sold_qty: prev.sold_qty,
+      prev_sold_revenue: Math.round(prev.sold_revenue),
+      prev_avg_unit_price,
+      prev_followup_mentions,
+      demand_score: cur.sold_qty + followup_mentions
+    };
+  }).filter((p) => p.sold_qty > 0 || p.followup_mentions > 0 || p.prev_sold_qty > 0 || p.prev_followup_mentions > 0)
+    .sort((a, b) => b.demand_score - a.demand_score || b.sold_qty - a.sold_qty || b.sold_revenue - a.sold_revenue || a.name.localeCompare(b.name));
+
+  const totalSoldQty = products.reduce((s, p) => s + p.sold_qty, 0);
+  const totalRevenue = products.reduce((s, p) => s + p.sold_revenue, 0);
+  const totalFollowups = products.reduce((s, p) => s + p.followup_mentions, 0);
+  const top = products[0] || null;
+
+  // Available months from sales + follow-ups
+  const monthSet = new Set([monthKey, prevKey]);
+  db.prepare(`
+    SELECT DISTINCT (substr(date, 7, 4) || '-' || substr(date, 4, 2)) as mk
+    FROM sales WHERE COALESCE(is_cancelled, 0) = 0 AND length(date) >= 10
+  `).all().forEach((r) => { if (r.mk && /^\d{4}-\d{2}$/.test(r.mk)) monthSet.add(r.mk); });
+  db.prepare(`
+    SELECT DISTINCT (substr(date, 7, 4) || '-' || substr(date, 4, 2)) as mk
+    FROM customer_followups WHERE length(date) >= 10
+  `).all().forEach((r) => { if (r.mk && /^\d{4}-\d{2}$/.test(r.mk)) monthSet.add(r.mk); });
+
+  return {
+    month_key: monthKey,
+    prev_month_key: prevKey,
+    availableMonths: Array.from(monthSet).sort().reverse(),
+    summary: {
+      unique_products: products.filter((p) => p.sold_qty > 0 || p.followup_mentions > 0).length,
+      sold_qty: totalSoldQty,
+      sold_revenue: totalRevenue,
+      followup_mentions: totalFollowups,
+      top_product: top ? top.name : '',
+      top_sold_qty: top ? top.sold_qty : 0
+    },
+    products
+  };
+}
+
+app.get('/api/product-demand', (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) {
+      return res.status(403).json({
+        error: 'Ürün talep analizi yalnızca Ana Terminal PC üzerinden görüntülenebilir. / Product demand is restricted to the Main Terminal PC.',
+        hostOnly: true
+      });
+    }
+    const now = new Date();
+    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthKey = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : defaultMonth;
+    res.json(buildProductDemandPayload(monthKey));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -5662,9 +5910,6 @@ app.post('/api/customer-followups/copy-pdf', (req, res) => {
 
 app.get('/api/monthly-report/excel', async (req, res) => {
   try {
-    if (!isLocalClientReq(req)) {
-      return res.status(403).send('This report can only be exported from the Main Terminal PC.');
-    }
     const now = new Date();
     const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const monthKey = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : defaultMonth;
@@ -5685,6 +5930,256 @@ app.get('/api/monthly-report/excel', async (req, res) => {
     res.status(500).send(err.message);
   }
 });
+
+// =========================================================================
+// HIKVISION BIOMETRIC ATTENDANCE & STAFF SYNC ENDPOINTS
+// =========================================================================
+app.get('/api/hikvision/config', (req, res) => {
+  try {
+    const cfg = hikvisionService.getHikConfig(db);
+    res.json({
+      ip: cfg.ip,
+      user: cfg.user,
+      hasPassword: Boolean(cfg.pass),
+      shiftStart: cfg.shiftStart,
+      shiftEnd: cfg.shiftEnd,
+      sunStart: cfg.sunStart,
+      sunEnd: cfg.sunEnd,
+      graceMins: cfg.graceMins,
+      lastSync: cfg.lastSync,
+      isHostPc: isLocalClientReq(req)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/hikvision/config', (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Hikvision settings can only be changed on the Main Terminal PC.' });
+  }
+  try {
+    const cfg = hikvisionService.saveHikConfig(db, req.body || {});
+    res.json({
+      ok: true,
+      ip: cfg.ip,
+      user: cfg.user,
+      hasPassword: Boolean(cfg.pass),
+      shiftStart: cfg.shiftStart,
+      shiftEnd: cfg.shiftEnd,
+      sunStart: cfg.sunStart,
+      sunEnd: cfg.sunEnd,
+      graceMins: cfg.graceMins
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/hikvision/test', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const saved = hikvisionService.getHikConfig(db);
+    const b = req.body || {};
+    const cfg = {
+      ip: String(b.ip || saved.ip || '').trim(),
+      user: String(b.user || saved.user || 'admin').trim(),
+      pass: (b.pass && String(b.pass).trim() !== '' && b.pass !== '********') ? String(b.pass) : saved.pass
+    };
+    const info = await hikvisionService.testConnection(cfg);
+    res.json(info);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/hikvision/sync-time', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const cfg = hikvisionService.getHikConfig(db);
+    const out = await hikvisionService.syncDeviceTime(cfg);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/hikvision/push-staff', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const cfg = hikvisionService.getHikConfig(db);
+    const out = await hikvisionService.pushStaffToDevice(cfg, db);
+    broadcast('ATTENDANCE_UPDATED', out);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/hikvision/enroll-fingerprint', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const { staffId, fingerNo } = req.body || {};
+    if (!staffId) return res.status(400).json({ ok: false, error: 'staffId is required.' });
+    const cfg = hikvisionService.getHikConfig(db);
+    const out = await hikvisionService.captureAndEnrollFingerprint(cfg, db, staffId, fingerNo || 1);
+    broadcast('ATTENDANCE_UPDATED', out);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/hikvision/enroll-face', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const { staffId } = req.body || {};
+    if (!staffId) return res.status(400).json({ ok: false, error: 'staffId is required.' });
+    const cfg = hikvisionService.getHikConfig(db);
+    const out = await hikvisionService.captureAndEnrollFace(cfg, db, staffId);
+    broadcast('ATTENDANCE_UPDATED', out);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/hikvision/discover', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const cfg = hikvisionService.getHikConfig(db);
+    const devices = await hikvisionService.discoverNetworkDevices(cfg.ip);
+    res.json({ ok: true, devices });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/attendance/import', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const { fileName, fileBase64 } = req.body || {};
+    if (!fileBase64) return res.status(400).json({ ok: false, error: 'No file data provided.' });
+    const clean = String(fileBase64).replace(/^data:[^;]+;base64,/, '');
+    const buf = Buffer.from(clean, 'base64');
+    const out = await hikvisionService.importAttendanceFile(db, buf, fileName || 'attendance.xlsx');
+    broadcast('ATTENDANCE_UPDATED', out);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/attendance/sync', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const cfg = hikvisionService.getHikConfig(db);
+    if (!cfg.ip || !cfg.pass) {
+      return res.status(400).json({ error: 'Hikvision IP or password is not configured.' });
+    }
+    const days = Math.min(90, Math.max(1, parseInt((req.body && req.body.days) || 31, 10) || 31));
+    const out = await hikvisionService.pullAttendanceEvents(cfg, db, days);
+    broadcast('ATTENDANCE_UPDATED', out);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/attendance', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const defStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+    const defEnd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const startIso = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.startDate || '')) ? String(req.query.startDate) : defStart;
+    const endIso = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.endDate || '')) ? String(req.query.endDate) : defEnd;
+    const cfg = hikvisionService.getHikConfig(db);
+    const report = hikvisionService.buildAttendanceReport(db, startIso, endIso, cfg);
+    const credMap = await hikvisionService.fetchDeviceCredentialsMap(cfg);
+    report.summary = (report.summary || []).map((row) => {
+      const cred = credMap.get(String(row.empNo || '').trim()) || { fpCount: 0, faceCount: 0 };
+      return { ...row, fpCount: cred.fpCount, faceCount: cred.faceCount };
+    });
+    res.json({
+      ...report,
+      config: {
+        ip: cfg.ip,
+        shiftStart: cfg.shiftStart,
+        shiftEnd: cfg.shiftEnd,
+        sunStart: cfg.sunStart,
+        sunEnd: cfg.sunEnd,
+        graceMins: cfg.graceMins,
+        lastSync: cfg.lastSync
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/attendance/excel', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const defStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+    const defEnd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const startIso = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.startDate || '')) ? String(req.query.startDate) : defStart;
+    const endIso = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.endDate || '')) ? String(req.query.endDate) : defEnd;
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const cfg = hikvisionService.getHikConfig(db);
+    const buf = await hikvisionService.generateAttendanceExcel(db, startIso, endIso, cfg, lang);
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const excelFileName = buildExportFileName([
+      (storeRow && storeRow.value) || 'AykarLite',
+      lang === 'tr' ? 'Personel Devam Takip' : 'Staff Attendance',
+      formatExportDateRange(startIso, endIso)
+    ], 'xlsx');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    setDownloadFilename(res, excelFileName);
+    res.send(buf);
+  } catch (err) {
+    res.status(500).send(err.message);
+  }
+});
+
+// Background auto-sync from Hikvision every 3 minutes
+setTimeout(() => {
+  const runHikSync = () => {
+    try {
+      const cfg = hikvisionService.getHikConfig(db);
+      if (cfg.ip && cfg.pass) {
+        hikvisionService.pullAttendanceEvents(cfg, db, 7).then((r) => {
+          if (r && r.inserted > 0) broadcast('ATTENDANCE_UPDATED', r);
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  };
+  runHikSync();
+  setInterval(runHikSync, 30 * 1000);
+}, 6000);
 
 // =========================================================================
 // WAREHOUSE ITEM RESERVATION FORMS (ÜRÜN AYIRMA FORMU — NO PRICES, WITH PHOTOS)

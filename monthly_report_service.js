@@ -248,6 +248,7 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
   });
   const delivs = db.prepare(`SELECT * FROM deliveries ORDER BY id ASC`).all().filter(d => inPeriod(d.delivery_date));
   const wsDel = wb.addWorksheet(isTr ? 'TESLIMATLAR' : 'DELIVERIES', { views: [{ state: 'frozen', ySplit: 2 }] });
+  // feedback = staff explanation; customer_feedback = customer's own reply (separate fields)
   wsDel.columns = [
     { width: 15 }, { width: 14 }, { width: 42 }, { width: 16 },
     { width: 16 }, { width: 14 }, { width: 14 }, { width: 28 }, { width: 28 }
@@ -274,11 +275,11 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     const resolvedRep = (!rawRep || rawRep.toLowerCase() === 'store staff')
       ? (salesRepByReceipt.get(rk) || d.in_charge || '')
       : rawRep;
-    // DB columns: team, in_charge, sales_staff, feedback (no driver_team/notes/customer_feedback)
-    const feedbackNote = String(d.feedback || '').trim();
     const row = wsDel.addRow([
       d.receipt_no, d.delivery_date || '', d.items || '', picLabel,
-      d.team || '', d.in_charge || '', resolvedRep, feedbackNote, feedbackNote
+      d.team || '', d.in_charge || '', resolvedRep,
+      String(d.feedback || '').trim(),
+      String(d.customer_feedback || '').trim()
     ]);
     styleDataRow(row, idx, { 1: 'center', 2: 'center', 4: 'center', 5: 'center', 6: 'center', 7: 'center' });
   });
@@ -368,31 +369,26 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     borderAll(cell);
   });
 
+  // Keep only clear ops + money metrics (no expected / fake P&L)
   const kpiMatrix = [
     [isTr ? 'TOPLAM SATIŞ ADEDİ' : 'TOTAL SALES COUNT', ...repList.map(r => r.salesCount), totalSalesCnt],
-    [isTr ? 'İLGİLENİLEN MÜŞTERİ SAYISI' : 'ATTENDED CUSTOMERS', ...repList.map(r => r.attended), totalAtt],
-    [isTr ? 'MÜŞTERİ İLGİLENME PAYI (%)' : 'CUSTOMER SHARE (%)', ...repList.map(r => totalAtt > 0 ? r.attended / totalAtt : 0), totalAtt > 0 ? 1 : 0],
-    [isTr ? 'SATIŞTA MAĞAZA PAYI (%)' : 'STORE SALES SHARE (%)', ...repList.map(r => totalSalesCnt > 0 ? r.salesCount / totalSalesCnt : 0), totalSalesCnt > 0 ? 1 : 0],
-    [isTr ? 'PERSONEL DÖNÜŞÜM ORANI (%)' : 'PERSONAL CONVERSION (%)', ...repList.map(r => r.attended > 0 ? r.salesCount / r.attended : 0), totalAtt > 0 ? totalSalesCnt / totalAtt : 0],
-    [isTr ? 'GERÇEKLEŞEN SATIŞ TUTARI' : 'ACTUAL SALES AMOUNT', ...repList.map(r => r.salesTotal), storeTot],
-    [isTr ? 'GERÇEKLEŞEN CİRO PAYI (%)' : 'ACTUAL REVENUE SHARE (%)', ...repList.map(r => storeTot > 0 ? r.salesTotal / storeTot : 0), storeTot > 0 ? 1 : 0],
-    [isTr ? 'OLMASI GEREKEN (MÜŞTERİ PAYINA GÖRE)' : 'EXPECTED AMOUNT (BY CUSTOMER SHARE)', ...repList.map(r => totalAtt > 0 ? storeTot * (r.attended / totalAtt) : 0), storeTot],
-    [isTr ? 'KAR / ZARAR FARKI' : 'VARIANCE (PROFIT / LOSS)', ...repList.map(r => { const exp = totalAtt > 0 ? storeTot * (r.attended / totalAtt) : 0; return r.salesTotal - exp; }), 0],
-    [isTr ? 'KAR / ZARAR FARKI (%)' : 'VARIANCE (%)', ...repList.map(r => { const exp = totalAtt > 0 ? storeTot * (r.attended / totalAtt) : 0; return exp > 0 ? (r.salesTotal - exp) / exp : 0; }), '']
+    [isTr ? 'İLGİLENİLEN MÜŞTERİ' : 'ATTENDED CUSTOMERS', ...repList.map(r => r.attended), totalAtt],
+    [isTr ? 'MÜŞTERİ PAYI (%)' : 'CUSTOMER SHARE (%)', ...repList.map(r => totalAtt > 0 ? r.attended / totalAtt : 0), totalAtt > 0 ? 1 : 0],
+    [isTr ? 'DÖNÜŞÜM (%)' : 'CONVERSION (%)', ...repList.map(r => r.attended > 0 ? r.salesCount / r.attended : 0), totalAtt > 0 ? totalSalesCnt / totalAtt : 0],
+    [isTr ? 'SATIŞ ADEDİ PAYI (%)' : 'SALES COUNT SHARE (%)', ...repList.map(r => totalSalesCnt > 0 ? r.salesCount / totalSalesCnt : 0), totalSalesCnt > 0 ? 1 : 0],
+    [isTr ? 'GERÇEKLEŞEN CİRO (₦)' : 'ACTUAL REVENUE (₦)', ...repList.map(r => r.salesTotal), storeTot],
+    [isTr ? 'CİRO PAYI (%)' : 'REVENUE SHARE (%)', ...repList.map(r => storeTot > 0 ? r.salesTotal / storeTot : 0), storeTot > 0 ? 1 : 0]
   ];
   kpiMatrix.forEach((line, li) => {
     const r = wsStaff.getRow(3 + li);
     line.forEach((v, ci) => {
       const cell = r.getCell(kpiColStart + ci);
       cell.value = v;
-      cell.font = { name: 'Calibri', size: 10, bold: ci === 0 || ci === line.length - 1 || [5, 8, 9].includes(li) };
+      cell.font = { name: 'Calibri', size: 10, bold: ci === 0 || ci === line.length - 1 || li === 5 };
       cell.alignment = { horizontal: ci === 0 ? 'left' : 'right', vertical: 'middle' };
       if (ci > 0 && v !== '') {
-        if ([2, 3, 4, 6, 9].includes(li)) cell.numFmt = '0.00%';
-        if ([5, 7, 8].includes(li)) cell.numFmt = '"₦"#,##0.00';
-        if ([8, 9].includes(li) && typeof v === 'number') {
-          cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: v >= 0 ? 'FF16A34A' : 'FFDC2626' } };
-        }
+        if ([2, 3, 4, 6].includes(li)) cell.numFmt = '0.00%';
+        if (li === 5) cell.numFmt = '"₦"#,##0.00';
       }
       if (li % 2 === 1) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
       borderAll(cell);
@@ -400,7 +396,7 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
   });
 
   // Manager Evaluation Notes right below the KPI block
-  const noteStartRow = 15;
+  const noteStartRow = 3 + kpiMatrix.length + 1; // right under the simplified KPI block
   const noteTitleCell = wsStaff.getRow(noteStartRow).getCell(kpiColStart);
   wsStaff.mergeCells(noteStartRow, kpiColStart, noteStartRow, kpiColStart + repList.length + 1);
   noteTitleCell.value = isTr ? 'YÖNETİCİ DEĞERLENDİRME NOTLARI (STAFF & KPI)' : 'MANAGER EVALUATION NOTES (FROM STAFF & KPI)';

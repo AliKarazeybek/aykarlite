@@ -22,6 +22,10 @@ const translations = {
     lbl_in_charge: "Sorumlu Personel *",
     opt_this_month: "Bu Ay",
     opt_all_time: "Tüm Zamanlar",
+    filter_all: "Tümü",
+    filter_today: "Bugün",
+    filter_this_month: "Bu Ay",
+    filter_custom: "Özel Tarih",
     btn_add_budget: "+ Bütçe Ekle",
     lbl_total_adv_rec: "Toplam Alınan Avans:",
     lbl_total_spent: "Toplam Harcanan:",
@@ -47,6 +51,31 @@ const translations = {
     nav_offers: "Teklif & Takip",
     nav_complaints: "Şikayet & Servis",
     nav_staff: "Personel & KPI",
+    nav_attendance: "Devam Takip",
+    att_kpi_total: "TOPLAM PERSONEL",
+    att_kpi_present: "BUGÜN GELEN",
+    att_kpi_late: "BUGÜN GEÇ",
+    att_kpi_absent: "GELMEYEN",
+    att_btn_sync: "Cihazdan Çek",
+    att_btn_settings: "Cihaz Ayarları",
+    att_tab_summary: "Aylık Özet",
+    att_tab_daily: "Günlük Giriş / Çıkış",
+    att_tab_exceptions: "Geç & Devamsızlık",
+    att_tab_raw: "Ham Okumalar",
+    hik_modal_title: "Hikvision Parmak İzi Cihazı Ayarları",
+    hik_lbl_ip: "Cihaz IP Adresi",
+    hik_lbl_user: "Kullanıcı Adı",
+    hik_lbl_pass: "Cihaz Şifresi (Değiştirmek için yazın)",
+    hik_lbl_grace: "Geç Kalma Toleransı (dk)",
+    hik_lbl_start: "Mesai Başlangıç (Pzt–Cmt)",
+    hik_lbl_end: "Mesai Bitiş (Pzt–Cmt)",
+    hik_lbl_sun_start: "Pazar Başlangıç",
+    hik_lbl_sun_end: "Pazar Bitiş",
+    hik_btn_discover: "Ağda Ara",
+    att_btn_import: "Excel / CSV İçe Aktar",
+    hik_btn_test: "Bağlantıyı Test Et",
+    hik_btn_time: "Saati Eşitle (+01:00)",
+    hik_btn_push: "Personelleri Cihaza Gönder",
     nav_product_eval: "Ürün Değerlendirme",
     nav_settings: "Ayarlar",
     nav_set_general: "Genel & Mağaza",
@@ -319,21 +348,42 @@ const translations = {
     se_kpi_sales_cnt: "TOPLAM SATIŞ ADEDİ",
     se_kpi_conv: "DÖNÜŞÜM ORANI",
     se_kpi_revenue: "AYLIK TOPLAM SATIŞ",
-    se_title: "📊 Aylık Personel Değerlendirme & Dönüşüm Matrisi",
-    se_subtitle: "İlgilenilen müşteri sayısı Satışlar ve Günlük Müşteri Takibinden otomatik gelir; yönetici notları Excel raporuna aktarılır.",
-    se_chart_rev_title: "📊 Gerçekleşen Satış vs Olması Gereken (₦)",
-    se_chart_conv_title: "🎯 Müşteri Payı & Satışa Dönüşüm Oranı (%)",
+    se_title: "📊 Aylık Personel Değerlendirme",
+    se_subtitle: "İlgilenilen müşteri (Follow-up) + satış adedi + dönüşüm + ciro payı. Yönetici notu isteğe bağlıdır.",
+    se_chart_rev_title: "📊 Gerçekleşen Ciro (₦)",
+    se_chart_conv_title: "🎯 Dönüşüm % & Müşteri Payı %",
     se_lbl_month: "Ay Seçimi:",
     se_col_staff: "Personel",
     se_col_attended: "İlgilenilen Müşteri",
-    se_col_att_share: "Müşteri Payı",
+    se_col_att_share: "Müşteri Payı %",
     se_col_sales_cnt: "Satış Adedi",
-    se_col_pers_rate: "Personel Başarı %",
-    se_col_store_rate: "Mağaza Başarı %",
-    se_col_actual: "Gerçekleşen (₦ / %)",
+    se_col_pers_rate: "Dönüşüm %",
+    se_col_store_rate: "Satış Adedi Payı %",
+    se_col_actual: "Ciro ₦ / Pay %",
     se_col_expected: "Olması Gereken",
     se_col_diff: "Kâr / Zarar Farkı",
-    se_col_note: "Yönetici Değerlendirme Notu",
+    se_col_note: "Yönetici Notu",
+    nav_product_demand: "Ürün Talebi & Satış",
+    pd_title: "Ürün Talebi & Satış Analizi",
+    pd_lbl_month: "Ay:",
+    pd_search_ph: "Ürün ara...",
+    pd_sort_demand: "Talep skoru",
+    pd_sort_qty: "Satış adedi",
+    pd_sort_revenue: "Ciro",
+    pd_sort_followup: "Follow-up talep",
+    pd_kpi_units: "SATILAN ADET",
+    pd_kpi_revenue: "SATIŞ CİROSU",
+    pd_kpi_models: "ÜRÜN ÇEŞİDİ",
+    pd_kpi_followup: "FOLLOW-UP TALEP",
+    pd_kpi_top: "EN ÇOK TALEP",
+    pd_col_product: "Ürün / Model",
+    pd_col_qty: "Bu Ay Adet",
+    pd_col_revenue: "Bu Ay Ciro",
+    pd_col_avg: "Ort. Fiyat",
+    pd_col_fu: "Follow-up",
+    pd_col_prev_qty: "Geçen Ay Adet",
+    pd_col_prev_avg: "Geçen Ay Ort.",
+    pd_col_trend: "Trend",
     nav_staff_directory: "Personel Kadrosu",
     lbl_staff_phone: "Telefon Numarası",
     lbl_staff_email: "E-posta / Adres",
@@ -457,6 +507,8 @@ const translations = {
     col_in_charge: "Sorumlu",
     col_photo: "Fotoğraf Onayı",
     col_notes: "Geri Bildirim / Not",
+    col_explanation: "Açıklama",
+    col_customer_feedback: "Müşteri Geri Bildirimi",
     expenses_title: "Günlük Gider ve Masraf Kayıtları",
     add_expense_btn: "+ Masraf Ekle",
     col_desc: "Açıklama",
@@ -744,6 +796,10 @@ const translations = {
     lbl_deliv_driver: "Şoför / Teslimat Türü *",
     lbl_deliv_status: "Durum",
     lbl_deliv_feedback: "Müşteri Geri Bildirimi / Not",
+    lbl_deliv_explanation: "Açıklama (Personel Notu)",
+    lbl_deliv_customer_feedback: "Müşteri Geri Bildirimi",
+    deliv_explanation_ph: "Örn: Teslimat ve montaj eksiksiz tamamlandı.",
+    deliv_customer_feedback_ph: "Örn: Müşteri memnun, teşekkür etti.",
     btn_save_delivery: "Teslimatı Kaydet",
     btn_save_daily_product: "+ Satırı Kaydet",
     lbl_dp_notes: "Açıklama / Not",
@@ -771,6 +827,10 @@ const translations = {
     lbl_in_charge: "Staff In-Charge *",
     opt_this_month: "This Month",
     opt_all_time: "All Time",
+    filter_all: "All",
+    filter_today: "Today",
+    filter_this_month: "This Month",
+    filter_custom: "Custom Date",
     btn_add_budget: "+ Set Budget",
     lbl_total_adv_rec: "Total Advance Received:",
     lbl_total_spent: "Total Spent:",
@@ -796,6 +856,31 @@ const translations = {
     nav_offers: "Quotes & Follow-up",
     nav_complaints: "Complaints & Service",
     nav_staff: "Staff & KPIs",
+    nav_attendance: "Attendance",
+    att_kpi_total: "TOTAL STAFF",
+    att_kpi_present: "PRESENT TODAY",
+    att_kpi_late: "LATE TODAY",
+    att_kpi_absent: "ABSENT TODAY",
+    att_btn_sync: "Sync Device",
+    att_btn_settings: "Device Settings",
+    att_tab_summary: "Monthly Summary",
+    att_tab_daily: "Daily Check-In / Out",
+    att_tab_exceptions: "Late & Absent",
+    att_tab_raw: "Raw Logs",
+    hik_modal_title: "Hikvision Biometric Device Settings",
+    hik_lbl_ip: "Device IP Address",
+    hik_lbl_user: "Username",
+    hik_lbl_pass: "Device Password (Leave blank to keep)",
+    hik_lbl_grace: "Late Grace (Minutes)",
+    hik_lbl_start: "Shift Start (Mon–Sat)",
+    hik_lbl_end: "Shift End (Mon–Sat)",
+    hik_lbl_sun_start: "Sunday Start",
+    hik_lbl_sun_end: "Sunday End",
+    hik_btn_discover: "Scan Network",
+    att_btn_import: "Import Excel / CSV",
+    hik_btn_test: "Test Connection",
+    hik_btn_time: "Sync Time (+01:00)",
+    hik_btn_push: "Push Staff to Device",
     nav_product_eval: "Product Evaluation",
     nav_settings: "Settings",
     nav_set_general: "General & Store",
@@ -1067,21 +1152,42 @@ const translations = {
     se_kpi_sales_cnt: "TOTAL SALES COUNT",
     se_kpi_conv: "CONVERSION RATE",
     se_kpi_revenue: "MONTHLY TOTAL SALES",
-    se_title: "📊 Monthly Staff Evaluation & Conversion Matrix",
-    se_subtitle: "Attended customers update automatically from Sales & Daily Follow-up; manager notes export directly to Excel.",
-    se_chart_rev_title: "📊 Actual Sales vs Expected Amount (₦)",
-    se_chart_conv_title: "🎯 Customer Share & Conversion Rate (%)",
+    se_title: "📊 Monthly Staff Evaluation",
+    se_subtitle: "Attended customers (Follow-up) + sales count + conversion + revenue share. Manager note is optional.",
+    se_chart_rev_title: "📊 Actual Revenue (₦)",
+    se_chart_conv_title: "🎯 Conversion % & Customer Share %",
     se_lbl_month: "Select Month:",
     se_col_staff: "Sales Rep",
     se_col_attended: "Attended Customers",
-    se_col_att_share: "Customer Share",
+    se_col_att_share: "Customer Share %",
     se_col_sales_cnt: "Sales Count",
-    se_col_pers_rate: "Personal Rate %",
-    se_col_store_rate: "Store Share %",
-    se_col_actual: "Actual Sales (₦ / %)",
+    se_col_pers_rate: "Conversion %",
+    se_col_store_rate: "Sales Count Share %",
+    se_col_actual: "Revenue ₦ / Share %",
     se_col_expected: "Expected Amount",
     se_col_diff: "Profit / Loss Diff",
-    se_col_note: "Manager Evaluation Note",
+    se_col_note: "Manager Note",
+    nav_product_demand: "Product Demand & Sales",
+    pd_title: "Product Demand & Sales Analysis",
+    pd_lbl_month: "Month:",
+    pd_search_ph: "Search product...",
+    pd_sort_demand: "Demand score",
+    pd_sort_qty: "Sold qty",
+    pd_sort_revenue: "Revenue",
+    pd_sort_followup: "Follow-up interest",
+    pd_kpi_units: "UNITS SOLD",
+    pd_kpi_revenue: "SALES REVENUE",
+    pd_kpi_models: "PRODUCT MODELS",
+    pd_kpi_followup: "FOLLOW-UP INTEREST",
+    pd_kpi_top: "TOP DEMAND",
+    pd_col_product: "Product / Model",
+    pd_col_qty: "This Month Qty",
+    pd_col_revenue: "This Month Revenue",
+    pd_col_avg: "Avg Price",
+    pd_col_fu: "Follow-up",
+    pd_col_prev_qty: "Last Month Qty",
+    pd_col_prev_avg: "Last Month Avg",
+    pd_col_trend: "Trend",
     nav_staff_directory: "Staff Directory",
     lbl_staff_phone: "Phone Number",
     lbl_staff_email: "Email / Address",
@@ -1206,6 +1312,8 @@ const translations = {
     col_in_charge: "In-Charge",
     col_photo: "Photo Upload",
     col_notes: "Feedback / Notes",
+    col_explanation: "Explanation",
+    col_customer_feedback: "Customer Feedback",
     expenses_title: "Daily Store Expenses (Petty Cash)",
     add_expense_btn: "+ Add Expense",
     col_desc: "Description",
@@ -1494,6 +1602,10 @@ const translations = {
     lbl_deliv_driver: "Driver / Delivery Method *",
     lbl_deliv_status: "Status",
     lbl_deliv_feedback: "Customer Feedback / Notes",
+    lbl_deliv_explanation: "Explanation (Staff Note)",
+    lbl_deliv_customer_feedback: "Customer Feedback",
+    deliv_explanation_ph: "e.g. Delivery and assembly completed without missing parts.",
+    deliv_customer_feedback_ph: "e.g. Customer was happy, thanked us.",
     btn_save_delivery: "Save Delivery",
     btn_save_daily_product: "+ Save Item",
     lbl_dp_notes: "Description / Notes",
@@ -2115,6 +2227,7 @@ function applyLanguage(lang) {
   else if (currentViewId === 'complaints') loadComplaints();
   else if (currentViewId === 'customers') loadCustomers();
   else if (currentViewId === 'product-eval') loadProductEvaluation();
+  else if (currentViewId === 'product-demand') loadProductDemand();
   else if (currentViewId === 'stock') loadStock();
 }
 
@@ -2173,9 +2286,11 @@ function updatePageTitle() {
     complaints: currentLang === 'tr' ? 'Müşteri Şikayetleri ve Servis' : 'Complaints & After-Sales Service',
     customers: currentLang === 'tr' ? 'Müşteriler & Toplam Bakiye Takibi' : 'Customers & Combined Balance Tracking',
     staff: currentLang === 'tr' ? 'Personel Performansı & KPI' : 'Staff Performance & KPIs',
+    attendance: currentLang === 'tr' ? 'Personel Devam Takip (Hikvision)' : 'Staff Biometric Attendance (Hikvision)',
     'staff-directory': currentLang === 'tr' ? 'Personel Kadrosu & İletişim' : 'Staff & Team Directory',
     'monthly-report': currentLang === 'tr' ? 'Aylık & Dönemsel Excel Raporu' : 'Monthly & Period Excel Report',
     'product-eval': currentLang === 'tr' ? 'Ürün Değerlendirme (Aylık Model Analizi)' : 'Product Evaluation (Monthly Model Analytics)',
+    'product-demand': currentLang === 'tr' ? 'Ürün Talebi & Satış (Mağaza Talep Analizi)' : 'Product Demand & Sales (Store Interest)',
     settings: currentLang === 'tr' ? 'Ayarlar — Genel & Mağaza' : 'Settings — General & Store',
     'settings-general': currentLang === 'tr' ? 'Ayarlar — Genel & Mağaza' : 'Settings — General & Store',
     'settings-banks': currentLang === 'tr' ? 'Ayarlar — Banka & Ödeme Hesapları' : 'Settings — Bank & Payment Accounts',
@@ -2467,6 +2582,11 @@ function initWebSocket() {
         return;
       }
 
+      if (msg.type === 'ATTENDANCE_UPDATED') {
+        if (currentView === 'attendance') loadAttendance();
+        return;
+      }
+
       if (msg.type === 'BANKS_UPDATED') {
         loadBankAccounts();
         return;
@@ -2475,6 +2595,7 @@ function initWebSocket() {
       if (msg.type === 'CUSTOM_OPTIONS_UPDATED') {
         loadCustomOptions();
         if (currentView === 'product-eval') loadProductEvaluation();
+        if (currentView === 'product-demand') loadProductDemand();
         return;
       }
 
@@ -2519,8 +2640,6 @@ async function updateLanInfo(ip) {
       window.isHostPc = info.isHostPc !== false;
       window.managerPinEnabled = Boolean(info.managerPinEnabled);
       if (typeof renderManagerPinStatusUi === 'function') renderManagerPinStatusUi();
-      const mrNav = document.getElementById('nav-item-monthly-report');
-      if (mrNav) mrNav.style.display = window.isHostPc ? '' : 'none';
       document.querySelectorAll('.host-only-nav, .host-only-section').forEach(el => {
         el.style.display = window.isHostPc ? '' : 'none';
       });
@@ -3005,9 +3124,11 @@ function refreshCurrentView() {
   else if (currentView === 'complaints') loadComplaints();
   else if (currentView === 'customers') loadCustomers();
   else if (currentView === 'staff') loadStaff();
+  else if (currentView === 'attendance') loadAttendance();
   else if (currentView === 'staff-directory') loadStaffList();
   else if (currentView === 'monthly-report') initMonthlyReportView();
   else if (currentView === 'product-eval') loadProductEvaluation();
+  else if (currentView === 'product-demand') loadProductDemand();
   else if (currentView === 'settings-general') { loadStaffList(); }
   else if (currentView === 'settings-banks') { loadBankAccounts(); }
   else if (currentView === 'settings-documents') { loadDocumentSettings(); }
@@ -3840,17 +3961,12 @@ function initMonthlyReportView() {
   const banner = document.getElementById('mr-host-only-banner');
   const b1 = document.getElementById('btn-mr-download-month');
   const b2 = document.getElementById('btn-mr-download-range');
-  const isHost = window.isHostPc !== false;
-  if (banner) banner.style.display = isHost ? 'none' : 'block';
-  if (b1) b1.disabled = !isHost;
-  if (b2) b2.disabled = !isHost;
+  if (banner) banner.style.display = 'none';
+  if (b1) b1.disabled = false;
+  if (b2) b2.disabled = false;
 }
 
 function downloadFullMonthlyReportExcel(mode = 'month') {
-  if (window.isHostPc === false) {
-    showToast(currentLang === 'tr' ? 'Bu rapor yalnızca Ana Terminal PC üzerinden indirilebilir.' : 'This report can only be downloaded from the Main Terminal PC.', 'error');
-    return;
-  }
   const now = new Date();
   const defMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   if (mode === 'range') {
@@ -5251,7 +5367,8 @@ async function loadDeliveries() {
           (d.team && d.team.toLowerCase().includes(q)) ||
           (d.sales_staff && d.sales_staff.toLowerCase().includes(q)) ||
           (d.in_charge && d.in_charge.toLowerCase().includes(q)) ||
-          (d.feedback && d.feedback.toLowerCase().includes(q));
+          (d.feedback && d.feedback.toLowerCase().includes(q)) ||
+          (d.customer_feedback && d.customer_feedback.toLowerCase().includes(q));
         if (!match) return false;
       }
 
@@ -5267,7 +5384,7 @@ async function loadDeliveries() {
     });
 
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; color:var(--text-muted); padding:18px;">${currentLang === 'tr' ? 'Seçili tarih / arama kriterine uygun teslimat kaydı bulunamadı.' : 'No delivery records match the selected date range or search.'}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11" style="text-align:center; color:var(--text-muted); padding:18px;">${currentLang === 'tr' ? 'Seçili tarih / arama kriterine uygun teslimat kaydı bulunamadı.' : 'No delivery records match the selected date range or search.'}</td></tr>`;
       return;
     }
 
@@ -5315,7 +5432,8 @@ async function loadDeliveries() {
         <td style="white-space:nowrap; font-size:12px;">${teamDisplay}</td>
         <td style="font-weight:600; color:var(--text-primary); font-size:12px; white-space:nowrap;">${inChargeDisplay}</td>
         <td style="white-space:nowrap;">${photoStatusHtml}</td>
-        <td style="min-width:200px; max-width:340px; font-size:12px; color:var(--text-muted); line-height:1.4; white-space:normal; word-break:break-word;">${(currentLang === 'en' && d.feedback && d.feedback.trim() === 'Teslimat ve montaj eksiksiz tamamlandı.') ? 'Delivery and installation completed.' : (d.feedback || '-')}</td>
+        <td style="min-width:140px; max-width:260px; font-size:12px; color:var(--text-muted); line-height:1.4; white-space:normal; word-break:break-word;">${(currentLang === 'en' && d.feedback && d.feedback.trim() === 'Teslimat ve montaj eksiksiz tamamlandı.') ? 'Delivery and installation completed.' : escapeHtml(d.feedback || '-')}</td>
+        <td style="min-width:140px; max-width:260px; font-size:12px; color:var(--text-main); line-height:1.4; white-space:normal; word-break:break-word;">${escapeHtml(d.customer_feedback || '-')}</td>
         <td style="white-space:nowrap;">
           <span style="font-weight:700; font-size:12px; color:${statusColor}; display:inline-flex; align-items:center; gap:5px;">
             <span style="font-size:8px;">●</span> ${formatStatus(d.status)}
@@ -5366,19 +5484,19 @@ async function toggleDeliveryPhoto(id, newVal) {
   }
 }
 
-async function ensureSalesLoadedForDeliveryLookup() {
-  if (Array.isArray(allSales) && allSales.length > 0) return;
+async function ensureSalesLoadedForDeliveryLookup(force = false) {
+  if (!force && Array.isArray(allSales) && allSales.length > 0) return;
   try {
     const res = await fetch('/api/sales');
-    allSales = await res.json();
+    if (res.ok) allSales = await res.json();
   } catch (_) {}
 }
 
-async function ensureDeliveriesLoadedForLookup() {
-  if (Array.isArray(allDeliveries) && allDeliveries.length > 0) return;
+async function ensureDeliveriesLoadedForLookup(force = false) {
+  if (!force && Array.isArray(allDeliveries) && allDeliveries.length > 0) return;
   try {
     const res = await fetch('/api/deliveries');
-    allDeliveries = await res.json();
+    if (res.ok) allDeliveries = await res.json();
   } catch (_) {}
 }
 
@@ -5679,7 +5797,13 @@ async function openScheduleDeliveryForReceipt(receiptNo) {
   if (!rn) return;
   await ensureSalesLoadedForDeliveryLookup();
   await ensureDeliveriesLoadedForLookup();
-  const sale = (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === rn);
+  let sale = (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === rn);
+  if (!sale) {
+    // Re-fetch unfiltered /api/sales in case allSales was filtered on the Sales tab or stale
+    await ensureSalesLoadedForDeliveryLookup(true);
+    await ensureDeliveriesLoadedForLookup(true);
+    sale = (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === rn);
+  }
   if (!sale) {
     showToast(currentLang === 'tr' ? `Satış bulunamadı: ${rn}` : `Sale not found: ${rn}`, 'error');
     return;
@@ -5786,6 +5910,8 @@ function openEditDeliveryModal(id) {
   document.getElementById('deliv-photo').value = d.picture_uploaded ? '1' : '0';
   document.getElementById('deliv-status').value = d.status || 'DELIVERED';
   document.getElementById('deliv-feedback').value = d.feedback || '';
+  const custFb = document.getElementById('deliv-customer-feedback');
+  if (custFb) custFb.value = d.customer_feedback || '';
   document.getElementById('modal-delivery-title').textContent = (currentLang === 'tr' ? 'Teslimat Düzenle: ' : 'Edit Delivery: ') + (d.receipt_no || '');
   document.getElementById('btn-save-delivery').textContent = currentLang === 'tr' ? 'Değişiklikleri Kaydet' : 'Save Changes';
   openModal('modal-delivery');
@@ -5815,6 +5941,9 @@ async function handleSaveDelivery(e) {
     sales_staff: resolveDeliverySalesStaff(receiptNo),
     picture_uploaded: parseInt(document.getElementById('deliv-photo').value) || 0,
     feedback: document.getElementById('deliv-feedback').value.trim(),
+    customer_feedback: (document.getElementById('deliv-customer-feedback') || {}).value
+      ? document.getElementById('deliv-customer-feedback').value.trim()
+      : '',
     status: document.getElementById('deliv-status').value
   };
 
@@ -8110,18 +8239,15 @@ async function loadStaffEvaluation() {
     tbody.innerHTML = '';
     const list = data.staffEvaluations || [];
     if (list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="10" style="text-align:center; padding:18px; color:var(--text-muted);">${currentLang === 'tr' ? 'Bu ay için personel verisi bulunmuyor.' : 'No staff evaluation data for this month.'}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:18px; color:var(--text-muted);">${currentLang === 'tr' ? 'Bu ay için personel verisi bulunmuyor.' : 'No staff evaluation data for this month.'}</td></tr>`;
       return;
     }
 
     list.forEach(row => {
-      const diffPos = row.profit_loss_amount >= 0;
-      const diffColor = diffPos ? '#16a34a' : '#dc2626';
-      const diffSign = diffPos ? '+' : '-';
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td style="font-weight:800; color:var(--text-main); white-space:nowrap;">${escapeHtml(row.staff_name)}</td>
-        <td style="text-align:center;" title="${currentLang === 'tr' ? 'Satışlar ve Günlük Müşteri Takibinden otomatik hesaplanır' : 'Auto-calculated from Sales & Daily Customer Tracking'}">
+        <td style="text-align:center;" title="${currentLang === 'tr' ? 'Satışlar ve Günlük Müşteri Takibinden otomatik' : 'Auto from Sales & Daily Follow-up'}">
           <span style="display:inline-block; min-width:34px; padding:3px 9px; border-radius:6px; background:rgba(37,99,235,0.08); color:var(--accent-blue); font-weight:800; font-size:12px;">${row.attended_customers || 0}</span>
         </td>
         <td style="text-align:center; font-weight:700; color:var(--text-muted);">${row.attended_share_pct}%</td>
@@ -8134,16 +8260,10 @@ async function loadStaffEvaluation() {
           <div style="font-weight:800;">${formatNaira(row.sales_total)}</div>
           <div style="font-size:10.5px; color:var(--text-muted); font-weight:700;">${row.revenue_share_pct}%</div>
         </td>
-        <td style="text-align:right; font-weight:700; color:var(--text-muted); white-space:nowrap;">${formatNaira(row.expected_amount)}</td>
-        <td style="text-align:right; white-space:nowrap; font-weight:800; color:${diffColor};">
-          <div>${diffSign}${formatNaira(Math.abs(row.profit_loss_amount))}</div>
-          <div style="font-size:10.5px;">(${row.profit_loss_pct > 0 ? '+' : ''}${row.profit_loss_pct}%)</div>
-        </td>
         <td>
-          <input type="text" class="form-input" style="width:100%; min-width:170px; padding:4px 8px; font-size:11.5px;"
-            value="${escapeHtml(row.manager_note || '')}"
-            placeholder="${currentLang === 'tr' ? 'Değerlendirme notu...' : 'Manager evaluation note...'}"
-            onchange="saveStaffEvalMetric('${data.month_key}', '${escapeHtml(row.staff_name)}', undefined, this.value)">
+          <textarea class="form-input hide-scrollbar" rows="2" style="width:100%; min-width:200px; min-height:44px; max-height:220px; padding:6px 8px; font-size:12px; line-height:1.35; resize:vertical; overflow:auto;"
+            placeholder="${currentLang === 'tr' ? 'Yönetici notu (isteğe bağlı)...' : 'Manager note (optional)...'}"
+            onchange="saveStaffEvalMetric('${data.month_key}', '${escapeHtml(row.staff_name)}', undefined, this.value)">${escapeHtml(row.manager_note || '')}</textarea>
         </td>
       `;
       tbody.appendChild(tr);
@@ -8153,25 +8273,18 @@ async function loadStaffEvaluation() {
     // Visual Charts below Matrix
     const revBox = document.getElementById('se-chart-revenue');
     const convBox = document.getElementById('se-chart-conversion');
-    const maxVal = Math.max(1, ...list.map(x => Math.max(x.sales_total || 0, x.expected_amount || 0)));
+    const maxVal = Math.max(1, ...list.map(x => x.sales_total || 0));
     if (revBox) {
       revBox.innerHTML = list.map(row => {
         const actPct = Math.round(((row.sales_total || 0) / maxVal) * 100);
-        const expPct = Math.round(((row.expected_amount || 0) / maxVal) * 100);
-        const isPos = row.profit_loss_amount >= 0;
         return `
           <div>
             <div style="display:flex; justify-content:space-between; font-size:11.5px; font-weight:700; margin-bottom:4px;">
               <span>${escapeHtml(row.staff_name)}</span>
-              <span style="color:${isPos ? '#16a34a' : '#dc2626'};">${formatNaira(row.sales_total)} <span style="color:var(--text-muted); font-weight:600;">/ ${formatNaira(row.expected_amount)}</span></span>
+              <span style="color:#16a34a;">${formatNaira(row.sales_total)} <span style="color:var(--text-muted); font-weight:600;">(${row.revenue_share_pct}%)</span></span>
             </div>
-            <div style="display:flex; flex-direction:column; gap:3px;">
-              <div style="width:100%; height:8px; background:var(--bg-main); border-radius:4px; overflow:hidden;">
-                <div style="width:${actPct}%; height:100%; background:${isPos ? '#16a34a' : '#2563eb'}; border-radius:4px;"></div>
-              </div>
-              <div style="width:100%; height:5px; background:var(--bg-main); border-radius:3px; overflow:hidden;" title="${currentLang === 'tr' ? 'Olması Gereken' : 'Expected'}">
-                <div style="width:${expPct}%; height:100%; background:#94a3b8; border-radius:3px;"></div>
-              </div>
+            <div style="width:100%; height:10px; background:var(--bg-main); border-radius:5px; overflow:hidden;">
+              <div style="width:${actPct}%; height:100%; background:#16a34a; border-radius:5px;"></div>
             </div>
           </div>
         `;
@@ -9049,6 +9162,7 @@ function openEditStaffModal(id) {
   const ad = document.getElementById('edit-staff-address'); if (ad) ad.value = s.address || '';
   const sd = document.getElementById('edit-staff-start-date'); if (sd) sd.value = s.start_date || '';
   const av = document.getElementById('edit-staff-avatar-data'); if (av) av.value = s.avatar || '';
+  const od = document.getElementById('edit-staff-off-day'); if (od) od.value = (s.off_day !== null && s.off_day !== undefined) ? String(s.off_day) : '';
   const pinWrap = document.getElementById('edit-staff-pin-wrap');
   const pinInput = document.getElementById('edit-staff-pin');
   if (pinWrap) pinWrap.style.display = window.isHostPc === false ? 'none' : 'block';
@@ -9067,11 +9181,14 @@ async function handleUpdateStaff(e) {
   const address = (document.getElementById('edit-staff-address')?.value || '').trim();
   const start_date = (document.getElementById('edit-staff-start-date')?.value || '').trim();
   const avatar = document.getElementById('edit-staff-avatar-data')?.value || '';
+  const offDayEl = document.getElementById('edit-staff-off-day');
+  const off_day = offDayEl ? (offDayEl.value === '' ? null : Number(offDayEl.value)) : undefined;
   const pinVal = document.getElementById('edit-staff-pin') ? document.getElementById('edit-staff-pin').value.trim() : undefined;
 
   if (!id || !name) return;
 
   const bodyObj = { name, role, phone, email, address, start_date, avatar };
+  if (off_day !== undefined) bodyObj.off_day = off_day;
   if (window.isHostPc !== false && pinVal !== undefined) bodyObj.pin = pinVal;
 
   try {
@@ -9714,6 +9831,104 @@ function formatEvalMonthLabel(ym) {
   const monthsEN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const mName = currentLang === 'en' ? (monthsEN[mIdx] || m) : (monthsTR[mIdx] || m);
   return `${mName} ${y}`;
+}
+
+let productDemandCache = { products: [], month_key: '', prev_month_key: '' };
+
+async function loadProductDemand() {
+  if (window.isHostPc === false) {
+    showToast(currentLang === 'tr'
+      ? '🔒 Ürün talep analizi yalnızca Ana Terminal PC’de görüntülenir.'
+      : '🔒 Product demand is only available on the Main Terminal PC.', 'error');
+    return;
+  }
+  try {
+    const sel = document.getElementById('pd-month');
+    const month = sel && sel.value ? sel.value : '';
+    const qs = month ? `?month=${encodeURIComponent(month)}` : '';
+    const res = await fetch(`/api/product-demand${qs}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Load failed');
+    }
+    const data = await res.json();
+    productDemandCache = data;
+
+    if (sel && Array.isArray(data.availableMonths)) {
+      sel.innerHTML = data.availableMonths.map((mk) =>
+        `<option value="${mk}" ${mk === data.month_key ? 'selected' : ''}>${formatEvalMonthLabel(mk)}</option>`
+      ).join('');
+    }
+
+    const sum = data.summary || {};
+    const elU = document.getElementById('pd-kpi-units');
+    const elR = document.getElementById('pd-kpi-revenue');
+    const elM = document.getElementById('pd-kpi-models');
+    const elF = document.getElementById('pd-kpi-followup');
+    const elT = document.getElementById('pd-kpi-top');
+    const elTs = document.getElementById('pd-kpi-top-sub');
+    if (elU) elU.textContent = sum.sold_qty || 0;
+    if (elR) elR.textContent = formatNaira(sum.sold_revenue || 0);
+    if (elM) elM.textContent = sum.unique_products || 0;
+    if (elF) elF.textContent = sum.followup_mentions || 0;
+    if (elT) elT.textContent = sum.top_product || '-';
+    if (elTs) {
+      elTs.textContent = sum.top_product
+        ? `${sum.top_sold_qty || 0} ${currentLang === 'tr' ? 'adet satıldı' : 'units sold'}`
+        : '-';
+    }
+    renderProductDemandTable();
+  } catch (err) {
+    console.error('loadProductDemand error:', err);
+    showToast((currentLang === 'tr' ? 'Hata: ' : 'Error: ') + err.message, 'error');
+  }
+}
+
+function renderProductDemandTable() {
+  const tbody = document.getElementById('pd-tbody');
+  if (!tbody) return;
+  const q = ((document.getElementById('pd-search') || {}).value || '').trim().toLowerCase();
+  const sort = ((document.getElementById('pd-sort') || {}).value || 'demand');
+  let rows = Array.isArray(productDemandCache.products) ? productDemandCache.products.slice() : [];
+  if (q) rows = rows.filter((r) => String(r.name || '').toLowerCase().includes(q));
+  rows.sort((a, b) => {
+    if (sort === 'qty') return b.sold_qty - a.sold_qty || b.sold_revenue - a.sold_revenue;
+    if (sort === 'revenue') return b.sold_revenue - a.sold_revenue || b.sold_qty - a.sold_qty;
+    if (sort === 'followup') return b.followup_mentions - a.followup_mentions || b.sold_qty - a.sold_qty;
+    return b.demand_score - a.demand_score || b.sold_qty - a.sold_qty;
+  });
+
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:18px; color:var(--text-muted);">${currentLang === 'tr' ? 'Bu ay için ürün verisi yok.' : 'No product data for this month.'}</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows.map((r, idx) => {
+    const delta = (r.sold_qty || 0) - (r.prev_sold_qty || 0);
+    let trend = '•';
+    let trendColor = 'var(--text-muted)';
+    if (delta > 0) { trend = `▲ +${delta}`; trendColor = '#16a34a'; }
+    else if (delta < 0) { trend = `▼ ${delta}`; trendColor = '#dc2626'; }
+    else if ((r.sold_qty || 0) > 0 || (r.prev_sold_qty || 0) > 0) { trend = '▬ 0'; }
+
+    const fuBadge = (r.followup_mentions || 0) > 0
+      ? `<span style="padding:2px 7px; border-radius:6px; background:rgba(217,119,6,0.12); color:#d97706; font-weight:800;">${r.followup_mentions}</span>`
+      : `<span style="color:var(--text-muted);">0</span>`;
+
+    return `
+      <tr>
+        <td style="text-align:center; color:var(--text-muted); font-weight:700;">${idx + 1}</td>
+        <td style="font-weight:800; color:var(--text-main);">${escapeHtml(r.name)}</td>
+        <td style="text-align:center; font-weight:800; color:#059669;">${r.sold_qty || 0}</td>
+        <td style="text-align:right; font-weight:700; white-space:nowrap;">${formatNaira(r.sold_revenue || 0)}</td>
+        <td style="text-align:right; white-space:nowrap; color:var(--text-muted);">${r.avg_unit_price ? formatNaira(r.avg_unit_price) : '-'}</td>
+        <td style="text-align:center;">${fuBadge}</td>
+        <td style="text-align:center; font-weight:700; color:var(--text-muted);">${r.prev_sold_qty || 0}</td>
+        <td style="text-align:right; white-space:nowrap; color:var(--text-muted);">${r.prev_avg_unit_price ? formatNaira(r.prev_avg_unit_price) : '-'}</td>
+        <td style="text-align:center; font-weight:800; color:${trendColor}; white-space:nowrap;">${trend}</td>
+      </tr>
+    `;
+  }).join('');
 }
 
 async function loadProductEvaluation() {
@@ -12428,14 +12643,17 @@ function syncReqItemsFromDom() {
 function renderItemRequestRowsEditor() {
   const tbody = document.getElementById('req-items-editor-tbody');
   if (!tbody) return;
+  const expPh = currentLang === 'tr' ? 'Açıklama yazın (uzun not için uygun)...' : 'Write explanation (room for longer notes)...';
   tbody.innerHTML = reqEditItems.map((it, idx) => `
     <tr>
-      <td style="text-align:center; font-weight:700; color:var(--text-muted);">${idx + 1}</td>
-      <td><input type="text" class="form-input req-it-desc" value="${escapeHtml(it.description || '')}" placeholder="e.g. CUSTOMER WATER" style="padding:5px 7px; font-size:12px;"></td>
-      <td><input type="text" class="form-input req-it-qty" value="${escapeHtml(it.qty || '')}" style="padding:5px 6px; font-size:12px; text-align:center;"></td>
-      <td><input type="text" class="form-input req-it-wb" value="${escapeHtml(it.waybill_no || '')}" style="padding:5px 7px; font-size:12px;"></td>
-      <td><input type="text" class="form-input req-it-exp" value="${escapeHtml(it.explanation || '')}" placeholder="e.g. URGENT" style="padding:5px 7px; font-size:12px;"></td>
-      <td style="text-align:center;"><button type="button" onclick="removeItemRequestRow(${idx})" style="border:none; background:none; color:#dc2626; font-weight:800; cursor:pointer; font-size:14px;">&times;</button></td>
+      <td style="text-align:center; font-weight:700; color:var(--text-muted); vertical-align:top; padding-top:12px;">${idx + 1}</td>
+      <td style="vertical-align:top;"><input type="text" class="form-input req-it-desc" value="${escapeHtml(it.description || '')}" placeholder="e.g. CUSTOMER WATER" style="padding:8px 10px; font-size:13px; width:100%;"></td>
+      <td style="vertical-align:top;"><input type="text" class="form-input req-it-qty" value="${escapeHtml(it.qty || '')}" style="padding:8px 8px; font-size:13px; text-align:center; width:100%;"></td>
+      <td style="vertical-align:top;"><input type="text" class="form-input req-it-wb" value="${escapeHtml(it.waybill_no || '')}" style="padding:8px 10px; font-size:13px; width:100%;"></td>
+      <td style="vertical-align:top; min-width:240px;">
+        <textarea class="form-input req-it-exp" rows="3" placeholder="${escapeHtml(expPh)}" style="padding:8px 10px; font-size:13px; width:100%; min-height:72px; resize:vertical; line-height:1.4;">${escapeHtml(it.explanation || '')}</textarea>
+      </td>
+      <td style="text-align:center; vertical-align:top; padding-top:12px;"><button type="button" onclick="removeItemRequestRow(${idx})" style="border:none; background:none; color:#dc2626; font-weight:800; cursor:pointer; font-size:16px;">&times;</button></td>
     </tr>
   `).join('');
 }
@@ -12580,3 +12798,447 @@ function downloadItemRequestExcelFromModal() {
     }
   });
 })();
+
+// =========================================================================
+// HIKVISION BIOMETRIC ATTENDANCE & DEVICE SETTINGS UI
+// =========================================================================
+let activeAttendanceTab = 'summary';
+let cachedAttendanceData = null;
+
+function switchAttendanceTab(tab) {
+  activeAttendanceTab = tab || 'summary';
+  ['summary', 'daily', 'exceptions', 'raw'].forEach(t => {
+    const btn = document.getElementById(`att-tab-${t}`);
+    if (btn) btn.className = (t === activeAttendanceTab ? 'btn-primary' : 'btn-secondary') + ' att-subtab-btn';
+  });
+  renderAttendanceTable();
+}
+
+async function loadAttendance() {
+  const sEl = document.getElementById('att-start-date');
+  const eEl = document.getElementById('att-end-date');
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const defStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  const defEnd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  if (sEl && !sEl.value) sEl.value = defStart;
+  if (eEl && !eEl.value) eEl.value = defEnd;
+
+  const startDate = sEl ? sEl.value : defStart;
+  const endDate = eEl ? eEl.value : defEnd;
+
+  try {
+    const res = await fetch(`/api/attendance?startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    cachedAttendanceData = await res.json();
+
+    const k = cachedAttendanceData.kpis || {};
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt('att-kpi-total', k.totalStaff ?? 0);
+    setTxt('att-kpi-present', k.presentToday ?? 0);
+    setTxt('att-kpi-late', k.lateToday ?? 0);
+    setTxt('att-kpi-absent', k.absentToday ?? 0);
+
+    const syncEl = document.getElementById('att-last-sync');
+    if (syncEl) {
+      const ls = cachedAttendanceData.config && cachedAttendanceData.config.lastSync;
+      syncEl.textContent = ls
+        ? (currentLang === 'tr' ? `Son Çekim: ${ls}` : `Last Sync: ${ls}`)
+        : '';
+    }
+
+    renderAttendanceTable();
+  } catch (err) {
+    const tbody = document.getElementById('att-tbody');
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; padding:20px; color:var(--accent-red);">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+function renderAttendanceStatusBadge(st) {
+  const isTr = currentLang === 'tr';
+  if (st === 'ON_TIME') return `<span style="color:#059669; font-weight:800;">● ${isTr ? 'Zamanında' : 'On Time'}</span>`;
+  if (st === 'LATE') return `<span style="color:#d97706; font-weight:800;">⏰ ${isTr ? 'Geç Kaldı' : 'Late'}</span>`;
+  if (st === 'NO_OUT') return `<span style="color:#0284c7; font-weight:800;">● ${isTr ? 'Çıkış Yok' : 'No Out'}</span>`;
+  if (st === 'DAY_OFF') return `<span style="color:#0284c7; font-weight:800;">🏖️ ${isTr ? 'İzinli' : 'Day Off'}</span>`;
+  return `<span style="color:#dc2626; font-weight:800;">✕ ${isTr ? 'Gelmedi' : 'Absent'}</span>`;
+}
+
+function renderAttendanceTable() {
+  const thead = document.getElementById('att-thead');
+  const tbody = document.getElementById('att-tbody');
+  if (!thead || !tbody || !cachedAttendanceData) return;
+  const isTr = currentLang === 'tr';
+
+  if (activeAttendanceTab === 'summary') {
+    thead.innerHTML = `<tr>
+      <th style="width:65px; text-align:center;">ID</th>
+      <th>${isTr ? 'PERSONEL ADI' : 'STAFF NAME'}</th>
+      <th>${isTr ? 'GÖREV' : 'ROLE'}</th>
+      <th style="text-align:center;">${isTr ? 'İŞ GÜNÜ' : 'DAYS'}</th>
+      <th style="text-align:center;">${isTr ? 'GELDİ' : 'PRESENT'}</th>
+      <th style="text-align:center;">${isTr ? 'ZAMANINDA' : 'ON TIME'}</th>
+      <th style="text-align:center;">${isTr ? 'GEÇ KALMA' : 'LATE'}</th>
+      <th style="text-align:center;">${isTr ? 'GEÇ (DK)' : 'LATE MIN'}</th>
+      <th style="text-align:center;">${isTr ? 'GELMEDİ' : 'ABSENT'}</th>
+      <th style="text-align:right;">${isTr ? 'TOPLAM SAAT' : 'HOURS'}</th>
+      <th class="host-only-section" style="text-align:center; width:125px;">${isTr ? 'CİHAZ KAYIT' : 'ENROLL'}</th>
+    </tr>`;
+    const rows = cachedAttendanceData.summary || [];
+    tbody.innerHTML = rows.length
+      ? rows.map(r => {
+          const encName = encodeURIComponent(r.name || '');
+          const initial = escapeHtml((String(r.name || '?').trim()[0] || '?').toUpperCase());
+          const avatarHtml = r.avatar
+            ? `<img src="${escapeHtml(r.avatar)}" alt="" style="width:26px; height:26px; border-radius:50%; object-fit:cover; border:1px solid rgba(148,163,184,0.35); flex-shrink:0;">`
+            : `<span style="width:26px; height:26px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; background:rgba(59,130,246,0.16); color:#60a5fa; border:1px solid rgba(59,130,246,0.3); flex-shrink:0;">${initial}</span>`;
+          const fpCount = Number(r.fpCount || 0);
+          const faceCount = Number(r.faceCount || 0);
+          const fpStyle = fpCount > 0
+            ? 'padding:3px 7px; font-size:11px; margin-right:4px; background:rgba(16,185,129,0.18); border-color:#10b981; color:#10b981; font-weight:800;'
+            : 'padding:3px 7px; font-size:11px; margin-right:4px; opacity:0.65;';
+          const faceStyle = faceCount > 0
+            ? 'padding:3px 7px; font-size:11px; background:rgba(16,185,129,0.18); border-color:#10b981; color:#10b981; font-weight:800;'
+            : 'padding:3px 7px; font-size:11px; opacity:0.65;';
+          const enrollBtns = r.staffId
+            ? `<button type="button" class="btn-secondary" style="${fpStyle}" title="${isTr ? (fpCount > 0 ? `Parmak İzi Kayıtlı (${fpCount})` : 'Parmak İzi Ekle') : (fpCount > 0 ? `Fingerprint Enrolled (${fpCount})` : 'Add Fingerprint')}" onclick="enrollStaffFingerprint(${Number(r.staffId)}, '${encName}')">🖐️${fpCount > 0 ? ' ✓' : ''}</button><button type="button" class="btn-secondary" style="${faceStyle}" title="${isTr ? (faceCount > 0 ? `Yüz Kayıtlı (${faceCount})` : 'Yüz Ekle') : (faceCount > 0 ? `Face Enrolled (${faceCount})` : 'Add Face')}" onclick="enrollStaffFace(${Number(r.staffId)}, '${encName}')">📷${faceCount > 0 ? ' ✓' : ''}</button>`
+            : '<span style="color:var(--text-muted); font-size:11px;">-</span>';
+          return `<tr>
+          <td style="text-align:center; font-weight:700; color:var(--text-muted);">${escapeHtml(r.empNo)}</td>
+          <td style="font-weight:800;"><div style="display:flex; align-items:center; gap:8px;">${avatarHtml}<span>${escapeHtml(r.name)}</span></div></td>
+          <td style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(r.role || '-')}</td>
+          <td style="text-align:center;">${r.workDays}</td>
+          <td style="text-align:center; font-weight:700; color:#059669;">${r.presentDays}</td>
+          <td style="text-align:center;">${r.onTimeDays}</td>
+          <td style="text-align:center; font-weight:700; color:${r.lateDays > 0 ? '#d97706' : 'var(--text-muted)'};">${r.lateDays}</td>
+          <td style="text-align:center;">${r.lateMins}</td>
+          <td style="text-align:center; font-weight:700; color:${r.absentDays > 0 ? '#dc2626' : 'var(--text-muted)'};">${r.absentDays}</td>
+          <td style="text-align:right; font-weight:800;">${r.totalHours} h</td>
+          <td class="host-only-section" style="text-align:center; white-space:nowrap;">${enrollBtns}</td>
+        </tr>`;
+        }).join('')
+      : `<tr><td colspan="11" style="text-align:center; padding:24px; color:var(--text-muted);">-</td></tr>`;
+    return;
+  }
+
+  if (activeAttendanceTab === 'daily' || activeAttendanceTab === 'exceptions') {
+    const list = activeAttendanceTab === 'daily' ? (cachedAttendanceData.daily || []) : (cachedAttendanceData.exceptions || []);
+    thead.innerHTML = `<tr>
+      <th style="width:110px;">${isTr ? 'TARİH' : 'DATE'}</th>
+      <th style="width:65px; text-align:center;">ID</th>
+      <th>${isTr ? 'PERSONEL' : 'STAFF NAME'}</th>
+      <th style="text-align:center;">${isTr ? 'İLK GİRİŞ' : 'FIRST IN'}</th>
+      <th style="text-align:center;">${isTr ? 'SON ÇIKIŞ' : 'LAST OUT'}</th>
+      <th style="text-align:center;">${isTr ? 'SÜRE' : 'HOURS'}</th>
+      <th style="text-align:center;">${isTr ? 'GEÇ (DK)' : 'LATE (M)'}</th>
+      <th>${isTr ? 'DURUM' : 'STATUS'}</th>
+    </tr>`;
+    tbody.innerHTML = list.length
+      ? list.map(d => `<tr>
+          <td style="font-weight:700;">${escapeHtml(d.date)}</td>
+          <td style="text-align:center; color:var(--text-muted);">${escapeHtml(d.empNo)}</td>
+          <td style="font-weight:700;">${escapeHtml(d.name)}</td>
+          <td style="text-align:center; font-weight:700;">${escapeHtml(d.firstIn)}</td>
+          <td style="text-align:center;">${escapeHtml(d.lastOut)}</td>
+          <td style="text-align:center;">${d.workHours ? d.workHours + ' h' : '-'}</td>
+          <td style="text-align:center; color:${d.lateMins > 0 ? '#d97706' : 'var(--text-muted)'}; font-weight:700;">${d.lateMins || '-'}</td>
+          <td>${renderAttendanceStatusBadge(d.status)}</td>
+        </tr>`).join('')
+      : `<tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text-muted);">${isTr ? 'Kayıt bulunamadı.' : 'No records found.'}</td></tr>`;
+    return;
+  }
+
+  // Raw Punches
+  const raw = cachedAttendanceData.raw || [];
+  thead.innerHTML = `<tr>
+    <th>${isTr ? 'OKUTMA ZAMANI' : 'PUNCH TIME'}</th>
+    <th style="width:70px; text-align:center;">ID</th>
+    <th>${isTr ? 'PERSONEL' : 'STAFF NAME'}</th>
+    <th>${isTr ? 'YÖNTEM' : 'VERIFY MODE'}</th>
+    <th>${isTr ? 'KAYNAK' : 'SOURCE'}</th>
+  </tr>`;
+  tbody.innerHTML = raw.length
+    ? raw.map(l => `<tr>
+        <td style="font-weight:700;">${escapeHtml(l.punch_time)}</td>
+        <td style="text-align:center; color:var(--text-muted);">${escapeHtml(l.employee_no)}</td>
+        <td style="font-weight:700;">${escapeHtml(l.employee_name)}</td>
+        <td style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(l.verify_mode || '-')}</td>
+        <td style="font-size:11.5px; font-weight:700; color:#4f46e5;">${escapeHtml(l.source || 'HIKVISION')}</td>
+      </tr>`).join('')
+    : `<tr><td colspan="5" style="text-align:center; padding:24px; color:var(--text-muted);">${isTr ? 'Henüz okuma kaydı yok.' : 'No punch logs yet.'}</td></tr>`;
+}
+
+async function syncAttendanceFromDevice() {
+  const btn = document.getElementById('btn-att-sync');
+  const isTr = currentLang === 'tr';
+  if (btn) btn.disabled = true;
+  try {
+    showToast(isTr ? '⏳ Hikvision cihazından kayıtlar çekiliyor...' : '⏳ Syncing from Hikvision device...', 'info');
+    const res = await fetch('/api/attendance/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ days: 31 })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    showToast(isTr
+      ? `✅ Senkronize edildi! (${data.fetched} okuma kontrol edildi, ${data.inserted} yeni kayıt)`
+      : `✅ Synced! (${data.fetched} checked, ${data.inserted} new logs)`, 'success');
+    loadAttendance();
+  } catch (err) {
+    showToast((isTr ? 'Cihaz bağlantı hatası: ' : 'Sync error: ') + err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function exportAttendanceExcel() {
+  const sEl = document.getElementById('att-start-date');
+  const eEl = document.getElementById('att-end-date');
+  const lang = currentLang === 'tr' ? 'tr' : 'en';
+  const params = new URLSearchParams({ lang });
+  if (sEl && sEl.value) params.set('startDate', sEl.value);
+  if (eEl && eEl.value) params.set('endDate', eEl.value);
+  triggerExcelDownload(`/api/attendance/excel?${params.toString()}`);
+}
+
+async function openHikvisionSettingsModal() {
+  const resBox = document.getElementById('hik-test-result');
+  if (resBox) resBox.style.display = 'none';
+  try {
+    const res = await fetch('/api/hikvision/config');
+    if (res.ok) {
+      const cfg = await res.json();
+      document.getElementById('hik-cfg-ip').value = cfg.ip || '192.168.1.151';
+      document.getElementById('hik-cfg-user').value = cfg.user || 'admin';
+      document.getElementById('hik-cfg-pass').value = '';
+      document.getElementById('hik-cfg-start').value = cfg.shiftStart || '08:00';
+      document.getElementById('hik-cfg-end').value = cfg.shiftEnd || '19:00';
+      document.getElementById('hik-cfg-sun-start').value = cfg.sunStart || '12:00';
+      document.getElementById('hik-cfg-sun-end').value = cfg.sunEnd || '17:00';
+      document.getElementById('hik-cfg-grace').value = cfg.graceMins ?? 10;
+    }
+  } catch (_) {}
+  openModal('modal-hikvision-settings');
+}
+
+async function testHikvisionConnection() {
+  const box = document.getElementById('hik-test-result');
+  const isTr = currentLang === 'tr';
+  if (box) {
+    box.style.display = 'block';
+    box.style.background = 'rgba(37, 99, 235, 0.08)';
+    box.style.color = 'var(--text-main)';
+    box.textContent = isTr ? '⏳ Cihaza bağlanılıyor...' : '⏳ Connecting to device...';
+  }
+  try {
+    const res = await fetch('/api/hikvision/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ip: document.getElementById('hik-cfg-ip').value.trim(),
+        user: document.getElementById('hik-cfg-user').value.trim(),
+        pass: document.getElementById('hik-cfg-pass').value
+      })
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Connection failed');
+    if (box) {
+      box.style.background = 'rgba(16, 185, 129, 0.12)';
+      box.style.color = '#047857';
+      box.innerHTML = `✅ <strong>${escapeHtml(d.model)}</strong> (${escapeHtml(d.firmwareVersion || '')})<br>` +
+        `${isTr ? 'Kayıtlı Kullanıcı' : 'Users'}: <strong>${d.userCount}</strong> · ` +
+        `${isTr ? 'Parmak İzi' : 'Fingerprints'}: <strong>${d.fingerprintCount}</strong> · ` +
+        `${isTr ? 'Cihaz Saati' : 'Device Clock'}: <strong>${escapeHtml(d.deviceTime || '-')}</strong>`;
+    }
+  } catch (err) {
+    if (box) {
+      box.style.background = 'rgba(220, 38, 38, 0.10)';
+      box.style.color = '#dc2626';
+      box.textContent = `❌ ${err.message}`;
+    }
+  }
+}
+
+async function syncHikvisionTime() {
+  const isTr = currentLang === 'tr';
+  try {
+    const res = await fetch('/api/hikvision/sync-time', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Failed');
+    showToast(isTr ? `🕒 Cihaz saati güncellendi (+01:00)!` : `🕒 Device time synced (+01:00)!`, 'success');
+    testHikvisionConnection();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function pushStaffToHikvision() {
+  const isTr = currentLang === 'tr';
+  try {
+    showToast(isTr ? '⏳ Aktif personeller cihaza gönderiliyor...' : '⏳ Pushing staff to Hikvision device...', 'info');
+    const res = await fetch('/api/hikvision/push-staff', { method: 'POST' });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Failed');
+    showToast(isTr
+      ? `✅ ${d.synced}/${d.totalStaff} personel cihaza gönderildi! Artık cihazda parmak izi okutabilirler.`
+      : `✅ Pushed ${d.synced}/${d.totalStaff} staff to device! They can now scan fingerprints.`, 'success');
+    testHikvisionConnection();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function handleSaveHikvisionConfig(e) {
+  e.preventDefault();
+  const isTr = currentLang === 'tr';
+  try {
+    const res = await fetch('/api/hikvision/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ip: document.getElementById('hik-cfg-ip').value.trim(),
+        user: document.getElementById('hik-cfg-user').value.trim(),
+        pass: document.getElementById('hik-cfg-pass').value,
+        shiftStart: document.getElementById('hik-cfg-start').value,
+        shiftEnd: document.getElementById('hik-cfg-end').value,
+        sunStart: document.getElementById('hik-cfg-sun-start').value,
+        sunEnd: document.getElementById('hik-cfg-sun-end').value,
+        graceMins: document.getElementById('hik-cfg-grace').value
+      })
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Save error');
+    showToast(isTr ? 'Hikvision ayarları kaydedildi!' : 'Hikvision settings saved!', 'success');
+    closeModal('modal-hikvision-settings');
+    loadAttendance();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function enrollStaffFingerprint(staffId, encodedName) {
+  const name = decodeURIComponent(encodedName || '');
+  const isTr = currentLang === 'tr';
+  try {
+    showToast(isTr
+      ? `🖐️ ${name}: Lütfen şimdi cihaza parmağınızı okutun (45 sn)...`
+      : `🖐️ ${name}: Please place your finger on the terminal sensor now (45s)...`, 'info');
+    const res = await fetch('/api/hikvision/enroll-fingerprint', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId, fingerNo: 1 })
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Enrollment failed');
+    const qTxt = d.quality ? ` (Kalite: ${d.quality}%)` : '';
+    showToast(isTr
+      ? `✅ ${name} parmak izi cihaza kaydedildi!${qTxt}`
+      : `✅ ${name} fingerprint enrolled on device!${qTxt}`, 'success');
+    loadAttendance();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function enrollStaffFace(staffId, encodedName) {
+  const name = decodeURIComponent(encodedName || '');
+  const isTr = currentLang === 'tr';
+  try {
+    showToast(isTr
+      ? `📷 ${name}: Lütfen şimdi cihaz kamerasına bakın (45 sn)...`
+      : `📷 ${name}: Please look at the terminal camera now (45s)...`, 'info');
+    const res = await fetch('/api/hikvision/enroll-face', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ staffId })
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Face enrollment failed');
+    showToast(isTr
+      ? `✅ ${name} yüz verisi cihaza kaydedildi!`
+      : `✅ ${name} face data enrolled on device!`, 'success');
+    loadAttendance();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function discoverHikvisionDevices() {
+  const isTr = currentLang === 'tr';
+  const box = document.getElementById('hik-discover-results');
+  const btn = document.getElementById('btn-hik-discover');
+  if (!box) return;
+  box.style.display = 'block';
+  box.innerHTML = isTr ? '⏳ Yerel ağ taranıyor (2-3 sn)...' : '⏳ Scanning local network (2-3s)...';
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/hikvision/discover');
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Scan failed');
+    const list = d.devices || [];
+    if (!list.length) {
+      box.innerHTML = isTr
+        ? 'Cihaz bulunamadı. Cihazın aynı Wi-Fi/ağa bağlı olduğundan emin olun.'
+        : 'No devices found. Make sure the terminal is on the same network.';
+      return;
+    }
+    box.innerHTML = list.map(dev => {
+      const badge = dev.supported
+        ? `<button type="button" class="btn-primary" style="padding:2px 8px; font-size:11px;" onclick="selectDiscoveredHikDevice('${escapeHtml(dev.ip)}', '${escapeHtml(dev.brand)}')">${isTr ? 'Seç' : 'Use'}</button>`
+        : `<span style="font-size:10.5px; color:#f59e0b;">${isTr ? 'CSV İçe Aktar' : 'Use CSV Import'}</span>`;
+      return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:3px 0;">
+        <span><b>${escapeHtml(dev.ip)}</b> — ${escapeHtml(dev.brand)} (${escapeHtml(dev.protocol)})</span>
+        ${badge}
+      </div>`;
+    }).join('');
+  } catch (err) {
+    box.innerHTML = `<span style="color:var(--accent-red);">${escapeHtml(err.message)}</span>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function selectDiscoveredHikDevice(ip, brand) {
+  const isTr = currentLang === 'tr';
+  const ipInput = document.getElementById('hik-cfg-ip');
+  if (ipInput) ipInput.value = ip;
+  const box = document.getElementById('hik-discover-results');
+  if (box) box.style.display = 'none';
+  showResultModal({
+    status: 'success',
+    title: isTr ? 'Cihaz IP Seçildi' : 'Device IP Selected',
+    message: isTr
+      ? `${ip} (${brand}) IP kutusuna yazıldı. Şimdi cihaz şifresini girip "Bağlantıyı Test Et" veya "Kaydet" butonuna basabilirsiniz.`
+      : `${ip} (${brand}) has been filled in. Enter your device password and click "Test Connection" or "Save Settings".`
+  });
+}
+
+async function handleImportAttendanceFile(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const isTr = currentLang === 'tr';
+  try {
+    showToast(isTr ? `📥 ${file.name} okunuyor...` : `📥 Reading ${file.name}...`, 'info');
+    const base64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('File read error'));
+      reader.readAsDataURL(file);
+    });
+    const res = await fetch('/api/attendance/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: file.name, fileBase64: base64 })
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) throw new Error(d.error || 'Import failed');
+    showToast(isTr
+      ? `✅ ${d.imported} yeni giriş/çıkış kaydı içe aktarıldı! (Toplam satır: ${d.totalRows})`
+      : `✅ Imported ${d.imported} attendance records! (Rows scanned: ${d.totalRows})`, 'success');
+    loadAttendance();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    inputEl.value = '';
+  }
+}
