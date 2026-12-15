@@ -269,13 +269,13 @@
         </div>
       </div>
 
-      <div class="app-version-badge" title="AykarLite v1.5.24 — Powered by Aykarprime">
+      <div class="app-version-badge" title="AykarLite v1.5.25 — Powered by Aykarprime">
         <div class="version-indicator">
           <span class="indicator-pulse"></span>
           <span class="indicator-dot"></span>
         </div>
         <div class="version-meta">
-          <span class="version-tag" style="color: #1e293b;">AykarLite v1.5.24</span>
+          <span class="version-tag" style="color: #1e293b;">AykarLite v1.5.25</span>
           <a href="https://aykarprime.com" target="_blank" rel="noopener noreferrer" style="font-size: 9.5px; font-weight: 700; color: #4f46e5; text-decoration: none; display: inline-flex; align-items: center; gap: 2px; margin-top: 1px;">Powered by Aykarprime ↗</a>
         </div>
       </div>
@@ -1016,9 +1016,12 @@
               <span style="font-weight: 800; color: var(--text-main); font-size: 15px;" data-i18n="se_title">📊 Aylık Personel Değerlendirme</span>
               <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;" data-i18n="se_subtitle">İlgilenilen müşteri (Follow-up) + satış adedi + dönüşüm + ciro payı. Yönetici notu isteğe bağlıdır.</div>
             </div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <label style="font-size: 11.5px; font-weight: 700; color: var(--text-muted);" data-i18n="se_lbl_month">Ay Seçimi:</label>
-              <select id="staff-eval-month" class="filter-select" onchange="loadStaffEvaluation()" style="min-width: 150px;"></select>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <input type="date" id="staff-eval-start" class="form-input" style="width: 132px; font-weight: 700;" onchange="loadStaffEvaluation()">
+              <span style="font-weight: 700; color: var(--text-muted);">–</span>
+              <input type="date" id="staff-eval-end" class="form-input" style="width: 132px; font-weight: 700;" onchange="loadStaffEvaluation()">
+              <button type="button" class="btn-secondary" onclick="resetStaffEvalToThisMonth()" style="padding: 6px 11px; font-size: 12px; font-weight: 700;" data-i18n="se_btn_this_month">Bu Ay</button>
+              <button type="button" class="btn-secondary" onclick="exportStaffEvaluationExcel()" style="padding: 6px 11px; font-size: 12px; font-weight: 700; border-color: rgba(16, 185, 129, 0.4); color: var(--accent-green);"><span data-i18n="btn_export_excel">📊 Excel (.xlsx)</span></button>
             </div>
           </div>
           <div style="overflow-x: auto;">
@@ -1883,7 +1886,7 @@
           <div style="background: rgba(124, 58, 237, 0.05); border: 1px solid rgba(124, 58, 237, 0.22); border-radius: 8px; padding: 11px 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; flex-wrap: wrap;">
             <div style="min-width: 0;">
               <div style="font-size: 12px; font-weight: 800; color: #6d28d9;" data-i18n="settings_update_title">&#128260; Yazılım Güncellemeleri (Otomatik)</div>
-              <div id="settings-update-status" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">AykarLite v1.5.24</div>
+              <div id="settings-update-status" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">AykarLite v1.5.25</div>
             </div>
             <div style="display: flex; align-items: center; gap: 6px;">
               <button type="button" id="btn-settings-check-update" class="btn-secondary" style="padding: 6px 11px; font-size: 11.5px; font-weight: 700; white-space: nowrap; border-color: rgba(124,58,237,0.35); color: #6d28d9;" onclick="checkAppUpdates(true)" data-i18n="btn_check_update">Güncelleme Kontrol Et</button>
@@ -2944,19 +2947,20 @@
             </div>
             <div class="form-group">
               <label class="form-label" data-i18n="col_receipt">Makbuz No</label>
-              <input type="text" id="complaint-receipt" class="form-input" placeholder="INV-0001">
+              <input type="text" id="complaint-receipt" class="form-input" placeholder="INV-0001" oninput="lookupComplaintSaleAuto('receipt')">
             </div>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_customer_name">Müşteri Adı *</label>
-              <input type="text" id="complaint-customer" class="form-input" required>
+              <input type="text" id="complaint-customer" class="form-input" required oninput="lookupComplaintSaleAuto('customer')">
             </div>
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_phone">Telefon Numarası</label>
-              <input type="text" id="complaint-phone" class="form-input" placeholder="0800 000 0000" data-i18n-placeholder="ph_phone">
+              <input type="text" id="complaint-phone" class="form-input" placeholder="0800 000 0000" data-i18n-placeholder="ph_phone" oninput="lookupComplaintSaleAuto('phone')">
             </div>
           </div>
+          <div id="complaint-sale-suggestions" style="display:none; max-height:140px; overflow-y:auto; border:1px solid rgba(59,130,246,0.35); border-radius:8px; background:rgba(15,23,42,0.92); padding:6px; font-size:12px;"></div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
               <label class="form-label" data-i18n="col_items">Ürün *</label>

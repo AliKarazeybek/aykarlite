@@ -73,6 +73,7 @@ const translations = {
     hik_lbl_sun_end: "Pazar Bitiş",
     hik_btn_discover: "Ağda Ara",
     att_btn_import: "Excel / CSV İçe Aktar",
+    se_btn_this_month: "Bu Ay",
     hik_btn_test: "Bağlantıyı Test Et",
     hik_btn_time: "Saati Eşitle (+01:00)",
     hik_btn_push: "Personelleri Cihaza Gönder",
@@ -878,6 +879,7 @@ const translations = {
     hik_lbl_sun_end: "Sunday End",
     hik_btn_discover: "Scan Network",
     att_btn_import: "Import Excel / CSV",
+    se_btn_this_month: "This Month",
     hik_btn_test: "Test Connection",
     hik_btn_time: "Sync Time (+01:00)",
     hik_btn_push: "Push Staff to Device",
@@ -2853,6 +2855,15 @@ function copySettingsWifiUrl() {
 function populateProfileRoleOptions() {
   const sel = document.getElementById('prof-user-role');
   if (!sel) return;
+  if (window.isHostPc !== false) {
+    sel.innerHTML = '<option value="ADMIN">Admin</option>';
+    sel.value = 'ADMIN';
+    sel.disabled = true;
+    userProfile.role = 'ADMIN';
+    localStorage.setItem('user_profile_role', 'ADMIN');
+    return;
+  }
+  sel.disabled = false;
   const curVal = userProfile.role || 'ADMIN';
   const seen = new Set(['ADMIN']);
   const opts = [{ value: 'ADMIN', label: 'Admin' }];
@@ -2889,7 +2900,7 @@ function populateProfileRoleOptions() {
 document.getElementById('btn-open-profile').addEventListener('click', () => {
   populateProfileRoleOptions();
   document.getElementById('prof-user-name').value = userProfile.name;
-  document.getElementById('prof-user-role').value = userProfile.role || 'ADMIN';
+  document.getElementById('prof-user-role').value = (window.isHostPc !== false) ? 'ADMIN' : (userProfile.role || 'ADMIN');
   currentAvatarData = userProfile.avatarUrl;
   renderModalAvatarPreview();
   openModal('modal-profile-edit');
@@ -2939,7 +2950,7 @@ document.getElementById('prof-user-name').addEventListener('input', () => {
 function handleSaveProfile(e) {
   e.preventDefault();
   userProfile.name = document.getElementById('prof-user-name').value.trim() || 'Admin';
-  userProfile.role = document.getElementById('prof-user-role').value;
+  userProfile.role = (window.isHostPc !== false) ? 'ADMIN' : document.getElementById('prof-user-role').value;
   userProfile.avatarUrl = currentAvatarData || '';
 
   localStorage.setItem('user_profile_name', userProfile.name);
@@ -6836,9 +6847,84 @@ async function loadComplaints() {
   }
 }
 
+let _complaintLookupTimer = null;
+let _complaintLookupResults = [];
+
+function formatComplaintSaleItems(sale) {
+  if (!sale) return '';
+  if (Array.isArray(sale.line_items) && sale.line_items.length) {
+    return sale.line_items.map(it => it.name || it.product_name || '').filter(Boolean).join(', ');
+  }
+  const raw = String(sale.items || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('[')) {
+    try {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return arr.map(it => it.name || it.product_name || '').filter(Boolean).join(', ');
+    } catch (_) {}
+  }
+  return raw;
+}
+
+function applyComplaintSaleSuggestion(idx) {
+  const s = _complaintLookupResults[idx];
+  if (!s) return;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = v; };
+  setVal('complaint-date', s.date || '');
+  setVal('complaint-receipt', s.receipt_no || '');
+  setVal('complaint-customer', s.customer_name || '');
+  setVal('complaint-phone', s.phone || '');
+  setVal('complaint-item', formatComplaintSaleItems(s));
+  const box = document.getElementById('complaint-sale-suggestions');
+  if (box) box.style.display = 'none';
+}
+
+function lookupComplaintSaleAuto(sourceField) {
+  const box = document.getElementById('complaint-sale-suggestions');
+  const idMap = { receipt: 'complaint-receipt', customer: 'complaint-customer', phone: 'complaint-phone' };
+  const val = (document.getElementById(idMap[sourceField])?.value || '').trim();
+  if (_complaintLookupTimer) clearTimeout(_complaintLookupTimer);
+  if (val.length < 3) {
+    if (box) box.style.display = 'none';
+    return;
+  }
+  _complaintLookupTimer = setTimeout(async () => {
+    try {
+      const res = await fetch(`/api/sales/lookup?q=${encodeURIComponent(val)}`);
+      if (!res.ok) return;
+      const rows = await res.json();
+      _complaintLookupResults = Array.isArray(rows) ? rows : [];
+      if (!_complaintLookupResults.length) {
+        if (box) box.style.display = 'none';
+        return;
+      }
+      // If exact receipt match, auto-fill immediately
+      if (sourceField === 'receipt') {
+        const exactIdx = _complaintLookupResults.findIndex(r => String(r.receipt_no || '').trim().toUpperCase() === val.toUpperCase());
+        if (exactIdx !== -1) {
+          applyComplaintSaleSuggestion(exactIdx);
+          return;
+        }
+      }
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = _complaintLookupResults.map((r, i) => {
+          const itemTxt = escapeHtml(formatComplaintSaleItems(r).slice(0, 60));
+          return `<div onclick="applyComplaintSaleSuggestion(${i})" style="padding:5px 8px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; border-bottom:1px solid rgba(148,163,184,0.12);" onmouseover="this.style.background='rgba(59,130,246,0.18)'" onmouseout="this.style.background='transparent'">
+            <span><b>${escapeHtml(r.receipt_no || '-')}</b> — ${escapeHtml(r.customer_name || '')} <span style="color:var(--text-muted);">(${escapeHtml(r.phone || '-')})</span></span>
+            <span style="color:#60a5fa; font-size:11px; white-space:nowrap;">${itemTxt}</span>
+          </div>`;
+        }).join('');
+      }
+    } catch (_) {}
+  }, 220);
+}
+
 function openNewComplaintModal() {
   const form = document.getElementById('form-complaint');
   if (form) form.reset();
+  const sugBox = document.getElementById('complaint-sale-suggestions');
+  if (sugBox) { sugBox.style.display = 'none'; sugBox.innerHTML = ''; }
   document.getElementById('complaint-id').value = '';
   document.getElementById('complaint-date').value = typeof getTodayDateStr === 'function' ? getTodayDateStr() : '';
   document.getElementById('complaint-status').value = 'PENDING';
@@ -8205,24 +8291,40 @@ async function loadStaff() {
   }
 }
 
+function resetStaffEvalToThisMonth() {
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const startEl = document.getElementById('staff-eval-start');
+  const endEl = document.getElementById('staff-eval-end');
+  if (startEl) startEl.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  if (endEl) endEl.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  loadStaffEvaluation();
+}
+
+function exportStaffEvaluationExcel() {
+  const startEl = document.getElementById('staff-eval-start');
+  const endEl = document.getElementById('staff-eval-end');
+  const s = startEl && startEl.value ? startEl.value : '';
+  const e = endEl && endEl.value ? endEl.value : '';
+  const url = `/api/staff/evaluation/excel?startDate=${encodeURIComponent(s)}&endDate=${encodeURIComponent(e)}&lang=${encodeURIComponent(currentLang || 'en')}`;
+  triggerExcelDownload(url);
+}
+
 async function loadStaffEvaluation() {
   try {
-    const sel = document.getElementById('staff-eval-month');
-    const chosenMonth = sel && sel.value ? sel.value : '';
-    const qs = chosenMonth ? `?month=${encodeURIComponent(chosenMonth)}` : '';
+    const startEl = document.getElementById('staff-eval-start');
+    const endEl = document.getElementById('staff-eval-end');
+    if (startEl && !startEl.value) {
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      startEl.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+      if (endEl && !endEl.value) endEl.value = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    }
+    const s = startEl && startEl.value ? startEl.value : '';
+    const e = endEl && endEl.value ? endEl.value : '';
+    const qs = `?startDate=${encodeURIComponent(s)}&endDate=${encodeURIComponent(e)}`;
     const res = await fetch(`/api/staff/evaluation${qs}`);
     const data = await res.json();
-
-    if (sel && Array.isArray(data.availableMonths)) {
-      const monthsTR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
-      const monthsEN = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-      sel.innerHTML = data.availableMonths.map(mk => {
-        const [y, m] = mk.split('-');
-        const idx = Math.max(0, (parseInt(m, 10) || 1) - 1);
-        const lbl = currentLang === 'tr' ? `${monthsTR[idx]} ${y}` : `${monthsEN[idx]} ${y}`;
-        return `<option value="${mk}" ${mk === data.month_key ? 'selected' : ''}>${lbl}</option>`;
-      }).join('');
-    }
 
     const sum = data.summary || {};
     const elAtt = document.getElementById('se-kpi-attended');

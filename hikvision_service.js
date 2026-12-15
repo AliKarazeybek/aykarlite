@@ -573,17 +573,21 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
 
       sum.presentDays += 1;
       const firstTime = punches[0].punch_time.slice(11, 16);
-      const lastTime = punches.length > 1 ? punches[punches.length - 1].punch_time.slice(11, 16) : '-';
+      const rawLastTime = punches.length > 1 ? punches[punches.length - 1].punch_time.slice(11, 16) : '-';
       const inMins = parseTimeToMins(firstTime);
-      const outMins = lastTime !== '-' ? parseTimeToMins(lastTime) : null;
-      const workHours = (inMins !== null && outMins !== null && outMins > inMins)
+      const rawOutMins = rawLastTime !== '-' ? parseTimeToMins(rawLastTime) : null;
+      // Ignore accidental duplicate morning punches (< 30 mins apart) as a check-out
+      const hasValidOut = (inMins !== null && rawOutMins !== null && (rawOutMins - inMins) >= 30);
+      const lastTime = hasValidOut ? rawLastTime : '-';
+      const outMins = hasValidOut ? rawOutMins : null;
+      const workHours = hasValidOut
         ? Math.round(((outMins - inMins) / 60) * 100) / 100
         : 0;
       sum.totalHours = Math.round((sum.totalHours + workHours) * 100) / 100;
 
       let lateMins = 0;
       if (inMins !== null && inMins > (dayStartMins + graceMins)) {
-        lateMins = inMins - dayStartMins;
+        lateMins = inMins - (dayStartMins + graceMins);
         sum.lateDays += 1;
         sum.lateMins += lateMins;
       } else {
@@ -745,32 +749,69 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
     else if (d.status === 'DAY_OFF') markOffDayCells(r, 8);
   });
 
-  // 4. Raw Punches
-  const ws4 = wb.addWorksheet(isTr ? 'Ham Okumalar' : 'Raw Logs', { views: [{ state: 'frozen', ySplit: 1 }] });
-  ws4.columns = [{ width: 20 }, { width: 10 }, { width: 22 }, { width: 22 }, { width: 14 }];
-  const h4 = ws4.getRow(1);
-  (isTr
-    ? ['OKUTMA ZAMANI', 'ID', 'PERSONEL', 'YÖNTEM', 'KAYNAK']
-    : ['PUNCH TIME', 'EMP ID', 'STAFF NAME', 'VERIFY MODE', 'SOURCE']
-  ).forEach((t, i) => { h4.getCell(i + 1).value = t; });
-  styleHeader(h4, 'FF0F172A');
-  rep.raw.forEach((l, idx) => {
-    const r = ws4.addRow([l.punch_time, l.employee_no, l.employee_name, l.verify_mode, l.source]);
-    styleRow(r, idx);
-  });
-
-  // 5+. Individual numbered staff sheets (1 - SHOLA, 2 - FAITH, ...) matching Hikvision's style!
-  rep.summary.forEach((emp, sIdx) => {
+  // 4+. Individual numbered staff sheets (1 - SHOLA, 2 - FAITH, ...) with clean HR profile header
+  for (let sIdx = 0; sIdx < rep.summary.length; sIdx++) {
+    const emp = rep.summary[sIdx];
     const safeName = String(emp.name || 'Staff').replace(/[\\/*?:[\]]/g, '').trim().slice(0, 22);
     const sheetTitle = `${sIdx + 1} - ${safeName}`.slice(0, 31);
-    const wsInd = wb.addWorksheet(sheetTitle, { views: [{ state: 'frozen', ySplit: 2 }] });
-    wsInd.columns = [{ width: 14 }, { width: 13 }, { width: 13 }, { width: 14 }, { width: 12 }, { width: 16 }];
-    wsInd.mergeCells('A1:F1');
-    const roleSuffix = emp.role ? ` | ${emp.role}` : '';
-    wsInd.getCell('A1').value = `${emp.empNo} — ${emp.name}${roleSuffix} (${startIso} → ${endIso})`;
-    wsInd.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FF1E3A8A' } };
-    wsInd.getRow(1).height = 24;
-    const hi = wsInd.getRow(2);
+    const wsInd = wb.addWorksheet(sheetTitle, { views: [{ state: 'frozen', ySplit: 5 }] });
+    wsInd.columns = [{ width: 15 }, { width: 13 }, { width: 13 }, { width: 14 }, { width: 13 }, { width: 17 }];
+
+    // Profile card header rows 1..4
+    for (let hr = 1; hr <= 4; hr++) {
+      wsInd.getRow(hr).height = 20;
+      for (let hc = 1; hc <= 6; hc++) {
+        const c = wsInd.getRow(hr).getCell(hc);
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+        if (hr === 4) {
+          c.border = { bottom: { style: 'medium', color: { argb: 'FF1E3A8A' } } };
+        }
+      }
+    }
+    wsInd.mergeCells('A1:A4');
+    wsInd.mergeCells('B1:F1');
+    wsInd.mergeCells('B2:F2');
+    wsInd.mergeCells('B3:F3');
+    wsInd.mergeCells('B4:F4');
+
+    const cName = wsInd.getCell('B1');
+    cName.value = String(emp.name || '').toUpperCase();
+    cName.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FF0F172A' } };
+    cName.alignment = { vertical: 'middle', horizontal: 'left' };
+
+    const cRole = wsInd.getCell('B2');
+    cRole.value = `${emp.role || (isTr ? 'Personel' : 'Staff')}   |   ID: ${emp.empNo}`;
+    cRole.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF3B82F6' } };
+    cRole.alignment = { vertical: 'middle', horizontal: 'left' };
+
+    const cPeriod = wsInd.getCell('B3');
+    cPeriod.value = `${isTr ? 'Dönem' : 'Period'}: ${startIso} → ${endIso}`;
+    cPeriod.font = { name: 'Calibri', size: 10, color: { argb: 'FF475569' } };
+    cPeriod.alignment = { vertical: 'middle', horizontal: 'left' };
+
+    const cSum = wsInd.getCell('B4');
+    cSum.value = isTr
+      ? `Geldi: ${emp.presentDays}   |   Zamanında: ${emp.onTimeDays}   |   Geç: ${emp.lateDays} (${emp.lateMins} dk)   |   Gelmedi: ${emp.absentDays}   |   Süre: ${emp.totalHours} s`
+      : `Present: ${emp.presentDays}   |   On Time: ${emp.onTimeDays}   |   Late: ${emp.lateDays} (${emp.lateMins}m)   |   Absent: ${emp.absentDays}   |   Hours: ${emp.totalHours} h`;
+    cSum.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF334155' } };
+    cSum.alignment = { vertical: 'middle', horizontal: 'left' };
+
+    const rawAvatar = emp.staffId ? avatarMap.get(emp.staffId) : '';
+    const mImg = rawAvatar && rawAvatar.match(/^data:image\/(png|jpe?g);base64,(.+)$/i);
+    if (mImg) {
+      try {
+        const ext = mImg[1].toLowerCase() === 'png' ? 'png' : 'jpeg';
+        const imgId = wb.addImage({ base64: mImg[2], extension: ext });
+        wsInd.addImage(imgId, { tl: { col: 0.05, row: 0.08 }, ext: { width: 98, height: 98 } });
+      } catch (_) {}
+    } else {
+      const cInit = wsInd.getCell('A1');
+      cInit.value = (String(emp.name || '?').trim()[0] || '?').toUpperCase();
+      cInit.font = { name: 'Calibri', size: 22, bold: true, color: { argb: 'FF1E3A8A' } };
+      cInit.alignment = { vertical: 'middle', horizontal: 'center' };
+    }
+
+    const hi = wsInd.getRow(5);
     (isTr
       ? ['TARİH', 'İLK GİRİŞ', 'SON ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ (DK)', 'DURUM']
       : ['DATE', 'FIRST IN', 'LAST OUT', 'HOURS', 'LATE (MIN)', 'STATUS']
@@ -783,16 +824,18 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
       if (d.status === 'LATE') markLateCells(r, [2, 5, 6]);
       else if (d.status === 'DAY_OFF') markOffDayCells(r, 6);
     });
-    const rawAvatar = emp.staffId ? avatarMap.get(emp.staffId) : '';
-    const mImg = rawAvatar && rawAvatar.match(/^data:image\/(png|jpe?g);base64,(.+)$/i);
-    if (mImg) {
-      try {
-        const ext = mImg[1].toLowerCase() === 'png' ? 'png' : 'jpeg';
-        const imgId = wb.addImage({ base64: mImg[2], extension: ext });
-        wsInd.addImage(imgId, { tl: { col: 6.3, row: 0.3 }, ext: { width: 88, height: 88 } });
-      } catch (_) {}
-    }
-  });
+    // Lock drawing/image objects so profile photo cannot be accidentally moved or deleted
+    await wsInd.protect('', {
+      selectLockedCells: true,
+      selectUnlockedCells: true,
+      objects: false,
+      formatCells: true,
+      formatColumns: true,
+      formatRows: true,
+      sort: true,
+      autoFilter: true
+    });
+  }
 
   return wb.xlsx.writeBuffer();
 }

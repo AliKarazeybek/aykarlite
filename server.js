@@ -1098,6 +1098,30 @@ app.get('/api/sales', (req, res) => {
   res.json(attachSaleLineItems(sales));
 });
 
+app.get('/api/sales/lookup', (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    if (!q || q.length < 2) return res.json([]);
+    const likeQ = `%${q}%`;
+    const digits = q.replace(/\D/g, '');
+    const likeDigits = digits.length >= 4 ? `%${digits}%` : '';
+    const rows = db.prepare(`
+      SELECT * FROM sales
+      WHERE COALESCE(is_cancelled, 0) = 0
+        AND (
+          UPPER(COALESCE(receipt_no, '')) LIKE UPPER(?)
+          OR UPPER(COALESCE(customer_name, '')) LIKE UPPER(?)
+          ${likeDigits ? "OR REPLACE(REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '-', ''), '+', '') LIKE ?" : "OR COALESCE(phone, '') LIKE ?"}
+        )
+      ORDER BY id DESC
+      LIMIT 8
+    `).all(likeQ, likeQ, likeDigits || likeQ);
+    res.json(attachSaleLineItems(rows));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Sales Excel (.xlsx) Native Export
 app.get('/api/sales/excel', async (req, res) => {
   try {
@@ -5136,179 +5160,280 @@ app.get('/api/pr/excel', async (req, res) => {
 // =========================================================================
 // STAFF MONTHLY EVALUATION (PERSONEL DEGERLENDIRME) ENDPOINTS
 // =========================================================================
+function buildStaffEvaluationData(query = {}) {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const monthStartIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  const defaultMonth = `${now.getFullYear()}-${pad(now.getMonth() + 1)}`;
+
+  let startIso = /^\d{4}-\d{2}-\d{2}$/.test(String(query.startDate || '')) ? String(query.startDate) : '';
+  let endIso = /^\d{4}-\d{2}-\d{2}$/.test(String(query.endDate || '')) ? String(query.endDate) : '';
+  if (!startIso && !endIso && /^\d{4}-\d{2}$/.test(String(query.month || ''))) {
+    const [my, mm] = String(query.month).split('-');
+    const lastD = new Date(parseInt(my, 10), parseInt(mm, 10), 0).getDate() || 30;
+    startIso = `${my}-${mm}-01`;
+    endIso = `${my}-${mm}-${pad(lastD)}`;
+  }
+  if (!startIso) startIso = monthStartIso;
+  if (!endIso) endIso = todayIso;
+  if (startIso > endIso) { const t = startIso; startIso = endIso; endIso = t; }
+
+  const monthKey = endIso.slice(0, 7);
+  const [yr, mo] = monthKey.split('-');
+
+  // Enumerate YYYY-MM keys touched by startIso..endIso
+  const monthKeys = [];
+  const curM = new Date(`${startIso.slice(0, 7)}-01T12:00:00`);
+  const endM = new Date(`${endIso.slice(0, 7)}-01T12:00:00`);
+  for (let d = new Date(curM); d <= endM && monthKeys.length < 36; d.setMonth(d.getMonth() + 1)) {
+    monthKeys.push(`${d.getFullYear()}-${pad(d.getMonth() + 1)}`);
+  }
+
+  const isoDateSql = `(CASE WHEN length(date) >= 10 AND substr(date,3,1)='.' AND substr(date,6,1)='.' THEN substr(date,7,4)||'-'||substr(date,4,2)||'-'||substr(date,1,2) ELSE substr(date,1,10) END)`;
+
+  const salesRows = db.prepare(`
+    SELECT id, receipt_no, date, customer_name, UPPER(TRIM(sales_staff)) as sales_staff, total_amount
+    FROM sales
+    WHERE COALESCE(is_cancelled, 0) = 0 AND ${isoDateSql} BETWEEN ? AND ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
+    ORDER BY CAST(substr(receipt_no, instr(receipt_no, '/') + 1) AS INTEGER) ASC, id ASC
+  `).all(startIso, endIso);
+
+  const metricsRows = monthKeys.length
+    ? db.prepare(`SELECT staff_name, SUM(COALESCE(attended_customers, 0)) as attended_customers, MAX(COALESCE(manager_note, '')) as manager_note FROM staff_monthly_metrics WHERE month_key IN (${monthKeys.map(() => '?').join(',')}) GROUP BY UPPER(TRIM(staff_name))`).all(...monthKeys)
+    : [];
+
+  const activeStaff = db.prepare(`SELECT name, role FROM staff WHERE active = 1`).all();
+
+  const map = new Map();
+  const ensure = (name) => {
+    const key = String(name || '').trim().toUpperCase();
+    if (!key) return null;
+    if (!map.has(key)) {
+      map.set(key, {
+        staff_name: key,
+        sales_count: 0,
+        sales_total: 0,
+        attended_customers: 0,
+        manager_note: '',
+        receipts: []
+      });
+    }
+    return map.get(key);
+  };
+
+  activeStaff.forEach(s => {
+    const r = (s.role || '').toUpperCase();
+    const n = (s.name || '').trim().toUpperCase();
+    if (!n) return;
+    if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ASISTANT') || r.includes('ASİSTAN') ||
+        r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
+        r.includes('MONTAJ') || r.includes('ASSEMBLY') || r.includes('CLEANER') || r.includes('TEMİZLİK') ||
+        r.includes('TEMIZLIK') || r.includes('INSTALLER') || r.includes('KURULUM') || r.includes('DRIVER') ||
+        r.includes('ŞOFÖR') || r.includes('SOFOR') || r.includes('SECURITY') || r.includes('GÜVENLİK') ||
+        r.includes('GUVENLIK') || r.includes('WAREHOUSE') || r.includes('DEPO') ||
+        n.includes('MÜDÜR') || n.includes('MANAGER')) {
+      return;
+    }
+    ensure(n);
+  });
+
+  salesRows.forEach(s => {
+    const entry = ensure(s.sales_staff);
+    if (!entry) return;
+    entry.sales_count += 1;
+    entry.sales_total += (parseFloat(s.total_amount) || 0);
+    entry.receipts.push({
+      receipt_no: s.receipt_no,
+      date: s.date,
+      customer_name: s.customer_name,
+      total_amount: parseFloat(s.total_amount) || 0
+    });
+  });
+
+  metricsRows.forEach(m => {
+    const entry = ensure(m.staff_name);
+    if (!entry) return;
+    entry.attended_customers = parseInt(m.attended_customers, 10) || 0;
+    entry.manager_note = m.manager_note || '';
+  });
+
+  const followupRows = db.prepare(`
+    SELECT UPPER(TRIM(sales_staff)) as sales_staff,
+           COUNT(*) as followup_total,
+           SUM(CASE WHEN UPPER(TRIM(sales_status)) = 'SOLD' THEN 1 ELSE 0 END) as followup_sold
+    FROM customer_followups
+    WHERE ${isoDateSql} BETWEEN ? AND ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
+    GROUP BY UPPER(TRIM(sales_staff))
+  `).all(startIso, endIso);
+
+  followupRows.forEach(f => {
+    const entry = ensure(f.sales_staff);
+    if (!entry) return;
+    entry.followup_total = f.followup_total || 0;
+    entry.followup_sold = f.followup_sold || 0;
+    entry.attended_customers = Math.max(entry.followup_total, entry.attended_customers, entry.sales_count);
+  });
+
+  for (const entry of map.values()) {
+    if (entry.sales_count > 0 && entry.attended_customers < entry.sales_count) {
+      entry.attended_customers = entry.sales_count;
+    }
+    if (entry.followup_total === undefined) entry.followup_total = 0;
+    if (entry.followup_sold === undefined) entry.followup_sold = 0;
+  }
+
+  const list = Array.from(map.values());
+  const totalSalesCount = list.reduce((sum, x) => sum + x.sales_count, 0);
+  const storeSalesTotal = list.reduce((sum, x) => sum + x.sales_total, 0);
+  const totalAttended = list.reduce((sum, x) => sum + x.attended_customers, 0);
+
+  let monthlyStoreTarget = 0;
+  try {
+    const tRow = db.prepare("SELECT value FROM settings WHERE key IN ('monthly_sales_target', 'store_monthly_target') AND CAST(value AS REAL) > 0 LIMIT 1").get();
+    monthlyStoreTarget = parseFloat(tRow && tRow.value) || 0;
+  } catch (_) {}
+  const daysInMonth = new Date(parseInt(yr, 10), parseInt(mo, 10), 0).getDate() || 30;
+  const isCurrentMonth = (monthKey === defaultMonth);
+  const paceRatio = isCurrentMonth ? Math.min(1, Math.max(1, now.getDate()) / daysInMonth) : 1;
+  const perRepMonthlyQuota = (monthlyStoreTarget > 0 && list.length > 0) ? (monthlyStoreTarget / list.length) : 0;
+  const perRepExpectedPace = perRepMonthlyQuota * paceRatio;
+
+  const staffEvaluations = list.map(item => {
+    const attendedSharePct = totalAttended > 0 ? (item.attended_customers / totalAttended) * 100 : 0;
+    const storeSuccessPct = totalSalesCount > 0 ? (item.sales_count / totalSalesCount) * 100 : 0;
+    const personalConversionPct = item.attended_customers > 0 ? (item.sales_count / item.attended_customers) * 100 : 0;
+    const revenueSharePct = storeSalesTotal > 0 ? (item.sales_total / storeSalesTotal) * 100 : 0;
+    const expectedAmount = perRepExpectedPace > 0
+      ? perRepExpectedPace
+      : (totalAttended > 0
+          ? storeSalesTotal * (item.attended_customers / totalAttended)
+          : (totalSalesCount > 0 ? storeSalesTotal * (item.sales_count / totalSalesCount) : 0));
+    const profitLossAmount = item.sales_total - expectedAmount;
+    const profitLossPct = expectedAmount > 0 ? (profitLossAmount / expectedAmount) * 100 : 0;
+
+    return {
+      staff_name: item.staff_name,
+      sales_count: item.sales_count,
+      attended_customers: item.attended_customers,
+      followup_total: item.followup_total || 0,
+      followup_sold: item.followup_sold || 0,
+      attended_share_pct: Number(attendedSharePct.toFixed(1)),
+      store_success_pct: Number(storeSuccessPct.toFixed(2)),
+      personal_conversion_pct: Number(personalConversionPct.toFixed(2)),
+      sales_total: item.sales_total,
+      revenue_share_pct: Number(revenueSharePct.toFixed(2)),
+      expected_amount: Math.round(expectedAmount),
+      profit_loss_amount: Math.round(profitLossAmount),
+      profit_loss_pct: Number(profitLossPct.toFixed(0)),
+      manager_note: item.manager_note,
+      receipts: item.receipts
+    };
+  }).sort((a, b) => b.sales_total - a.sales_total || b.attended_customers - a.attended_customers || a.staff_name.localeCompare(b.staff_name));
+
+  return {
+    startDate: startIso,
+    endDate: endIso,
+    month_key: monthKey,
+    summary: {
+      totalSalesCount,
+      storeSalesTotal,
+      totalAttended,
+      overallConversionPct: totalAttended > 0 ? Number(((totalSalesCount / totalAttended) * 100).toFixed(2)) : 0
+    },
+    staffEvaluations
+  };
+}
+
 app.get('/api/staff/evaluation', (req, res) => {
   try {
-    const now = new Date();
-    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const monthKey = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : defaultMonth;
-    const [yr, mo] = monthKey.split('-');
-    const monthPattern = `%.${mo}.${yr}`;
+    res.json(buildStaffEvaluationData(req.query));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
-    // Available months in sales + staff_monthly_metrics
-    const monthRows = db.prepare(`
-      SELECT DISTINCT (substr(date, 7, 4) || '-' || substr(date, 4, 2)) as mk
-      FROM sales
-      WHERE COALESCE(is_cancelled, 0) = 0 AND length(date) >= 10 AND substr(date, 3, 1) = '.' AND substr(date, 6, 1) = '.'
-      UNION
-      SELECT DISTINCT month_key as mk FROM staff_monthly_metrics
-      ORDER BY mk DESC
-    `).all();
-    const availableMonths = Array.from(new Set([defaultMonth, ...monthRows.map(r => r.mk).filter(Boolean)])).sort().reverse();
+app.get('/api/staff/evaluation/excel', async (req, res) => {
+  try {
+    const data = buildStaffEvaluationData(req.query);
+    const isTr = String(req.query.lang || 'en').toLowerCase() === 'tr';
+    const ExcelJS = require('exceljs');
+    const wb = new ExcelJS.Workbook();
+    wb.created = new Date();
+    const ws = wb.addWorksheet(isTr ? 'Personel Performans' : 'Staff Performance', { views: [{ state: 'frozen', ySplit: 2 }] });
+    ws.columns = [
+      { width: 20 }, { width: 16 }, { width: 16 }, { width: 14 },
+      { width: 15 }, { width: 17 }, { width: 20 }, { width: 15 }, { width: 38 }
+    ];
+    ws.mergeCells('A1:I1');
+    ws.getCell('A1').value = `${isTr ? 'PERSONEL PERFORMANS & KPI DEĞERLENDİRMESİ' : 'STAFF PERFORMANCE & KPI EVALUATION'} (${data.startDate} → ${data.endDate})`;
+    ws.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FF1E3A8A' } };
+    ws.getRow(1).height = 24;
 
-    const salesRows = db.prepare(`
-      SELECT id, receipt_no, date, customer_name, UPPER(TRIM(sales_staff)) as sales_staff, total_amount
-      FROM sales
-      WHERE COALESCE(is_cancelled, 0) = 0 AND date LIKE ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
-      ORDER BY CAST(substr(receipt_no, instr(receipt_no, '/') + 1) AS INTEGER) ASC, id ASC
-    `).all(monthPattern);
+    const hdr = ws.getRow(2);
+    (isTr
+      ? ['SATIŞ TEMSİLCİSİ', 'İLGİLENİLEN MÜŞTERİ', 'MÜŞTERİ PAYI (%)', 'SATIŞ ADEDİ', 'DÖNÜŞÜM (%)', 'MAĞAZA SATIŞ PAYI (%)', 'CİRO (₦)', 'CİRO PAYI (%)', 'YÖNETİCİ NOTU']
+      : ['SALES REP', 'ATTENDED CUSTOMERS', 'CUSTOMER SHARE %', 'SALES COUNT', 'CONVERSION %', 'SALES SHARE %', 'REVENUE (₦)', 'REVENUE SHARE %', 'MANAGER NOTE']
+    ).forEach((t, i) => { hdr.getCell(i + 1).value = t; });
+    hdr.height = 24;
+    hdr.eachCell((c) => {
+      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+      c.alignment = { vertical: 'middle', horizontal: 'center' };
+    });
 
-    const metricsRows = db.prepare(`
-      SELECT staff_name, attended_customers, manager_note FROM staff_monthly_metrics WHERE month_key = ?
-    `).all(monthKey);
-
-    const activeStaff = db.prepare(`SELECT name, role FROM staff WHERE active = 1`).all();
-
-    const map = new Map();
-    const ensure = (name) => {
-      const key = String(name || '').trim().toUpperCase();
-      if (!key) return null;
-      if (!map.has(key)) {
-        map.set(key, {
-          staff_name: key,
-          sales_count: 0,
-          sales_total: 0,
-          attended_customers: 0,
-          manager_note: '',
-          receipts: []
-        });
+    (data.staffEvaluations || []).forEach((s, idx) => {
+      const r = ws.addRow([
+        s.staff_name,
+        s.attended_customers,
+        (s.attended_share_pct || 0) / 100,
+        s.sales_count,
+        (s.personal_conversion_pct || 0) / 100,
+        (s.store_success_pct || 0) / 100,
+        s.sales_total || 0,
+        (s.revenue_share_pct || 0) / 100,
+        s.manager_note || ''
+      ]);
+      r.getCell(2).numFmt = '0';
+      r.getCell(3).numFmt = '0.0%';
+      r.getCell(4).numFmt = '0';
+      r.getCell(5).numFmt = '0.0%';
+      r.getCell(6).numFmt = '0.0%';
+      r.getCell(7).numFmt = '₦#,##0.00';
+      r.getCell(8).numFmt = '0.0%';
+      r.getCell(9).alignment = { wrapText: true, vertical: 'middle' };
+      if (idx % 2 === 1) {
+        r.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } }; });
       }
-      return map.get(key);
-    };
-
-    activeStaff.forEach(s => {
-      const r = (s.role || '').toUpperCase();
-      const n = (s.name || '').trim().toUpperCase();
-      if (!n) return;
-      if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ASISTANT') || r.includes('ASİSTAN') ||
-          r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
-          r.includes('MONTAJ') || r.includes('ASSEMBLY') || r.includes('CLEANER') || r.includes('TEMİZLİK') ||
-          r.includes('TEMIZLIK') || r.includes('INSTALLER') || r.includes('KURULUM') || r.includes('DRIVER') ||
-          r.includes('ŞOFÖR') || r.includes('SOFOR') || r.includes('SECURITY') || r.includes('GÜVENLİK') ||
-          r.includes('GUVENLIK') || r.includes('WAREHOUSE') || r.includes('DEPO') ||
-          n.includes('MÜDÜR') || n.includes('MANAGER')) {
-        return;
-      }
-      ensure(n);
     });
 
-    salesRows.forEach(s => {
-      const entry = ensure(s.sales_staff);
-      if (!entry) return;
-      entry.sales_count += 1;
-      entry.sales_total += (parseFloat(s.total_amount) || 0);
-      entry.receipts.push({
-        receipt_no: s.receipt_no,
-        date: s.date,
-        customer_name: s.customer_name,
-        total_amount: parseFloat(s.total_amount) || 0
-      });
-    });
+    const sum = data.summary || {};
+    const tot = ws.addRow([
+      isTr ? 'TOPLAM' : 'TOTAL',
+      sum.totalAttended || 0,
+      1,
+      sum.totalSalesCount || 0,
+      (sum.overallConversionPct || 0) / 100,
+      1,
+      sum.storeSalesTotal || 0,
+      1,
+      ''
+    ]);
+    tot.font = { name: 'Calibri', size: 10, bold: true };
+    tot.getCell(2).numFmt = '0';
+    tot.getCell(3).numFmt = '0.0%';
+    tot.getCell(4).numFmt = '0';
+    tot.getCell(5).numFmt = '0.0%';
+    tot.getCell(6).numFmt = '0.0%';
+    tot.getCell(7).numFmt = '₦#,##0.00';
+    tot.getCell(8).numFmt = '0.0%';
 
-    metricsRows.forEach(m => {
-      const entry = ensure(m.staff_name);
-      if (!entry) return;
-      entry.attended_customers = parseInt(m.attended_customers, 10) || 0;
-      entry.manager_note = m.manager_note || '';
-    });
-
-    // Dual-source verification from Daily Customer Follow-up Form
-    const followupRows = db.prepare(`
-      SELECT UPPER(TRIM(sales_staff)) as sales_staff,
-             COUNT(*) as followup_total,
-             SUM(CASE WHEN UPPER(TRIM(sales_status)) = 'SOLD' THEN 1 ELSE 0 END) as followup_sold
-      FROM customer_followups
-      WHERE date LIKE ? AND sales_staff IS NOT NULL AND TRIM(sales_staff) != ''
-      GROUP BY UPPER(TRIM(sales_staff))
-    `).all(monthPattern);
-
-    followupRows.forEach(f => {
-      const entry = ensure(f.sales_staff);
-      if (!entry) return;
-      entry.followup_total = f.followup_total || 0;
-      entry.followup_sold = f.followup_sold || 0;
-      // Daily follow-ups feed attended_customers automatically when logged
-      entry.attended_customers = Math.max(entry.followup_total, entry.attended_customers, entry.sales_count);
-    });
-
-    // Ensure attended_customers is never below actual sales_count
-    for (const entry of map.values()) {
-      if (entry.sales_count > 0 && entry.attended_customers < entry.sales_count) {
-        entry.attended_customers = entry.sales_count;
-      }
-      if (entry.followup_total === undefined) entry.followup_total = 0;
-      if (entry.followup_sold === undefined) entry.followup_sold = 0;
-    }
-
-    const list = Array.from(map.values());
-    const totalSalesCount = list.reduce((sum, x) => sum + x.sales_count, 0);
-    const storeSalesTotal = list.reduce((sum, x) => sum + x.sales_total, 0);
-    const totalAttended = list.reduce((sum, x) => sum + x.attended_customers, 0);
-
-    // Retail KPI Standard: Expected Amount = (Monthly Store Target / Active Sales Reps) prorated by day of month (Pace-to-Date)
-    let monthlyStoreTarget = 0;
-    try {
-      const tRow = db.prepare("SELECT value FROM settings WHERE key IN ('monthly_sales_target', 'store_monthly_target') AND CAST(value AS REAL) > 0 LIMIT 1").get();
-      monthlyStoreTarget = parseFloat(tRow && tRow.value) || 0;
-    } catch (_) {}
-    const daysInMonth = new Date(parseInt(yr, 10), parseInt(mo, 10), 0).getDate() || 30;
-    const isCurrentMonth = (monthKey === defaultMonth);
-    const paceRatio = isCurrentMonth ? Math.min(1, Math.max(1, now.getDate()) / daysInMonth) : 1;
-    const perRepMonthlyQuota = (monthlyStoreTarget > 0 && list.length > 0) ? (monthlyStoreTarget / list.length) : 0;
-    const perRepExpectedPace = perRepMonthlyQuota * paceRatio;
-
-    const staffEvaluations = list.map(item => {
-      const attendedSharePct = totalAttended > 0 ? (item.attended_customers / totalAttended) * 100 : 0;
-      const storeSuccessPct = totalSalesCount > 0 ? (item.sales_count / totalSalesCount) * 100 : 0;
-      const personalConversionPct = item.attended_customers > 0 ? (item.sales_count / item.attended_customers) * 100 : 0;
-      const revenueSharePct = storeSalesTotal > 0 ? (item.sales_total / storeSalesTotal) * 100 : 0;
-      const expectedAmount = perRepExpectedPace > 0
-        ? perRepExpectedPace
-        : (totalAttended > 0
-            ? storeSalesTotal * (item.attended_customers / totalAttended)
-            : (totalSalesCount > 0 ? storeSalesTotal * (item.sales_count / totalSalesCount) : 0));
-      const profitLossAmount = item.sales_total - expectedAmount;
-      const profitLossPct = expectedAmount > 0 ? (profitLossAmount / expectedAmount) * 100 : 0;
-
-      return {
-        staff_name: item.staff_name,
-        sales_count: item.sales_count,
-        attended_customers: item.attended_customers,
-        followup_total: item.followup_total || 0,
-        followup_sold: item.followup_sold || 0,
-        attended_share_pct: Number(attendedSharePct.toFixed(1)),
-        store_success_pct: Number(storeSuccessPct.toFixed(2)),
-        personal_conversion_pct: Number(personalConversionPct.toFixed(2)),
-        sales_total: item.sales_total,
-        revenue_share_pct: Number(revenueSharePct.toFixed(2)),
-        expected_amount: Math.round(expectedAmount),
-        profit_loss_amount: Math.round(profitLossAmount),
-        profit_loss_pct: Number(profitLossPct.toFixed(0)),
-        manager_note: item.manager_note,
-        receipts: item.receipts
-      };
-    }).sort((a, b) => b.sales_total - a.sales_total || b.attended_customers - a.attended_customers || a.staff_name.localeCompare(b.staff_name));
-
-    res.json({
-      month_key: monthKey,
-      availableMonths,
-      summary: {
-        totalSalesCount,
-        storeSalesTotal,
-        totalAttended,
-        overallConversionPct: totalAttended > 0 ? Number(((totalSalesCount / totalAttended) * 100).toFixed(2)) : 0
-      },
-      staffEvaluations
-    });
+    const buf = await wb.xlsx.writeBuffer();
+    const storeRow = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
+    const storeName = (storeRow && storeRow.value) || 'AykarLite';
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    setDownloadFilename(res, buildExportFileName([storeName, isTr ? 'Personel Performans KPI' : 'Staff KPI Evaluation', formatExportDateRange(data.startDate, data.endDate)], 'xlsx'));
+    res.send(Buffer.from(buf));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
