@@ -1,9 +1,21 @@
 const https = require('node:https');
 const http = require('node:http');
 const net = require('node:net');
+const dgram = require('node:dgram');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const ExcelJS = require('exceljs');
+
+function sanitizeDeviceIp(raw) {
+  let s = String(raw || '').trim();
+  s = s.replace(/^https?:\/\//i, '');
+  s = s.split('/')[0].trim();
+  // Strip :port suffix (e.g. 192.168.0.151:443 -> 192.168.0.151)
+  if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(s)) {
+    s = s.split(':')[0];
+  }
+  return s;
+}
 
 function getHikConfig(db) {
   const keys = ['hik_ip', 'hik_user', 'hik_pass', 'hik_shift_start', 'hik_shift_end', 'hik_sun_start', 'hik_sun_end', 'hik_grace_mins', 'hik_last_sync'];
@@ -21,7 +33,7 @@ function getHikConfig(db) {
   try {
     const rows = db.prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => '?').join(',')})`).all(...keys);
     for (const r of rows) {
-      if (r.key === 'hik_ip' && r.value) cfg.ip = String(r.value).trim();
+      if (r.key === 'hik_ip' && r.value) cfg.ip = sanitizeDeviceIp(r.value);
       if (r.key === 'hik_user' && r.value) cfg.user = String(r.value).trim();
       if (r.key === 'hik_pass' && r.value !== undefined) cfg.pass = String(r.value);
       if (r.key === 'hik_shift_start' && r.value) cfg.shiftStart = String(r.value).trim();
@@ -37,7 +49,7 @@ function getHikConfig(db) {
 
 function saveHikConfig(db, data = {}) {
   const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-  if (data.ip !== undefined) upsert.run('hik_ip', String(data.ip).trim());
+  if (data.ip !== undefined) upsert.run('hik_ip', sanitizeDeviceIp(data.ip));
   if (data.user !== undefined) upsert.run('hik_user', String(data.user).trim() || 'admin');
   if (data.pass !== undefined && String(data.pass).trim() !== '' && data.pass !== '********') {
     upsert.run('hik_pass', String(data.pass));
@@ -52,7 +64,7 @@ function saveHikConfig(db, data = {}) {
 
 function reqDigestOnce(cfg, method, reqPath, body = null, contentType = 'application/json', timeoutMs = 7000, useHttp = false) {
   return new Promise((resolve, reject) => {
-    const ip = String((cfg && cfg.ip) || '').trim();
+    const ip = sanitizeDeviceIp(cfg && cfg.ip);
     const user = String((cfg && cfg.user) || 'admin').trim();
     const pass = String((cfg && cfg.pass) || '');
     if (!ip) return reject(new Error('Hikvision IP address is not configured.'));
@@ -75,14 +87,21 @@ function reqDigestOnce(cfg, method, reqPath, body = null, contentType = 'applica
         return resolve({ status: res1.statusCode, body: '' });
       }
       const map = {};
-      authHdr.replace(/(\w+)="([^"]*)"/g, (_, k, v) => { map[k] = v; });
-      const ha1 = crypto.createHash('md5').update(`${user}:${map.realm || ''}:${pass}`).digest('hex');
-      const ha2 = crypto.createHash('md5').update(`${method}:${reqPath}`).digest('hex');
+      authHdr.replace(/(\w+)=(?:"([^"]*)"|([^\s,]+))/g, (_, k, v1, v2) => {
+        map[k.toLowerCase()] = v1 !== undefined ? v1 : v2;
+      });
+      const algoRaw = String(map.algorithm || 'MD5').toUpperCase();
+      const hashAlg = algoRaw.includes('SHA-256') ? 'sha256' : 'md5';
+      const digestHex = (s) => crypto.createHash(hashAlg).update(s).digest('hex');
+
+      const ha1 = digestHex(`${user}:${map.realm || ''}:${pass}`);
+      const ha2 = digestHex(`${method}:${reqPath}`);
       const nc = '00000001';
       const cnonce = crypto.randomBytes(8).toString('hex');
       const qop = (map.qop || 'auth').split(',')[0].trim();
-      const resp = crypto.createHash('md5').update(`${ha1}:${map.nonce}:${nc}:${cnonce}:${qop}:${ha2}`).digest('hex');
-      const hdr = `Digest username="${user}", realm="${map.realm || ''}", nonce="${map.nonce}", uri="${reqPath}", qop=${qop}, nc=${nc}, cnonce="${cnonce}", response="${resp}"`;
+      const resp = digestHex(`${ha1}:${map.nonce}:${nc}:${cnonce}:${qop}:${ha2}`);
+      const algoPart = map.algorithm ? `, algorithm=${algoRaw.includes('SHA-256') ? 'SHA-256' : 'MD5'}` : '';
+      const hdr = `Digest username="${user}", realm="${map.realm || ''}", nonce="${map.nonce}", uri="${reqPath}", qop=${qop}, nc=${nc}, cnonce="${cnonce}", response="${resp}"${algoPart}`;
 
       const payload = body ? (typeof body === 'string' ? body : JSON.stringify(body)) : '';
       const headers = { Authorization: hdr };
@@ -321,7 +340,40 @@ function normalizeDeviceTimestamp(isoStr) {
   return null;
 }
 
-async function pullAttendanceEvents(cfg, db, daysBack = 31) {
+let _lastAutoHealAt = 0;
+
+function isNetworkFailure(err) {
+  const msg = String((err && err.message) || err || '').toLowerCase();
+  const code = String((err && err.code) || '').toUpperCase();
+  return ['ETIMEDOUT', 'EHOSTUNREACH', 'ECONNREFUSED', 'ENETUNREACH', 'ECONNRESET'].includes(code)
+    || msg.includes('timed out')
+    || msg.includes('timeout')
+    || msg.includes('econnrefused')
+    || msg.includes('ehostunreach');
+}
+
+async function autoHealDeviceIp(db, cfg, force = false) {
+  if (!cfg || !cfg.pass) return null;
+  const nowMs = Date.now();
+  if (!force && (nowMs - _lastAutoHealAt) < 120000) return null;
+  _lastAutoHealAt = nowMs;
+  try {
+    const devices = await discoverNetworkDevices(cfg.ip);
+    const currentIp = sanitizeDeviceIp(cfg.ip);
+    for (const dev of devices) {
+      if (!dev.supported || !dev.ip || dev.ip === currentIp) continue;
+      try {
+        await testConnection({ ...cfg, ip: dev.ip });
+        saveHikConfig(db, { ip: dev.ip });
+        console.log(`[Hikvision] Auto-healed device IP: ${currentIp || '(none)'} -> ${dev.ip}`);
+        return dev.ip;
+      } catch (_) {}
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function pullAttendanceEvents(cfg, db, daysBack = 31, _retried = false) {
   const now = new Date();
   const start = new Date(now.getTime() - daysBack * 86400000);
   const pad = (n) => String(n).padStart(2, '0');
@@ -336,7 +388,17 @@ async function pullAttendanceEvents(cfg, db, daysBack = 31) {
   }
 
   // Also fetch device users to map employeeNo -> name cleanly
-  const devUsers = await fetchDeviceUsers(cfg).catch(() => []);
+  let devUsers = [];
+  try {
+    devUsers = await fetchDeviceUsers(cfg);
+  } catch (err) {
+    if (!_retried && isNetworkFailure(err)) {
+      const healedIp = await autoHealDeviceIp(db, cfg);
+      if (healedIp) {
+        return pullAttendanceEvents({ ...cfg, ip: healedIp }, db, daysBack, true);
+      }
+    }
+  }
   const devNameMap = new Map(devUsers.map(u => [String(u.employeeNo || '').trim(), String(u.name || '').trim()]));
 
   const ins = db.prepare(`
@@ -349,19 +411,29 @@ async function pullAttendanceEvents(cfg, db, daysBack = 31) {
   let fetched = 0;
   let inserted = 0;
   for (let page = 0; page < 40; page++) {
-    const r = await reqDigest(cfg, 'POST', '/ISAPI/AccessControl/AcsEvent?format=json', {
-      AcsEventCond: {
-        searchID: '1',
-        searchResultPosition: pos,
-        maxResults: 30,
-        major: 5,
-        minor: 0,
-        startTime: fmtOff(start),
-        endTime: fmtOff(new Date(now.getTime() + 86400000))
+    try {
+      const r = await reqDigest(cfg, 'POST', '/ISAPI/AccessControl/AcsEvent?format=json', {
+        AcsEventCond: {
+          searchID: '1',
+          searchResultPosition: pos,
+          maxResults: 30,
+          major: 5,
+          minor: 0,
+          startTime: fmtOff(start),
+          endTime: fmtOff(new Date(now.getTime() + 86400000))
+        }
+      });
+      if (r.status !== 200) throw new Error(`Event sync failed (HTTP ${r.status})`);
+      var parsed = JSON.parse(r.body);
+    } catch (err) {
+      if (page === 0 && !_retried && isNetworkFailure(err)) {
+        const healedIp = await autoHealDeviceIp(db, cfg);
+        if (healedIp) {
+          return pullAttendanceEvents({ ...cfg, ip: healedIp }, db, daysBack, true);
+        }
       }
-    });
-    if (r.status !== 200) throw new Error(`Event sync failed (HTTP ${r.status})`);
-    const parsed = JSON.parse(r.body);
+      throw err;
+    }
     const acs = parsed.AcsEvent || {};
     const list = Array.isArray(acs.InfoList) ? acs.InfoList : [];
     const total = acs.totalMatches || 0;
@@ -429,11 +501,18 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
   const graceMins = Number.isFinite(cfg.graceMins) ? cfg.graceMins : 10;
 
   const staffRows = db.prepare('SELECT id, name, role, avatar, hik_employee_no, off_day, active FROM staff WHERE active = 1 ORDER BY id ASC').all();
-  const rawLogs = db.prepare(`
+  const lbDate = new Date(`${startIso}T12:00:00`);
+  lbDate.setDate(lbDate.getDate() - 7);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const lookbackStartIso = !isNaN(lbDate.getTime())
+    ? `${lbDate.getFullYear()}-${pad2(lbDate.getMonth() + 1)}-${pad2(lbDate.getDate())}`
+    : startIso;
+  const allLogs = db.prepare(`
     SELECT * FROM attendance_logs
     WHERE punch_date >= ? AND punch_date <= ?
     ORDER BY punch_time ASC
-  `).all(startIso, endIso);
+  `).all(lookbackStartIso, endIso);
+  const rawLogs = allLogs.filter(l => l.punch_date >= startIso);
 
   // Build unified employee directory (all active staff + any extra employee_no seen in logs)
   const empList = [];
@@ -525,15 +604,33 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
     totalHours: 0
   }]));
 
+  // Track which staff worked on each Sunday (for rotational weekday off-day eligibility)
+  const sundayWorkedSet = new Set();
+  for (const log of allLogs) {
+    const dObj = new Date(`${log.punch_date}T12:00:00`);
+    if (dObj.getDay() !== 0) continue;
+    const emp = empByKey.get(`EMP:${log.employee_no}`) || empByKey.get(`NAME:${String(log.employee_name || '').trim().toUpperCase()}`);
+    if (emp) sundayWorkedSet.add(`${emp.key}|${log.punch_date}`);
+  }
+
   for (const dStr of effectiveDates) {
-    const dow = new Date(`${dStr}T12:00:00`).getDay();
+    const dObj = new Date(`${dStr}T12:00:00`);
+    const dow = dObj.getDay();
     const isSunday = dow === 0;
     const wk = getIsoWeekKey(dStr);
+    let prevSunStr = '';
+    if (!isSunday) {
+      const sunObj = new Date(dObj);
+      sunObj.setDate(sunObj.getDate() - dow);
+      prevSunStr = `${sunObj.getFullYear()}-${pad2(sunObj.getMonth() + 1)}-${pad2(sunObj.getDate())}`;
+    }
     for (const emp of empList) {
       const punches = punchMap.get(`${emp.key}|${dStr}`) || [];
       const sum = summaryMap.get(emp.key);
       if (punches.length === 0) {
-        if (emp.offDay !== null && emp.offDay === dow) {
+        const isSundayRest = isSunday;
+        const isEarnedWeekdayOff = !isSunday && emp.offDay !== null && emp.offDay === dow && sundayWorkedSet.has(`${emp.key}|${prevSunStr}`);
+        if (isSundayRest || isEarnedWeekdayOff) {
           sum.offDays += 1;
           daily.push({
             date: dStr,
@@ -699,6 +796,11 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
     });
   } catch (_) {}
 
+  const minUnit = isTr ? 'dk' : 'min';
+  const hrUnit = isTr ? 's' : 'h';
+  const minFmt = `#,##0" ${minUnit}"`;
+  const hrFmt = `0.0" ${hrUnit}"`;
+
   // 1. Monthly Summary
   const ws1 = wb.addWorksheet(isTr ? 'Aylik Ozet' : 'Monthly Summary', { views: [{ state: 'frozen', ySplit: 2 }] });
   ws1.columns = [{ width: 10 }, { width: 22 }, { width: 15 }, { width: 13 }, { width: 13 }, { width: 13 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 15 }];
@@ -715,6 +817,8 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
   rep.summary.forEach((s, idx) => {
     const r = ws1.addRow([s.empNo, s.name, s.role, s.workDays, s.presentDays, s.onTimeDays, s.lateDays, s.lateMins, s.absentDays, s.totalHours]);
     styleRow(r, idx);
+    r.getCell(8).numFmt = minFmt;
+    r.getCell(10).numFmt = hrFmt;
   });
 
   // 2. Daily Attendance
@@ -729,6 +833,8 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
   rep.daily.forEach((d, idx) => {
     const r = ws2.addRow([d.date, d.empNo, d.name, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status)]);
     styleRow(r, idx);
+    r.getCell(6).numFmt = hrFmt;
+    r.getCell(7).numFmt = minFmt;
     if (d.status === 'LATE') markLateCells(r, [4, 7, 8]);
     else if (d.status === 'DAY_OFF') markOffDayCells(r, 8);
   });
@@ -745,6 +851,8 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
   rep.exceptions.forEach((d, idx) => {
     const r = ws3.addRow([d.date, d.empNo, d.name, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status)]);
     styleRow(r, idx);
+    r.getCell(6).numFmt = hrFmt;
+    r.getCell(7).numFmt = minFmt;
     if (d.status === 'LATE') markLateCells(r, [4, 7, 8]);
     else if (d.status === 'DAY_OFF') markOffDayCells(r, 8);
   });
@@ -754,7 +862,7 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
     const emp = rep.summary[sIdx];
     const safeName = String(emp.name || 'Staff').replace(/[\\/*?:[\]]/g, '').trim().slice(0, 22);
     const sheetTitle = `${sIdx + 1} - ${safeName}`.slice(0, 31);
-    const wsInd = wb.addWorksheet(sheetTitle, { views: [{ state: 'frozen', ySplit: 5 }] });
+    const wsInd = wb.addWorksheet(sheetTitle, { views: [{ state: 'frozen', ySplit: 5, activeCell: 'A6' }] });
     wsInd.columns = [{ width: 15 }, { width: 13 }, { width: 13 }, { width: 14 }, { width: 13 }, { width: 17 }];
 
     // Profile card header rows 1..4
@@ -791,8 +899,8 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
 
     const cSum = wsInd.getCell('B4');
     cSum.value = isTr
-      ? `Geldi: ${emp.presentDays}   |   Zamanında: ${emp.onTimeDays}   |   Geç: ${emp.lateDays} (${emp.lateMins} dk)   |   Gelmedi: ${emp.absentDays}   |   Süre: ${emp.totalHours} s`
-      : `Present: ${emp.presentDays}   |   On Time: ${emp.onTimeDays}   |   Late: ${emp.lateDays} (${emp.lateMins}m)   |   Absent: ${emp.absentDays}   |   Hours: ${emp.totalHours} h`;
+      ? `Geldi: ${emp.presentDays}   |   Zamanında: ${emp.onTimeDays}   |   Geç: ${emp.lateDays} (${emp.lateMins} ${minUnit})   |   Gelmedi: ${emp.absentDays}   |   Süre: ${emp.totalHours} ${hrUnit}`
+      : `Present: ${emp.presentDays}   |   On Time: ${emp.onTimeDays}   |   Late: ${emp.lateDays} (${emp.lateMins} ${minUnit})   |   Absent: ${emp.absentDays}   |   Hours: ${emp.totalHours} ${hrUnit}`;
     cSum.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF334155' } };
     cSum.alignment = { vertical: 'middle', horizontal: 'left' };
 
@@ -821,12 +929,15 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
     empRows.forEach((d, idx) => {
       const r = wsInd.addRow([d.date, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status)]);
       styleRow(r, idx);
+      r.getCell(4).numFmt = hrFmt;
+      r.getCell(5).numFmt = minFmt;
       if (d.status === 'LATE') markLateCells(r, [2, 5, 6]);
       else if (d.status === 'DAY_OFF') markOffDayCells(r, 6);
+      r.eachCell({ includeEmpty: true }, (c) => { c.protection = { locked: false }; });
     });
-    // Lock drawing/image objects so profile photo cannot be accidentally moved or deleted
+    // Lock only header & profile photo objects; data rows remain directly editable
     await wsInd.protect('', {
-      selectLockedCells: true,
+      selectLockedCells: false,
       selectUnlockedCells: true,
       objects: false,
       formatCells: true,
@@ -1052,6 +1163,71 @@ function probeHttpBanner(ip, port, isHttps) {
   });
 }
 
+function discoverSadpDevices(timeoutMs = 1800) {
+  return new Promise((resolve) => {
+    const found = [];
+    const seen = new Set();
+    const uuid = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
+    const probeXml = Buffer.from(
+      `<?xml version="1.0" encoding="utf-8"?><Probe><Uuid>${uuid}</Uuid><Types>inquiry</Types></Probe>`,
+      'utf8'
+    );
+    const sockets = [];
+    const ifaces = os.networkInterfaces();
+    const bindIps = ['0.0.0.0'];
+    for (const list of Object.values(ifaces)) {
+      for (const info of (list || [])) {
+        if (info.family === 'IPv4' && !info.internal && info.address) bindIps.push(info.address);
+      }
+    }
+
+    for (const bindIp of bindIps) {
+      try {
+        const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+        sockets.push(sock);
+        sock.on('error', () => {});
+        sock.on('message', (msg) => {
+          const xml = msg.toString('utf8');
+          if (!/<ProbeMatch>/i.test(xml)) return;
+          const ip = parseXmlTag(xml, 'IPv4Address');
+          const sn = parseXmlTag(xml, 'DeviceSN');
+          const key = sn || ip;
+          if (!ip || seen.has(key)) return;
+          seen.add(key);
+          const model = parseXmlTag(xml, 'DeviceDescription') || 'Hikvision Terminal';
+          const dhcp = parseXmlTag(xml, 'DHCP').toLowerCase() === 'true';
+          const activated = parseXmlTag(xml, 'Activated').toLowerCase() !== 'false';
+          const httpPort = parseXmlTag(xml, 'HttpPort') || '80';
+          found.push({
+            ip,
+            brand: `${model} (SADP)`,
+            protocol: `SADP / HTTP:${httpPort}`,
+            supported: true,
+            sadp: true,
+            dhcp,
+            activated,
+            serialNumber: sn
+          });
+        });
+        sock.bind(0, bindIp, () => {
+          try {
+            sock.setBroadcast(true);
+            sock.setMulticastTTL(4);
+            sock.send(probeXml, 0, probeXml.length, 37020, '239.255.255.250');
+          } catch (_) {}
+        });
+      } catch (_) {}
+    }
+
+    setTimeout(() => {
+      for (const s of sockets) {
+        try { s.close(); } catch (_) {}
+      }
+      resolve(found);
+    }, timeoutMs);
+  });
+}
+
 async function discoverNetworkDevices(knownIp = '') {
   const ifaces = os.networkInterfaces();
   const prefixes = new Set();
@@ -1064,6 +1240,7 @@ async function discoverNetworkDevices(knownIp = '') {
     }
   }
   const foundMap = new Map();
+  const sadpPromise = discoverSadpDevices(1800);
   const inspectIp = async (ip, timeoutMs = 1100) => {
     const [p443, p80, p4370] = await Promise.all([
       checkTcpPort(ip, 443, timeoutMs),
@@ -1091,8 +1268,9 @@ async function discoverNetworkDevices(knownIp = '') {
     }
   };
 
-  if (knownIp && /^\d+\.\d+\.\d+\.\d+$/.test(knownIp.trim())) {
-    await inspectIp(knownIp.trim(), 1800);
+  const cleanKnown = sanitizeDeviceIp(knownIp);
+  if (cleanKnown && /^\d+\.\d+\.\d+\.\d+$/.test(cleanKnown)) {
+    await inspectIp(cleanKnown, 1800);
   }
 
   for (const prefix of prefixes) {
@@ -1102,6 +1280,17 @@ async function discoverNetworkDevices(knownIp = '') {
     for (let i = 0; i < ips.length; i += batchSize) {
       const chunk = ips.slice(i, i + batchSize);
       await Promise.all(chunk.map((ip) => inspectIp(ip, 1100)));
+    }
+  }
+
+  const sadpList = await sadpPromise;
+  for (const sd of sadpList) {
+    const key = `${sd.ip}:hik`;
+    const existing = foundMap.get(key);
+    if (existing) {
+      foundMap.set(key, { ...existing, brand: sd.brand, dhcp: sd.dhcp, activated: sd.activated, sadp: true, serialNumber: sd.serialNumber });
+    } else {
+      foundMap.set(key, sd);
     }
   }
   return Array.from(foundMap.values());
@@ -1261,5 +1450,7 @@ module.exports = {
   captureAndEnrollFace,
   discoverNetworkDevices,
   importAttendanceFile,
-  fetchDeviceCredentialsMap
+  fetchDeviceCredentialsMap,
+  sanitizeDeviceIp,
+  autoHealDeviceIp
 };

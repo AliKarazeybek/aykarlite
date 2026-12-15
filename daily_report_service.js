@@ -103,7 +103,12 @@ function getDailyReportData(db, reportDate, endDate = null) {
         id AS payment_id,
         sale_id,
         receipt_no,
-        customer_name || ' (BALANCE PAYMENT)' AS customer_name,
+        CASE
+          WHEN UPPER(COALESCE(notes, '')) LIKE '%SALES UPGRADE%' THEN customer_name || ' (SALES UPGRADE)'
+          WHEN UPPER(COALESCE(notes, '')) LIKE '%SALES DOWNGRADE%' THEN customer_name || ' (SALES DOWNGRADE)'
+          WHEN UPPER(COALESCE(notes, '')) LIKE '%ITEM EXCHANGE%' OR UPPER(COALESCE(notes, '')) LIKE '%ITEM CHANGE%' THEN customer_name || ' (ITEM EXCHANGE)'
+          ELSE customer_name || ' (BALANCE PAYMENT)'
+        END AS customer_name,
         amount AS paid_amount,
         payment_method,
         payment_date,
@@ -364,10 +369,31 @@ async function generateExcelXlsx(report, lang = 'en') {
     cA.alignment = { horizontal: 'center', vertical: 'middle' };
     applyCellBorder(cA);
 
-    // Col B: Sale Info
+    // Col B: Sale Info (highlight SALES UPGRADE / DOWNGRADE / ITEM EXCHANGE tags in color)
     const cB = row.getCell(2);
-    cB.value = sale ? `${sale.customer_name} (${sale.receipt_no})` : '';
-    cB.font = { name: 'Calibri', size: 10 };
+    if (sale) {
+      const fullName = String(sale.customer_name || '');
+      const tagMatch = fullName.match(/^(.*?)(\s*\((SALES UPGRADE|SALES DOWNGRADE|ITEM EXCHANGE|BALANCE PAYMENT)\))$/i);
+      if (tagMatch) {
+        const tagUpper = tagMatch[3].toUpperCase();
+        const tagColor = tagUpper === 'SALES UPGRADE' ? 'FF059669'
+          : (tagUpper === 'SALES DOWNGRADE' ? 'FFDC2626'
+          : (tagUpper === 'ITEM EXCHANGE' ? 'FF7C3AED' : 'FF475569'));
+        cB.value = {
+          richText: [
+            { text: tagMatch[1], font: { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } } },
+            { text: tagMatch[2], font: { name: 'Calibri', size: 10, bold: true, color: { argb: tagColor } } },
+            { text: ` (${sale.receipt_no})`, font: { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } } }
+          ]
+        };
+      } else {
+        cB.value = `${fullName} (${sale.receipt_no})`;
+        cB.font = { name: 'Calibri', size: 10 };
+      }
+    } else {
+      cB.value = '';
+      cB.font = { name: 'Calibri', size: 10 };
+    }
     cB.alignment = { horizontal: 'left', vertical: 'middle' };
     applyCellBorder(cB);
 

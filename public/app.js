@@ -74,6 +74,15 @@ const translations = {
     hik_btn_discover: "Ağda Ara",
     att_btn_import: "Excel / CSV İçe Aktar",
     se_btn_this_month: "Bu Ay",
+    lbl_staff_off_day: "Haftalık Sabit İzin Günü (Pazar Çalışanı İçin)",
+    off_day_none: "-- Yok --",
+    off_day_0: "Pazar",
+    off_day_1: "Pazartesi",
+    off_day_2: "Salı",
+    off_day_3: "Çarşamba",
+    off_day_4: "Perşembe",
+    off_day_5: "Cuma",
+    off_day_6: "Cumartesi",
     hik_btn_test: "Bağlantıyı Test Et",
     hik_btn_time: "Saati Eşitle (+01:00)",
     hik_btn_push: "Personelleri Cihaza Gönder",
@@ -880,6 +889,15 @@ const translations = {
     hik_btn_discover: "Scan Network",
     att_btn_import: "Import Excel / CSV",
     se_btn_this_month: "This Month",
+    lbl_staff_off_day: "Weekly Fixed Off Day (For Sunday Staff)",
+    off_day_none: "-- None --",
+    off_day_0: "Sunday",
+    off_day_1: "Monday",
+    off_day_2: "Tuesday",
+    off_day_3: "Wednesday",
+    off_day_4: "Thursday",
+    off_day_5: "Friday",
+    off_day_6: "Saturday",
     hik_btn_test: "Test Connection",
     hik_btn_time: "Sync Time (+01:00)",
     hik_btn_push: "Push Staff to Device",
@@ -3545,11 +3563,12 @@ function openDownloadProgressModal(opts) {
 }
 
 function startDownloadProgressSimulation(maxBeforeDone) {
-  const cap = maxBeforeDone == null ? 90 : maxBeforeDone;
+  const cap = maxBeforeDone == null ? 97 : maxBeforeDone;
   if (_dlProgressTimer) clearInterval(_dlProgressTimer);
   _dlProgressTimer = setInterval(() => {
     if (_dlProgressPct >= cap) return;
-    const step = _dlProgressPct < 20 ? 3 : (_dlProgressPct < 55 ? 2 : 1);
+    if (_dlProgressPct >= 75 && Math.random() < 0.45) return;
+    const step = _dlProgressPct < 30 ? 3 : (_dlProgressPct < 75 ? 2 : 1);
     setDownloadProgressUi(Math.min(cap, _dlProgressPct + step));
     const msgEl = document.getElementById('download-progress-msg');
     if (msgEl) {
@@ -3612,7 +3631,16 @@ function finishDownloadProgress(opts) {
           </svg>`;
       }
     }
-    if (actionsEl) actionsEl.style.display = 'flex';
+    if (actionsEl) {
+      actionsEl.style.display = 'flex';
+      actionsEl.style.justifyContent = 'center';
+    }
+    const okBtn = document.getElementById('download-progress-ok');
+    if (okBtn) {
+      okBtn.textContent = isTr ? 'Tamam' : 'OK';
+      okBtn.style.justifyContent = 'center';
+      okBtn.style.textAlign = 'center';
+    }
     const autoMs = options.autoCloseMs != null ? options.autoCloseMs : (ok ? 2400 : 0);
     if (autoMs > 0) {
       _dlCloseTimer = setTimeout(() => closeDownloadProgressModal(), autoMs);
@@ -3627,7 +3655,7 @@ async function runWithDownloadProgress(workFn, opts) {
     title: options.title,
     message: options.message
   });
-  startDownloadProgressSimulation(options.simCap != null ? options.simCap : 90);
+  startDownloadProgressSimulation(options.simCap != null ? options.simCap : 97);
   try {
     const result = await workFn({
       setProgress: (p) => {
@@ -3675,10 +3703,29 @@ async function triggerExcelDownload(url) {
       }
       const sep = url.includes('?') ? '&' : '?';
       setMessage(isTr ? 'Excel hazırlanıyor...' : 'Preparing Excel...');
-      const res = await fetch(`${url}${sep}saveLocal=1`);
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 25000);
+      let res;
+      try {
+        res = await fetch(`${url}${sep}saveLocal=1`, {
+          cache: 'no-store',
+          signal: ctrl.signal
+        });
+      } catch (err) {
+        clearTimeout(timeoutId);
+        if (err && err.name === 'AbortError') {
+          throw new Error(isTr ? 'Excel oluşturma zaman aşımına uğradı. Lütfen tekrar deneyin.' : 'Excel generation timed out. Please try again.');
+        }
+        throw err;
+      }
+      clearTimeout(timeoutId);
       setProgress(92);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(errText || `HTTP ${res.status}`);
+      }
       const data = await res.json().catch(() => null);
-      if (res.ok && data && data.success) {
+      if (data && data.success) {
         setProgress(100);
         return {
           success: true,
@@ -4451,9 +4498,22 @@ async function loadDailyReport() {
                 editSale(c.sale_id);
               }
             };
+            const rawCName = String(c.customer_name || '');
+            const cTagMatch = rawCName.match(/^(.*?)(\s*\((SALES UPGRADE|SALES DOWNGRADE|ITEM EXCHANGE|BALANCE PAYMENT)\))$/i);
+            const cNameHtml = cTagMatch
+              ? `${escapeHtml(cTagMatch[1])} <span style="font-weight:800; color:${
+                  cTagMatch[3].toUpperCase() === 'SALES UPGRADE'
+                    ? '#10b981'
+                    : cTagMatch[3].toUpperCase() === 'SALES DOWNGRADE'
+                      ? '#f87171'
+                      : cTagMatch[3].toUpperCase() === 'ITEM EXCHANGE'
+                        ? '#a78bfa'
+                        : '#94a3b8'
+                };">(${escapeHtml(cTagMatch[3].toUpperCase())})</span>`
+              : escapeHtml(rawCName);
             tr.innerHTML = `
               <td style="text-align:center; font-weight:700;">${idx + 1}</td>
-              <td style="font-weight:700;">${escapeHtml(c.customer_name)} <span style="color:var(--accent-gold); font-size:11px;">(${escapeHtml(c.receipt_no)})</span> <span style="font-size:10px; opacity:0.5;">✏️</span></td>
+              <td style="font-weight:700;">${cNameHtml} <span style="color:var(--accent-gold); font-size:11px;">(${escapeHtml(c.receipt_no)})</span> <span style="font-size:10px; opacity:0.5;">✏️</span></td>
               <td style="text-align:right; font-weight:800; color:#16a34a;">${formatNaira(c.paid_amount)}</td>
               <td style="text-align:right; font-weight:700; font-size:11.5px; color:var(--accent-blue); white-space:nowrap;">${escapeHtml(c.payment_method || '-')}</td>
             `;
@@ -9409,9 +9469,14 @@ function populateStaffDropdowns(staffList) {
     const role = (s.role || '').toUpperCase();
     const name = (s.name || '').toUpperCase();
     if (role.includes('MANAGER') || role.includes('MÜDÜR') || name.includes('MÜDÜR') || name.includes('MANAGER')) return false;
-    if (role.includes('ASISTANT') || role.includes('ASİSTAN')) return false;
+    if (role.includes('ASISTANT') || role.includes('ASSISTANT') || role.includes('ASİSTAN')) return false;
     if (role.includes('KASİYER') || role.includes('CASHIER')) return false;
     if (role.includes('SERVİS') || role.includes('SERVICE') || role.includes('MONTAJ') || role.includes('ASSEMBLY')) return false;
+    if (role.includes('CLEANER') || role.includes('TEMİZLİK') || role.includes('TEMIZLIK')) return false;
+    if (role.includes('INSTALLER') || role.includes('KURULUM')) return false;
+    if (role.includes('DRIVER') || role.includes('ŞOFÖR') || role.includes('SOFOR')) return false;
+    if (role.includes('SECURITY') || role.includes('GÜVENLİK') || role.includes('GUVENLIK')) return false;
+    if (role.includes('WAREHOUSE') || role.includes('DEPO')) return false;
     return true; // allows Sales Representative, Supervisor, etc.
   };
 
@@ -13012,9 +13077,9 @@ function renderAttendanceTable() {
           <td style="text-align:center; font-weight:700; color:#059669;">${r.presentDays}</td>
           <td style="text-align:center;">${r.onTimeDays}</td>
           <td style="text-align:center; font-weight:700; color:${r.lateDays > 0 ? '#d97706' : 'var(--text-muted)'};">${r.lateDays}</td>
-          <td style="text-align:center;">${r.lateMins}</td>
+          <td style="text-align:center;">${r.lateMins} ${isTr ? 'dk' : 'min'}</td>
           <td style="text-align:center; font-weight:700; color:${r.absentDays > 0 ? '#dc2626' : 'var(--text-muted)'};">${r.absentDays}</td>
-          <td style="text-align:right; font-weight:800;">${r.totalHours} h</td>
+          <td style="text-align:right; font-weight:800;">${r.totalHours} ${isTr ? 's' : 'h'}</td>
           <td class="host-only-section" style="text-align:center; white-space:nowrap;">${enrollBtns}</td>
         </tr>`;
         }).join('')
@@ -13041,8 +13106,8 @@ function renderAttendanceTable() {
           <td style="font-weight:700;">${escapeHtml(d.name)}</td>
           <td style="text-align:center; font-weight:700;">${escapeHtml(d.firstIn)}</td>
           <td style="text-align:center;">${escapeHtml(d.lastOut)}</td>
-          <td style="text-align:center;">${d.workHours ? d.workHours + ' h' : '-'}</td>
-          <td style="text-align:center; color:${d.lateMins > 0 ? '#d97706' : 'var(--text-muted)'}; font-weight:700;">${d.lateMins || '-'}</td>
+          <td style="text-align:center;">${d.workHours ? `${d.workHours} ${isTr ? 's' : 'h'}` : '-'}</td>
+          <td style="text-align:center; color:${d.lateMins > 0 ? '#d97706' : 'var(--text-muted)'}; font-weight:700;">${d.lateMins > 0 ? `${d.lateMins} ${isTr ? 'dk' : 'min'}` : '-'}</td>
           <td>${renderAttendanceStatusBadge(d.status)}</td>
         </tr>`).join('')
       : `<tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text-muted);">${isTr ? 'Kayıt bulunamadı.' : 'No records found.'}</td></tr>`;
@@ -13150,8 +13215,10 @@ async function testHikvisionConnection() {
       box.innerHTML = `✅ <strong>${escapeHtml(d.model)}</strong> (${escapeHtml(d.firmwareVersion || '')})<br>` +
         `${isTr ? 'Kayıtlı Kullanıcı' : 'Users'}: <strong>${d.userCount}</strong> · ` +
         `${isTr ? 'Parmak İzi' : 'Fingerprints'}: <strong>${d.fingerprintCount}</strong> · ` +
-        `${isTr ? 'Cihaz Saati' : 'Device Clock'}: <strong>${escapeHtml(d.deviceTime || '-')}</strong>`;
+        `${isTr ? 'Cihaz Saati' : 'Device Clock'}: <strong>${escapeHtml(d.deviceTime || '-')}</strong>` +
+        `<div style="font-size:11px; margin-top:3px; opacity:0.85;">${isTr ? '💾 Bağlantı ayarları otomatik kaydedildi.' : '💾 Connection settings auto-saved.'}</div>`;
     }
+    if (typeof loadAttendance === 'function') loadAttendance();
   } catch (err) {
     if (box) {
       box.style.background = 'rgba(220, 38, 38, 0.10)';
@@ -13285,11 +13352,14 @@ async function discoverHikvisionDevices() {
       return;
     }
     box.innerHTML = list.map(dev => {
+      const sadpMeta = dev.sadp
+        ? ` · ${dev.dhcp ? 'DHCP' : 'Static'}${dev.activated === false ? (isTr ? ' · ⚠️ Aktif Değil' : ' · ⚠️ Not Activated') : ''}`
+        : '';
       const badge = dev.supported
         ? `<button type="button" class="btn-primary" style="padding:2px 8px; font-size:11px;" onclick="selectDiscoveredHikDevice('${escapeHtml(dev.ip)}', '${escapeHtml(dev.brand)}')">${isTr ? 'Seç' : 'Use'}</button>`
         : `<span style="font-size:10.5px; color:#f59e0b;">${isTr ? 'CSV İçe Aktar' : 'Use CSV Import'}</span>`;
       return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:3px 0;">
-        <span><b>${escapeHtml(dev.ip)}</b> — ${escapeHtml(dev.brand)} (${escapeHtml(dev.protocol)})</span>
+        <span><b>${escapeHtml(dev.ip)}</b> — ${escapeHtml(dev.brand)} (${escapeHtml(dev.protocol)}${escapeHtml(sadpMeta)})</span>
         ${badge}
       </div>`;
     }).join('');

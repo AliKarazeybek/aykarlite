@@ -1293,11 +1293,34 @@ app.put('/api/sales/:id', (req, res) => {
     const paid = parseFloat(paid_amount) || 0;
     const balance = total - paid;
 
+    const existingSale = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+
     db.prepare(`
       UPDATE sales SET
         receipt_no = ?, date = ?, customer_name = ?, phone = ?, total_amount = ?, paid_amount = ?, balance = ?, payment_method = ?, status = ?, sales_staff = ?, items = ?, notes = ?
       WHERE id = ?
     `).run(normReceipt, date, customer_name, phone, total, paid, balance, payment_method || '', status || '', sales_staff || '', itemsSummary, notes, id);
+
+    // Auto-detect Sales Upgrade / Downgrade / Balance Payment when editing after 15 mins from initial creation
+    if (existingSale) {
+      const oldTotal = parseFloat(existingSale.total_amount) || 0;
+      const oldPaid = parseFloat(existingSale.paid_amount) || 0;
+      const totalDelta = total - oldTotal;
+      const paidDelta = paid - oldPaid;
+      let ageMins = 999;
+      if (existingSale.created_at) {
+        const dt = new Date(String(existingSale.created_at).replace(' ', 'T'));
+        if (!isNaN(dt.getTime())) ageMins = (Date.now() - dt.getTime()) / 60000;
+      }
+      if (ageMins >= 15 && paidDelta > 0) {
+        const autoTag = totalDelta > 0 ? 'SALES UPGRADE' : (totalDelta < 0 ? 'SALES DOWNGRADE' : '');
+        const todayStr = getTodayStr();
+        db.prepare(`
+          INSERT INTO sale_payments (sale_id, receipt_no, customer_name, payment_date, amount, payment_method, notes)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(existingSale.id, normReceipt || existingSale.receipt_no, customer_name || existingSale.customer_name, todayStr, paidDelta, payment_method || existingSale.payment_method || '', autoTag);
+      }
+    }
 
     replaceSaleItems(parseInt(id, 10), lineItems);
     const updated = attachSaleLineItems(db.prepare('SELECT * FROM sales WHERE id = ?').get(id));
@@ -6109,11 +6132,14 @@ app.post('/api/hikvision/test', async (req, res) => {
     const saved = hikvisionService.getHikConfig(db);
     const b = req.body || {};
     const cfg = {
-      ip: String(b.ip || saved.ip || '').trim(),
+      ip: hikvisionService.sanitizeDeviceIp(b.ip || saved.ip || ''),
       user: String(b.user || saved.user || 'admin').trim(),
       pass: (b.pass && String(b.pass).trim() !== '' && b.pass !== '********') ? String(b.pass) : saved.pass
     };
     const info = await hikvisionService.testConnection(cfg);
+    if (info && info.ok && cfg.ip && cfg.pass) {
+      hikvisionService.saveHikConfig(db, { ip: cfg.ip, user: cfg.user, pass: cfg.pass });
+    }
     res.json(info);
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
