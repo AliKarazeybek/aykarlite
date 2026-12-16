@@ -114,12 +114,71 @@ function launchBrowser(targetUrl) {
   child.unref();
 }
 
+function syncRemoteDesktopShortcut(remoteUrl) {
+  return new Promise((resolve) => {
+    try {
+      const target = `${remoteUrl.replace(/\/+$/, '')}/api/system/brand-shortcut`;
+      const client = target.startsWith('https://') ? require('https') : http;
+      const req = client.get(target, { timeout: 3000 }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return resolve(false);
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => {
+          body += c;
+          if (body.length > 2 * 1024 * 1024) { req.destroy(); resolve(false); }
+        });
+        res.on('end', () => {
+          try {
+            const data = JSON.parse(body);
+            if (!data || !data.ok || !data.brandHash) return resolve(false);
+            const hashFile = path.join(APP_DIR, '.remote_brand_hash');
+            const prevHash = fs.existsSync(hashFile) ? fs.readFileSync(hashFile, 'utf8').trim() : '';
+            if (prevHash === data.brandHash) return resolve(true);
+
+            let iconPath = path.join(APP_DIR, 'app_icon_aykar.ico');
+            if (data.iconBase64) {
+              const customIco = path.join(APP_DIR, 'app_icon_custom.ico');
+              fs.writeFileSync(customIco, Buffer.from(data.iconBase64, 'base64'));
+              iconPath = customIco;
+            } else if (!fs.existsSync(iconPath)) {
+              iconPath = path.join(APP_DIR, 'app_icon_white_v4.ico');
+            }
+
+            const psScript = path.join(APP_DIR, 'update_desktop_shortcut.ps1');
+            if (fs.existsSync(psScript)) {
+              spawnSync('powershell.exe', [
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psScript,
+                '-StoreName', String(data.storeName || 'AykarLite'),
+                '-IconPath', iconPath,
+                '-AppDir', APP_DIR,
+                '-NodeExe', process.execPath
+              ], { cwd: APP_DIR, windowsHide: true, timeout: 10000 });
+            }
+            fs.writeFileSync(hashFile, data.brandHash, 'utf8');
+            resolve(true);
+          } catch (_) {
+            resolve(false);
+          }
+        });
+      });
+      req.on('timeout', () => { req.destroy(); resolve(false); });
+      req.on('error', () => resolve(false));
+    } catch (_) {
+      resolve(false);
+    }
+  });
+}
+
 async function main() {
   if (focusExistingWindow()) return;
 
   const remoteUrl = getRemoteUrl();
   if (remoteUrl) {
     launchBrowser(remoteUrl);
+    await syncRemoteDesktopShortcut(remoteUrl);
     return;
   }
 

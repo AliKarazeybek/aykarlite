@@ -1058,6 +1058,33 @@ app.post('/api/local/copy-pdf', async (req, res) => {
   }
 });
 
+// Expose store name + custom desktop .ico so remote PCs auto-sync their desktop shortcut
+app.get('/api/system/brand-shortcut', (req, res) => {
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
+    const storeName = (row && row.value ? String(row.value).trim() : '') || 'AykarLite';
+    const customIco = path.join(__dirname, 'app_icon_custom.ico');
+    let iconBuf = null;
+    if (fs.existsSync(customIco)) {
+      iconBuf = fs.readFileSync(customIco);
+    }
+    const brandHash = require('node:crypto')
+      .createHash('sha1')
+      .update(storeName)
+      .update('|')
+      .update(iconBuf || '')
+      .digest('hex');
+    res.json({
+      ok: true,
+      storeName,
+      iconBase64: iconBuf ? iconBuf.toString('base64') : '',
+      brandHash
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // Manager / Assistant Override PIN Endpoints (Host PC sets PIN; remote PCs never see the PIN value)
 app.get('/api/security/pin-status', (req, res) => {
   res.json({
