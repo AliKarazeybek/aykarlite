@@ -12211,7 +12211,14 @@ async function copyFormPdfToWhatsApp(endpoint, onDone) {
       const data = await resp.json();
       if (!resp.ok || !data.success) throw new Error(data.error || 'PDF error');
       setProgress(95);
-      if (data.downloadUrl) window.open(data.downloadUrl, '_blank');
+      if (data.downloadUrl) {
+        const a = document.createElement('a');
+        a.href = data.downloadUrl;
+        a.download = data.fileName || 'document.pdf';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
       setProgress(100);
       if (typeof onDone === 'function') onDone();
       if (data.copiedToClipboard) {

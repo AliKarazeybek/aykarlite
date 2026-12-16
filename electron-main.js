@@ -70,7 +70,32 @@ function loadAppNativeIcon() {
   return getAppIconPath();
 }
 
+function resolveRemoteBaseUrl() {
+  try {
+    const arg = (process.argv || []).find(a => /^--remote=/i.test(String(a || '')));
+    let raw = arg ? String(arg).slice('--remote='.length).trim() : String(process.env.AYKAR_REMOTE_URL || '').trim();
+    if (!raw) {
+      const cfgFile = path.join(app.getPath('userData'), 'remote_url.txt');
+      if (fs.existsSync(cfgFile)) raw = fs.readFileSync(cfgFile, 'utf8').trim();
+    }
+    if (!raw) return '';
+    if (!/^https?:\/\//i.test(raw)) raw = `http://${raw}`;
+    return raw.replace(/\/+$/, '');
+  } catch (_) {
+    return '';
+  }
+}
+
+function getServerBaseUrl() {
+  return resolveRemoteBaseUrl() || 'http://127.0.0.1:5000';
+}
+
 function ensureServerRunning(callback) {
+  if (resolveRemoteBaseUrl()) {
+    // Remote Client Mode: connect to the store's Main Terminal PC without starting a local server
+    callback();
+    return;
+  }
   let done = false;
   const finish = (ok) => {
     if (done) return;
@@ -138,7 +163,7 @@ function spawnServerAndRetry(callback) {
 
 let lastSyncedBrandKey = '';
 function updateWindowTitle() {
-  http.get('http://127.0.0.1:5000/api/settings', res => {
+  http.get(`${getServerBaseUrl()}/api/settings`, res => {
     let data = '';
     res.on('data', chunk => data += chunk);
     res.on('end', () => {
@@ -234,7 +259,7 @@ ipcMain.handle('save-pdf', async (event, options = {}) => {
 
     const fullUrl = urlPath.startsWith('http')
       ? urlPath
-      : `http://127.0.0.1:5000${urlPath}`;
+      : `${getServerBaseUrl()}${urlPath}`;
 
     await pdfWin.loadURL(fullUrl);
     // Allow CSS layout & fonts to settle cleanly
@@ -345,15 +370,21 @@ function createWindow() {
   }, 900);
 
   let loadRetryTimer = null;
+  const baseUrl = getServerBaseUrl();
+  const isRemoteMode = Boolean(resolveRemoteBaseUrl());
   const loadApp = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.loadURL('http://127.0.0.1:5000/#/');
+    mainWindow.loadURL(`${baseUrl}/#/`);
   };
 
   mainWindow.webContents.on('did-fail-load', (_e, _code, _desc, url) => {
-    if (!url || !String(url).includes('127.0.0.1:5000')) return;
-    console.log('[Electron] Load failed, ensuring server is running and retrying...');
+    if (!url || !String(url).includes(baseUrl.replace(/^https?:\/\//i, ''))) return;
     if (loadRetryTimer) clearTimeout(loadRetryTimer);
+    if (isRemoteMode) {
+      loadRetryTimer = setTimeout(loadApp, 2500);
+      return;
+    }
+    console.log('[Electron] Load failed, ensuring server is running and retrying...');
     loadRetryTimer = setTimeout(() => {
       ensureServerRunning(loadApp);
     }, 220);
