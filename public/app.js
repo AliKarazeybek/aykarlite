@@ -242,6 +242,14 @@ const translations = {
     col_unit_price_short: "Birim Fiyat (₦)",
     col_item_location: "Nereden / Depo",
     ph_sale_entry_location: "Depo / Yer...",
+    lbl_extra_payment: "+ Ek Ödeme / Bakiye Tahsilatı (₦)",
+    btn_pay_full_balance: "Bakiyeyi Kapat",
+    att_ov_pin_hint: "Bu işlem sadece Ana Terminal PC'den ve Manager PIN ile kaydedilir; Audit Log'a işlenir.",
+    att_ov_start: "Başlangıç Tarihi *",
+    att_ov_end: "Bitiş Tarihi *",
+    att_ov_status: "Durum *",
+    att_ov_note: "Mazeret / Görev Notu",
+    att_ov_note_ph: "Örn: Lokogoma kurulum devamı, Pazar çalıştı Çarşamba izinli...",
     nav_grp_sales: "Satış & CRM",
     nav_grp_ops: "Operasyon",
     nav_grp_finance: "Finans",
@@ -1061,6 +1069,14 @@ const translations = {
     col_unit_price_short: "Unit Price (₦)",
     col_item_location: "Source / Location",
     ph_sale_entry_location: "Location / Source...",
+    lbl_extra_payment: "+ Extra Payment / Balance Collected (₦)",
+    btn_pay_full_balance: "Pay Full Balance",
+    att_ov_pin_hint: "Authorized on Main Terminal PC with Manager PIN; recorded in Audit Log.",
+    att_ov_start: "Start Date *",
+    att_ov_end: "End Date *",
+    att_ov_status: "Status *",
+    att_ov_note: "Excuse / Duty Note",
+    att_ov_note_ph: "e.g. Leftover installation at customer house, Sunday rotation Day Off...",
     nav_grp_sales: "Sales & CRM",
     nav_grp_ops: "Operations",
     nav_grp_finance: "Finance",
@@ -3780,9 +3796,58 @@ async function savePdfWithProgress(pdfOptions) {
   });
 }
 
+function getFormDirtySnapshot(form) {
+  const parts = [];
+  form.querySelectorAll('input, select, textarea').forEach((el) => {
+    if (el.type === 'button' || el.type === 'submit' || el.type === 'reset') return;
+    if (el.type === 'checkbox' || el.type === 'radio') parts.push(`${el.id || el.name}:${el.checked}`);
+    else parts.push(`${el.id || el.name}:${el.value}`);
+  });
+  form.querySelectorAll('img').forEach((img, idx) => {
+    parts.push(`img${idx}:${(img.src || '').slice(0, 80)}`);
+  });
+  return parts.join('|');
+}
+
+function updateGenericFormSaveState(form) {
+  const btn = form.querySelector('button[type="submit"], input[type="submit"]');
+  if (!btn || form.dataset.submitting === '1') return;
+  const base = form.dataset.dirtyBaseline || '';
+  const dirty = Boolean(base) && getFormDirtySnapshot(form) !== base;
+  btn.disabled = !dirty;
+  btn.style.opacity = dirty ? '' : '0.45';
+  btn.style.cursor = dirty ? '' : 'not-allowed';
+}
+
+function armGenericModalDirtyGuard(modalEl) {
+  if (!modalEl) return;
+  const skipIds = new Set(['modal-sale', 'modal-app-dialog', 'modal-manager-pin', 'modal-hikvision-settings', 'modal-result-feedback', 'modal-download-progress']);
+  if (skipIds.has(modalEl.id)) return;
+  const form = modalEl.querySelector('form');
+  if (!form) return;
+  if (!form._genericDirtyBound) {
+    form._genericDirtyBound = true;
+    const refresh = () => updateGenericFormSaveState(form);
+    form.addEventListener('input', refresh);
+    form.addEventListener('change', refresh);
+    form.addEventListener('click', (ev) => {
+      if (ev.target && ev.target.closest('button:not([type="submit"])')) {
+        setTimeout(refresh, 40);
+      }
+    });
+  }
+  setTimeout(() => {
+    form.dataset.dirtyBaseline = getFormDirtySnapshot(form);
+    updateGenericFormSaveState(form);
+  }, 60);
+}
+
 function openModal(id) {
   const el = document.getElementById(id);
-  if (el) el.classList.add('active');
+  if (el) {
+    el.classList.add('active');
+    armGenericModalDirtyGuard(el);
+  }
   if (id === 'modal-tasks') {
     const btn = document.getElementById('btn-open-tasks');
     if (btn) btn.classList.add('active');
@@ -5001,6 +5066,7 @@ function getSaleModalSnapshot() {
     builder: typeof saleBuilderItems !== 'undefined' ? saleBuilderItems : [],
     total: document.getElementById('sale-total')?.value || '',
     paid: document.getElementById('sale-paid')?.value || '',
+    extraPaid: document.getElementById('sale-extra-paid')?.value || '',
     payment: document.getElementById('sale-payment-method')?.value || '',
     staff: document.getElementById('sale-staff')?.value || '',
     status: document.getElementById('sale-status')?.value || '',
@@ -5013,19 +5079,17 @@ function updateSaleSaveButtonState() {
   if (!btn) return;
   const isEdit = !!(document.getElementById('sale-id')?.value);
   const t = (typeof translations !== 'undefined' && translations[currentLang]) ? translations[currentLang] : {};
-  if (!isEdit) {
-    btn.textContent = t.btn_save_sync || (currentLang === 'tr' ? 'Kaydet ve Senkronize Et' : 'Save & Sync Live');
-    btn.setAttribute('data-i18n', 'btn_save_sync');
-    return;
-  }
   const dirty = Boolean(saleModalBaseline) && getSaleModalSnapshot() !== saleModalBaseline;
-  if (dirty) {
+  if (isEdit && dirty) {
     btn.textContent = t.btn_update_sale || (currentLang === 'tr' ? 'Güncelle' : 'Update');
     btn.setAttribute('data-i18n', 'btn_update_sale');
   } else {
     btn.textContent = t.btn_save_sync || (currentLang === 'tr' ? 'Kaydet ve Senkronize Et' : 'Save & Sync Live');
     btn.setAttribute('data-i18n', 'btn_save_sync');
   }
+  btn.disabled = !dirty;
+  btn.style.opacity = dirty ? '' : '0.45';
+  btn.style.cursor = dirty ? '' : 'not-allowed';
 }
 
 function armSaleModalBaseline() {
@@ -5071,6 +5135,13 @@ async function openNewSaleModal() {
   if (dateEl) dateEl.value = typeof getTodayDateStr === 'function' ? getTodayDateStr() : '';
   const stEl = document.getElementById('sale-status');
   if (stEl) stEl.value = '';
+  window._saleBasePaid = 0;
+  const paidResetEl = document.getElementById('sale-paid');
+  if (paidResetEl) { paidResetEl.readOnly = false; paidResetEl.style.opacity = ''; }
+  const extraResetEl = document.getElementById('sale-extra-paid');
+  if (extraResetEl) extraResetEl.value = '';
+  const extraWrapReset = document.getElementById('sale-extra-pay-wrap');
+  if (extraWrapReset) extraWrapReset.style.display = 'none';
   const staffEl = document.getElementById('sale-staff');
   if (staffEl) {
     if (userProfile.name && Array.from(staffEl.options).some(o => o.value === userProfile.name)) {
@@ -5137,7 +5208,16 @@ function editSale(id) {
     renderSaleItemRowsFromString(sale.items || '');
   }
   document.getElementById('sale-total').value = formatMoneyInput(sale.total_amount);
-  document.getElementById('sale-paid').value = formatMoneyInput(sale.paid_amount);
+  window._saleBasePaid = Math.max(0, parseFloat(sale.paid_amount) || 0);
+  const paidEditEl = document.getElementById('sale-paid');
+  if (paidEditEl) {
+    paidEditEl.value = formatMoneyInput(window._saleBasePaid);
+    paidEditEl.readOnly = true;
+    paidEditEl.style.opacity = '0.82';
+  }
+  const extraEditEl = document.getElementById('sale-extra-paid');
+  if (extraEditEl) extraEditEl.value = '';
+  calcSaleBalance();
   const pmSelect = document.getElementById('sale-payment-method');
   const savedPm = sale.payment_method || '';
   if (pmSelect) {
@@ -5250,9 +5330,35 @@ async function saveQuickBankFromSaleModal() {
 
 function calcSaleBalance() {
   const total = parseMoneyInput(document.getElementById('sale-total').value);
-  const paid = parseMoneyInput(document.getElementById('sale-paid').value);
+  const isEdit = Boolean(document.getElementById('sale-id')?.value);
+  const paidEl = document.getElementById('sale-paid');
+  const extraWrap = document.getElementById('sale-extra-pay-wrap');
+  const extraEl = document.getElementById('sale-extra-paid');
+
+  let paid = parseMoneyInput(paidEl ? paidEl.value : '0');
+  if (isEdit) {
+    const basePaid = window._saleBasePaid || 0;
+    const extraPaid = parseMoneyInput(extraEl ? extraEl.value : '0');
+    paid = basePaid + extraPaid;
+    if (paidEl) paidEl.value = paid === 0 ? '0' : formatMoneyInput(paid);
+    if (extraWrap) {
+      extraWrap.style.display = (total - basePaid) > 0 ? 'block' : 'none';
+    }
+  } else if (extraWrap) {
+    extraWrap.style.display = 'none';
+  }
+
   const bal = Math.max(0, total - paid);
   document.getElementById('sale-balance').value = bal === 0 ? '0' : formatMoneyInput(bal);
+}
+
+function fillFullExtraPayment() {
+  const total = parseMoneyInput(document.getElementById('sale-total')?.value || '0');
+  const basePaid = window._saleBasePaid || 0;
+  const due = Math.max(0, total - basePaid);
+  const extraEl = document.getElementById('sale-extra-paid');
+  if (extraEl) extraEl.value = due === 0 ? '0' : formatMoneyInput(due);
+  calcSaleBalance();
 }
 
 async function handleSaveSale(e) {
@@ -8141,11 +8247,12 @@ async function loadAuditLogs() {
     const fp = document.getElementById('audit-log-filepath');
     if (fp && data.logFile) fp.textContent = data.logFile;
     const rows = Array.isArray(data.logs) ? data.logs : [];
+    window._auditLogsCache = rows;
     if (rows.length === 0) {
       tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:16px;">${currentLang === 'tr' ? 'Henüz işlem kaydı yok.' : 'No audit logs yet.'}</td></tr>`;
       return;
     }
-    tbody.innerHTML = rows.map(r => {
+    tbody.innerHTML = rows.map((r, idx) => {
       const actColor = r.action === 'DELETE' ? '#dc2626' : (r.action === 'UPDATE' ? '#d97706' : '#059669');
       const actLabel = r.action === 'DELETE'
         ? (currentLang === 'tr' ? 'SİLDİ' : 'DELETED')
@@ -8157,7 +8264,7 @@ async function loadAuditLogs() {
         <tr>
           <td style="white-space:nowrap; color:var(--text-muted); font-size:11px;">${escapeHtml(r.created_at || '-')}</td>
           <td style="font-weight:700; color:var(--text-main); white-space:nowrap;">${srcBadge}${escapeHtml(r.actor_name || '-')}</td>
-          <td style="font-weight:800; color:${actColor}; white-space:nowrap;">● ${actLabel}</td>
+          <td onclick="openAuditDetailModal(${idx})" title="${currentLang === 'tr' ? 'Öncesi / Sonrası detayını görmek için tıklayın' : 'Click to inspect Before / After details'}" style="font-weight:800; color:${actColor}; white-space:nowrap; cursor:pointer;">● ${actLabel}</td>
           <td style="font-weight:600; color:var(--text-main); white-space:nowrap;">${escapeHtml(r.module || '-')}</td>
           <td style="color:var(--text-muted); word-break:break-word;">${escapeHtml(r.summary || '-')}</td>
         </tr>
@@ -8166,6 +8273,66 @@ async function loadAuditLogs() {
   } catch (e) {
     console.error('loadAuditLogs error:', e);
   }
+}
+
+function openAuditDetailModal(idx) {
+  const row = (window._auditLogsCache || [])[idx];
+  if (!row) return;
+  const isTr = currentLang === 'tr';
+  let overlay = document.getElementById('modal-audit-detail');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'modal-audit-detail';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10055';
+    overlay.onclick = (ev) => { if (ev.target === overlay) closeModal('modal-audit-detail'); };
+    overlay.innerHTML = `
+      <div class="modal-box" style="max-width: 640px; width: 92vw;">
+        <div class="modal-header">
+          <div class="modal-title" id="audit-det-title"></div>
+          <button type="button" class="modal-close" onclick="closeModal('modal-audit-detail')">&times;</button>
+        </div>
+        <div class="modal-body" id="audit-det-body" style="max-height: 68vh; overflow-y: auto;"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn-primary" onclick="closeModal('modal-audit-detail')">${isTr ? 'Kapat' : 'Close'}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+  }
+  let parsed = null;
+  try { parsed = row.details_json ? JSON.parse(row.details_json) : null; } catch (_) {}
+  const changes = (parsed && Array.isArray(parsed.changes)) ? parsed.changes : [];
+  const titleEl = document.getElementById('audit-det-title');
+  const bodyEl = document.getElementById('audit-det-body');
+  if (titleEl) {
+    titleEl.textContent = `${row.module || 'Audit'} — ${row.action || ''}`;
+  }
+  if (bodyEl) {
+    const metaHtml = `
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; background:var(--bg-main); padding:10px 12px; border-radius:8px; border:1px solid var(--border-color); margin-bottom:12px; font-size:12px;">
+        <div><span style="color:var(--text-muted);">${isTr ? 'İşlemi Yapan:' : 'Performed By:'}</span> <b>${escapeHtml(row.actor_name || '-')}</b></div>
+        <div><span style="color:var(--text-muted);">${isTr ? 'Tarih / Saat:' : 'Date / Time:'}</span> <b>${escapeHtml(row.created_at || '-')}</b></div>
+        <div style="grid-column:1 / -1;"><span style="color:var(--text-muted);">${isTr ? 'Özet:' : 'Summary:'}</span> <b>${escapeHtml(row.summary || '-')}</b></div>
+      </div>`;
+    const tableHtml = changes.length
+      ? `<table class="data-table" style="font-size:12px;">
+          <thead><tr>
+            <th>${isTr ? 'ALAN' : 'FIELD'}</th>
+            <th>${isTr ? 'ÖNCESİ' : 'BEFORE'}</th>
+            <th>${isTr ? 'SONRASI' : 'AFTER'}</th>
+          </tr></thead>
+          <tbody>${changes.map(c => `
+            <tr>
+              <td style="font-weight:700;">${escapeHtml(c.field || '')}</td>
+              <td style="color:#dc2626; word-break:break-word;">${escapeHtml(c.from ?? '-')}</td>
+              <td style="color:#10b981; font-weight:700; word-break:break-word;">${escapeHtml(c.to ?? '-')}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`
+      : `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:12px;">${isTr ? 'Bu eski kayıt için alan bazlı öncesi/sonrası detayı bulunmuyor.' : 'No field-level before/after diff recorded for this older entry.'}</div>`;
+    bodyEl.innerHTML = metaHtml + tableHtml;
+  }
+  openModal('modal-audit-detail');
 }
 
 async function loadManagerPinStatus() {
@@ -11525,7 +11692,7 @@ function syncSaleItemRowsToHidden(recalcTotal = false) {
     const isEdit = !!(document.getElementById('sale-id')?.value);
     // New sale: total follows lines (0 price rows add nothing).
     // Edit: only auto-recalc when every line has price > 0 (protects legacy name-only rows).
-    const canRecalc = !isEdit || saleBuilderItems.every((it) => (Number(it.price) || 0) > 0);
+    const canRecalc = !isEdit || saleBuilderItems.some((it) => (Number(it.price) || 0) > 0);
     if (canRecalc) {
       const totalEl = document.getElementById('sale-total');
       if (totalEl) {
@@ -11728,7 +11895,7 @@ function startNewYearSnow() {
   const cores = navigator.hardwareConcurrency || 4;
   const memGB = navigator.deviceMemory || 4;
   const lowEnd = cores <= 4 || memGB <= 8;
-  const targetFps = lowEnd ? 28 : 36;
+  const targetFps = lowEnd ? 18 : 24;
   const frameBudget = 1 / targetFps;
 
   const resize = () => {
@@ -11768,8 +11935,8 @@ function startNewYearSnow() {
   };
 
   const count = lowEnd
-    ? Math.max(48, Math.min(75, Math.round(viewW / 20)))
-    : Math.max(65, Math.min(105, Math.round(viewW / 14)));
+    ? Math.max(24, Math.min(36, Math.round(viewW / 40)))
+    : Math.max(30, Math.min(48, Math.round(viewW / 32)));
   for (let i = 0; i < count; i++) flakes.push(resetFlake({}, true));
 
   let running = true;
@@ -11779,6 +11946,7 @@ function startNewYearSnow() {
   const draw = (ts) => {
     if (!running) return;
     requestAnimationFrame(draw);
+    if (document.querySelector('.modal-overlay.active')) return;
     if (!lastTs) lastTs = ts;
     const dt = Math.min(0.05, (ts - lastTs) / 1000);
     lastTs = ts;
@@ -12263,10 +12431,10 @@ function removeReservationItemRow(idx) {
 
 function compressReservationImage(file, maxDim = 900) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
         let w = img.width;
         let h = img.height;
         if (w > maxDim || h > maxDim) {
@@ -12281,12 +12449,17 @@ function compressReservationImage(file, maxDim = 900) {
         ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
         resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.onerror = () => reject(new Error('Invalid image'));
-      img.src = reader.result;
+      } catch (e) {
+        reject(e);
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
     };
-    reader.onerror = () => reject(new Error('Failed to read file'));
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      reject(new Error('Invalid image'));
+    };
+    img.src = objUrl;
   });
 }
 
@@ -13081,12 +13254,17 @@ async function loadAttendance() {
   }
 }
 
-function renderAttendanceStatusBadge(st) {
+function renderAttendanceStatusBadge(st, note = '') {
   const isTr = currentLang === 'tr';
+  const noteHtml = note ? ` <span title="${escapeHtml(note)}" style="font-size:10.5px; color:var(--text-muted); font-weight:600;">(${escapeHtml(note.slice(0, 22))}${note.length > 22 ? '…' : ''})</span>` : '';
   if (st === 'ON_TIME') return `<span style="color:#059669; font-weight:800;">● ${isTr ? 'Zamanında' : 'On Time'}</span>`;
   if (st === 'LATE') return `<span style="color:#d97706; font-weight:800;">⏰ ${isTr ? 'Geç Kaldı' : 'Late'}</span>`;
   if (st === 'NO_OUT') return `<span style="color:#0284c7; font-weight:800;">● ${isTr ? 'Çıkış Yok' : 'No Out'}</span>`;
-  if (st === 'DAY_OFF') return `<span style="color:#0284c7; font-weight:800;">🏖️ ${isTr ? 'İzinli' : 'Day Off'}</span>`;
+  if (st === 'DAY_OFF') return `<span style="color:#0284c7; font-weight:800;">🏖️ ${isTr ? 'İzinli' : 'Day Off'}</span>${noteHtml}`;
+  if (st === 'OFFICIAL_DUTY') return `<span style="color:#10b981; font-weight:800;">🛠️ ${isTr ? 'Dış Görev' : 'Official Duty'}</span>${noteHtml}`;
+  if (st === 'ANNUAL_LEAVE') return `<span style="color:#6366f1; font-weight:800;">✈️ ${isTr ? 'Yıllık İzin' : 'Annual Leave'}</span>${noteHtml}`;
+  if (st === 'SICK_LEAVE') return `<span style="color:#8b5cf6; font-weight:800;">🏥 ${isTr ? 'Raporlu' : 'Sick Leave'}</span>${noteHtml}`;
+  if (st === 'EXCUSED') return `<span style="color:#0ea5e9; font-weight:800;">✓ ${isTr ? 'Mazeretli' : 'Excused'}</span>${noteHtml}`;
   return `<span style="color:#dc2626; font-weight:800;">✕ ${isTr ? 'Gelmedi' : 'Absent'}</span>`;
 }
 
@@ -13131,7 +13309,7 @@ function renderAttendanceTable() {
             : '<span style="color:var(--text-muted); font-size:11px;">-</span>';
           return `<tr>
           <td style="text-align:center; font-weight:700; color:var(--text-muted);">${escapeHtml(r.empNo)}</td>
-          <td style="font-weight:800;"><div style="display:flex; align-items:center; gap:8px;">${avatarHtml}<span>${escapeHtml(r.name)}</span></div></td>
+          <td style="font-weight:800;"><div onclick="openAttendanceOverrideModal(${Number(r.staffId || 0)}, '${escapeHtml(r.empNo)}', '${encName}')" title="${isTr ? 'Mazeret / İzin / Dış Görev eklemek için tıklayın' : 'Click to set Day Off / Leave / Field Duty'}" style="display:flex; align-items:center; gap:8px; cursor:pointer;">${avatarHtml}<span>${escapeHtml(r.name)}</span></div></td>
           <td style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(r.role || '-')}</td>
           <td style="text-align:center;">${r.workDays}</td>
           <td style="text-align:center; font-weight:700; color:#059669;">${r.presentDays}</td>
@@ -13147,6 +13325,18 @@ function renderAttendanceTable() {
     return;
   }
 
+  const dailyToggleBtn = document.getElementById('att-daily-toggle');
+  if (dailyToggleBtn) {
+    if (activeAttendanceTab === 'daily') {
+      dailyToggleBtn.style.display = 'inline-flex';
+      dailyToggleBtn.textContent = window._attDailyShowAll
+        ? (isTr ? '📅 Sadece Bugün' : '📅 Today Only')
+        : (isTr ? '📋 Tüm Dönem' : '📋 All Days');
+    } else {
+      dailyToggleBtn.style.display = 'none';
+    }
+  }
+
   if (activeAttendanceTab === 'daily' || activeAttendanceTab === 'exceptions') {
     const allList = activeAttendanceTab === 'daily' ? (cachedAttendanceData.daily || []) : (cachedAttendanceData.exceptions || []);
     const eEl = document.getElementById('att-end-date');
@@ -13158,12 +13348,9 @@ function renderAttendanceTable() {
     const list = (activeAttendanceTab === 'daily' && !showAllDaily)
       ? allList.filter(d => d.date === targetDay)
       : allList;
-    const toggleBtn = activeAttendanceTab === 'daily'
-      ? `<button type="button" class="btn-secondary" onclick="window._attDailyShowAll=!window._attDailyShowAll; renderAttendanceTable();" style="padding:2px 8px; font-size:10.5px; margin-left:6px;">${showAllDaily ? (isTr ? 'Sadece Bugün' : 'Today Only') : (isTr ? 'Tüm Dönem' : 'All Days')}</button>`
-      : '';
     thead.innerHTML = `<tr>
-      <th style="width:185px;">${isTr ? 'TARİH' : 'DATE'}${toggleBtn}</th>
-      <th style="width:65px; text-align:center;">ID</th>
+      <th style="width:105px;">${isTr ? 'TARİH' : 'DATE'}</th>
+      <th style="width:55px; text-align:center;">ID</th>
       <th>${isTr ? 'PERSONEL' : 'STAFF NAME'}</th>
       <th style="text-align:center;">${isTr ? 'İLK GİRİŞ' : 'FIRST IN'}</th>
       <th style="text-align:center;">${isTr ? 'SON ÇIKIŞ' : 'LAST OUT'}</th>
@@ -13172,16 +13359,24 @@ function renderAttendanceTable() {
       <th>${isTr ? 'DURUM' : 'STATUS'}</th>
     </tr>`;
     tbody.innerHTML = list.length
-      ? list.map(d => `<tr>
-          <td style="font-weight:700;">${escapeHtml(d.date)}</td>
+      ? list.map(d => {
+          const initial = escapeHtml((String(d.name || '?').trim()[0] || '?').toUpperCase());
+          const avatarHtml = d.avatar
+            ? `<img src="${escapeHtml(d.avatar)}" alt="" style="width:24px; height:24px; border-radius:50%; object-fit:cover; border:1px solid rgba(148,163,184,0.35); flex-shrink:0;">`
+            : `<span style="width:24px; height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; font-size:10.5px; font-weight:800; background:rgba(59,130,246,0.16); color:#60a5fa; border:1px solid rgba(59,130,246,0.3); flex-shrink:0;">${initial}</span>`;
+          const encName = encodeURIComponent(d.name || '');
+          const encNote = encodeURIComponent(d.overrideNote || '');
+          return `<tr>
+          <td style="font-weight:700; white-space:nowrap;">${escapeHtml(d.date)}</td>
           <td style="text-align:center; color:var(--text-muted);">${escapeHtml(d.empNo)}</td>
-          <td style="font-weight:700;">${escapeHtml(d.name)}</td>
+          <td style="font-weight:700;"><div onclick="openAttendanceOverrideModal(${Number(d.staffId || 0)}, '${escapeHtml(d.empNo)}', '${encName}', '${escapeHtml(d.date)}', '${escapeHtml(d.status)}', '${encNote}')" title="${isTr ? 'Mazeret / İzin / Dış Görev eklemek için tıklayın' : 'Click to set Day Off / Leave / Field Duty'}" style="display:flex; align-items:center; gap:8px; cursor:pointer;">${avatarHtml}<span>${escapeHtml(d.name)}</span></div></td>
           <td style="text-align:center; font-weight:700;">${escapeHtml(d.firstIn)}</td>
           <td style="text-align:center;">${escapeHtml(d.lastOut)}</td>
           <td style="text-align:center;">${d.workHours ? `${d.workHours} ${isTr ? 's' : 'h'}` : '-'}</td>
           <td style="text-align:center; color:${d.lateMins > 0 ? '#d97706' : 'var(--text-muted)'}; font-weight:700;">${d.lateMins > 0 ? `${d.lateMins} ${isTr ? 'dk' : 'min'}` : '-'}</td>
-          <td>${renderAttendanceStatusBadge(d.status)}</td>
-        </tr>`).join('')
+          <td>${renderAttendanceStatusBadge(d.status, d.overrideNote || '')}</td>
+        </tr>`;
+        }).join('')
       : `<tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text-muted);">${isTr ? 'Kayıt bulunamadı.' : 'No records found.'}</td></tr>`;
     return;
   }
@@ -13227,6 +13422,82 @@ async function syncAttendanceFromDevice() {
     showToast((isTr ? 'Cihaz bağlantı hatası: ' : 'Sync error: ') + err.message, 'error');
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curStatus = '', encNote = '') {
+  const isTr = currentLang === 'tr';
+  const name = decodeURIComponent(encName || '');
+  const note = decodeURIComponent(encNote || '');
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const dVal = dateIso || document.getElementById('att-end-date')?.value || todayIso;
+
+  document.getElementById('att-ov-staff-id').value = staffId || '';
+  document.getElementById('att-ov-emp-no').value = empNo || '';
+  document.getElementById('att-ov-staff-name').value = name;
+  document.getElementById('att-ov-title').textContent = isTr
+    ? `${name} — Mazeret / İzin / Dış Görev`
+    : `${name} — Leave / Field Duty / Excuse`;
+  document.getElementById('att-ov-start').value = dVal;
+  document.getElementById('att-ov-end').value = dVal;
+  const ovSel = document.getElementById('att-ov-status');
+  if (ovSel) {
+    const opts = isTr
+      ? [
+          ['OFFICIAL_DUTY', 'Dış Görev / Müşteri Evi İşi'],
+          ['DAY_OFF', 'Haftalık İzin (Day Off)'],
+          ['ANNUAL_LEAVE', 'Yıllık İzin'],
+          ['SICK_LEAVE', 'Hastalık / Raporlu'],
+          ['EXCUSED', 'Mazeretli (Geç Kalma / Devamsızlık Affı)'],
+          ['AUTO', 'Otomatik Cihaz Takibine Dön']
+        ]
+      : [
+          ['OFFICIAL_DUTY', 'Official Duty / Field Work'],
+          ['DAY_OFF', 'Day Off (Weekly Rest)'],
+          ['ANNUAL_LEAVE', 'Annual Leave'],
+          ['SICK_LEAVE', 'Sick Leave'],
+          ['EXCUSED', 'Excused (Late / Absence Waived)'],
+          ['AUTO', 'Reset to Auto Device Tracking']
+        ];
+    ovSel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  }
+  const validOpts = ['OFFICIAL_DUTY', 'DAY_OFF', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'AUTO'];
+  document.getElementById('att-ov-status').value = validOpts.includes(curStatus) ? curStatus : 'DAY_OFF';
+  document.getElementById('att-ov-note').value = note;
+  openModal('modal-attendance-override');
+}
+
+async function handleSaveAttendanceOverride(e) {
+  e.preventDefault();
+  const isTr = currentLang === 'tr';
+  const payload = {
+    staffId: document.getElementById('att-ov-staff-id').value,
+    empNo: document.getElementById('att-ov-emp-no').value,
+    staffName: document.getElementById('att-ov-staff-name').value,
+    startDate: document.getElementById('att-ov-start').value,
+    endDate: document.getElementById('att-ov-end').value,
+    status: document.getElementById('att-ov-status').value,
+    note: document.getElementById('att-ov-note').value.trim()
+  };
+  try {
+    const res = await fetch('/api/attendance/override', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+    closeModal('modal-attendance-override');
+    showResultModal({
+      status: 'success',
+      title: isTr ? 'Kaydedildi' : 'Saved',
+      message: isTr ? `${payload.staffName} için ${d.count} gün güncellendi.` : `Updated ${d.count} day(s) for ${payload.staffName}.`
+    });
+    loadAttendance();
+  } catch (err) {
+    showResultModal({ status: 'error', title: isTr ? 'Hata' : 'Error', message: err.message, autoCloseMs: 0 });
   }
 }
 

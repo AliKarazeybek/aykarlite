@@ -1464,8 +1464,7 @@ body {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background-color: rgba(15, 23, 42, 0.6);
-  backdrop-filter: blur(4px);
+  background-color: rgba(15, 23, 42, 0.72);
   display: none;
   align-items: center;
   justify-content: center;
@@ -1626,8 +1625,7 @@ body {
   display: none !important;
   align-items: center;
   justify-content: center;
-  background: rgba(2, 6, 23, 0.55);
-  backdrop-filter: blur(4px);
+  background: rgba(2, 6, 23, 0.72);
   z-index: 12000 !important;
 }
 .result-feedback-overlay.active {
@@ -1807,8 +1805,7 @@ body {
   display: none !important;
   align-items: center;
   justify-content: center;
-  background: rgba(2, 6, 23, 0.55);
-  backdrop-filter: blur(4px);
+  background: rgba(2, 6, 23, 0.72);
   z-index: 12010 !important;
 }
 .download-progress-overlay.active {
@@ -1943,7 +1940,7 @@ body {
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-  z-index: 9999;
+  z-index: 99999;
   pointer-events: none;
 }
 

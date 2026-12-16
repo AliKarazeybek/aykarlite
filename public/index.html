@@ -2167,6 +2167,7 @@
             <button type="button" class="btn-secondary att-subtab-btn" id="att-tab-daily" onclick="switchAttendanceTab('daily')" style="padding: 6px 13px; font-size: 12px; font-weight: 700;">📅 <span data-i18n="att_tab_daily">Günlük Giriş / Çıkış</span></button>
             <button type="button" class="btn-secondary att-subtab-btn" id="att-tab-exceptions" onclick="switchAttendanceTab('exceptions')" style="padding: 6px 13px; font-size: 12px; font-weight: 700;">⚠️ <span data-i18n="att_tab_exceptions">Geç &amp; Devamsızlık</span></button>
             <button type="button" class="btn-secondary att-subtab-btn" id="att-tab-raw" onclick="switchAttendanceTab('raw')" style="padding: 6px 13px; font-size: 12px; font-weight: 700;">🕒 <span data-i18n="att_tab_raw">Ham Okumalar</span></button>
+            <button type="button" class="btn-secondary" id="att-daily-toggle" onclick="window._attDailyShowAll=!window._attDailyShowAll; renderAttendanceTable();" style="display:none; margin-left:auto; padding: 5px 11px; font-size: 11.5px; font-weight: 700;"></button>
           </div>
 
           <div style="overflow-x: auto;">
@@ -2366,6 +2367,15 @@
               <div>
                 <label class="form-label" data-i18n="lbl_remaining_balance">Kalan Bakiye (₦)</label>
                 <input type="text" id="sale-balance" class="form-input" readonly style="color: var(--accent-red); font-weight: 700;" autocomplete="off">
+              </div>
+            </div>
+            <div class="form-group full" id="sale-extra-pay-wrap" style="display: none; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 8px; padding: 8px 10px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                <label class="form-label" for="sale-extra-paid" style="margin: 0; color: #10b981; font-weight: 700;" data-i18n="lbl_extra_payment">+ Ek Ödeme / Bakiye Tahsilatı (₦)</label>
+                <div style="display: flex; align-items: center; gap: 6px; flex: 1; max-width: 340px;">
+                  <input type="text" inputmode="numeric" id="sale-extra-paid" class="form-input money-input" placeholder="0" autocomplete="off" oninput="calcSaleBalance()" style="font-weight: 700;">
+                  <button type="button" class="btn-secondary" id="btn-pay-full-balance" onclick="fillFullExtraPayment()" style="white-space: nowrap; padding: 6px 10px; font-size: 11.5px; font-weight: 700; color: #10b981; border-color: rgba(16, 185, 129, 0.45);" data-i18n="btn_pay_full_balance">Bakiyeyi Kapat</button>
+                </div>
               </div>
             </div>
             <div class="form-group">
@@ -3830,6 +3840,55 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn-secondary" onclick="closeModal('modal-hikvision-settings')" data-i18n="cancel">Vazgeç</button>
+          <button type="submit" class="btn-primary" data-i18n="save_changes">Kaydet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ATTENDANCE MANUAL OVERRIDE / EXCUSE (PIN PROTECTED) -->
+  <div class="modal-overlay" id="modal-attendance-override" style="z-index: 10048;">
+    <div class="modal-box" style="max-width: 480px; width: 92vw;">
+      <div class="modal-header">
+        <div class="modal-title" id="att-ov-title">Personel Mazeret / İzin Girişi</div>
+        <button type="button" class="modal-close" onclick="closeModal('modal-attendance-override')">&times;</button>
+      </div>
+      <form id="form-att-override" onsubmit="handleSaveAttendanceOverride(event)">
+        <input type="hidden" id="att-ov-staff-id">
+        <input type="hidden" id="att-ov-emp-no">
+        <input type="hidden" id="att-ov-staff-name">
+        <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+          <div style="font-size: 12px; color: var(--text-muted); background: var(--bg-main); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-color);">
+            🔒 <span data-i18n="att_ov_pin_hint">Bu işlem sadece Ana Terminal PC'den ve Manager PIN ile kaydedilir; Audit Log'a işlenir.</span>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+            <div class="form-group">
+              <label class="form-label" data-i18n="att_ov_start">Başlangıç Tarihi *</label>
+              <input type="date" id="att-ov-start" class="form-input" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" data-i18n="att_ov_end">Bitiş Tarihi *</label>
+              <input type="date" id="att-ov-end" class="form-input" required>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" data-i18n="att_ov_status">Durum *</label>
+            <select id="att-ov-status" class="form-select" required>
+              <option value="OFFICIAL_DUTY">Official Duty / Field Work (Dış Görev / Müşteri Evi)</option>
+              <option value="DAY_OFF">Day Off (Haftalık İzin)</option>
+              <option value="ANNUAL_LEAVE">Annual Leave (Yıllık İzin)</option>
+              <option value="SICK_LEAVE">Sick Leave (Hastalık / Rapor)</option>
+              <option value="EXCUSED">Excused (Mazeretli / Geç Kalma Affı)</option>
+              <option value="AUTO">Reset to Auto (Otomatik Cihaz Takibine Dön)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" data-i18n="att_ov_note">Mazeret / Görev Notu</label>
+            <input type="text" id="att-ov-note" class="form-input" data-i18n-placeholder="att_ov_note_ph" placeholder="Örn: Lokogoma kurulum devamı, Pazar çalıştı Çarşamba izinli..." autocomplete="off">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" onclick="closeModal('modal-attendance-override')" data-i18n="cancel">Vazgeç</button>
           <button type="submit" class="btn-primary" data-i18n="save_changes">Kaydet</button>
         </div>
       </form>

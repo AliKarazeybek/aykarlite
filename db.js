@@ -314,6 +314,7 @@ function initDatabase() {
       action TEXT NOT NULL,
       module TEXT NOT NULL,
       summary TEXT DEFAULT '',
+      details_json TEXT DEFAULT '',
       ip_address TEXT DEFAULT ''
     );
 
@@ -390,11 +391,28 @@ function initDatabase() {
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       UNIQUE(employee_no, punch_time)
     );
+
+    CREATE TABLE IF NOT EXISTS attendance_overrides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      staff_id INTEGER,
+      emp_no TEXT NOT NULL DEFAULT '',
+      staff_name TEXT NOT NULL DEFAULT '',
+      override_date TEXT NOT NULL,
+      status TEXT NOT NULL,
+      note TEXT DEFAULT '',
+      authorized_by TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(emp_no, override_date)
+    );
   `);
 
   try {
     db.exec('CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_att_punch_date ON attendance_logs(punch_date)');
+    const alCols = db.prepare('PRAGMA table_info(audit_logs)').all().map(c => c.name);
+    if (!alCols.includes('details_json')) {
+      db.exec("ALTER TABLE audit_logs ADD COLUMN details_json TEXT DEFAULT ''");
+    }
     const siCols = db.prepare('PRAGMA table_info(sale_items)').all().map(c => c.name);
     if (!siCols.includes('location')) {
       db.exec("ALTER TABLE sale_items ADD COLUMN location TEXT DEFAULT ''");

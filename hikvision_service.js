@@ -579,6 +579,7 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
   // Auto-detect weekly 10:00 rotational shift: if an employee clocks in between 09:30 and 10:30 on >= 2 Mon-Sat days in the same week
   const lateShiftWeeks = new Set();
   const weekCounts = new Map();
+
   for (const dStr of effectiveDates) {
     const dow = new Date(`${dStr}T12:00:00`).getDay();
     if (dow === 0) continue; // Sunday uses sunStartMins
@@ -624,6 +625,19 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
     if (emp) sundayWorkedSet.add(`${emp.key}|${log.punch_date}`);
   }
 
+  // Load manual manager-authorized attendance overrides for the period
+  const overrideMap = new Map();
+  try {
+    const ovRows = db.prepare(`
+      SELECT * FROM attendance_overrides
+      WHERE override_date >= ? AND override_date <= ?
+    `).all(startIso, endIso);
+    for (const ov of ovRows) {
+      if (ov.emp_no) overrideMap.set(`EMP:${String(ov.emp_no).trim()}|${ov.override_date}`, ov);
+      if (ov.staff_id) overrideMap.set(`STAFF:${ov.staff_id}|${ov.override_date}`, ov);
+    }
+  } catch (_) {}
+
   for (const dStr of effectiveDates) {
     const dObj = new Date(`${dStr}T12:00:00`);
     const dow = dObj.getDay();
@@ -638,7 +652,51 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
     for (const emp of empList) {
       const punches = punchMap.get(`${emp.key}|${dStr}`) || [];
       const sum = summaryMap.get(emp.key);
+      const ov = overrideMap.get(`EMP:${emp.empNo}|${dStr}`) || (emp.staffId ? overrideMap.get(`STAFF:${emp.staffId}|${dStr}`) : null);
+
+      if (ov && ['DAY_OFF', 'ANNUAL_LEAVE', 'SICK_LEAVE'].includes(ov.status)) {
+        sum.offDays += 1;
+        daily.push({
+          date: dStr,
+          empNo: emp.empNo,
+          staffId: emp.staffId,
+          name: emp.name,
+          role: emp.role,
+          avatar: emp.avatar || '',
+          firstIn: '-',
+          lastOut: '-',
+          workHours: 0,
+          lateMins: 0,
+          punchCount: punches.length,
+          status: ov.status,
+          overrideNote: ov.note || '',
+          authorizedBy: ov.authorized_by || ''
+        });
+        continue;
+      }
+
       if (punches.length === 0) {
+        if (ov && (ov.status === 'OFFICIAL_DUTY' || ov.status === 'EXCUSED')) {
+          sum.presentDays += 1;
+          sum.onTimeDays += 1;
+          daily.push({
+            date: dStr,
+            empNo: emp.empNo,
+            staffId: emp.staffId,
+            name: emp.name,
+            role: emp.role,
+            avatar: emp.avatar || '',
+            firstIn: '-',
+            lastOut: '-',
+            workHours: 0,
+            lateMins: 0,
+            punchCount: 0,
+            status: ov.status,
+            overrideNote: ov.note || '',
+            authorizedBy: ov.authorized_by || ''
+          });
+          continue;
+        }
         const isSundayRest = isSunday;
         const isEarnedWeekdayOff = !isSunday && emp.offDay !== null && emp.offDay === dow && sundayWorkedSet.has(`${emp.key}|${prevSunStr}`);
         if (isSundayRest || isEarnedWeekdayOff) {
@@ -646,8 +704,10 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
           daily.push({
             date: dStr,
             empNo: emp.empNo,
+            staffId: emp.staffId,
             name: emp.name,
             role: emp.role,
+            avatar: emp.avatar || '',
             firstIn: '-',
             lastOut: '-',
             workHours: 0,
@@ -661,8 +721,10 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
         const row = {
           date: dStr,
           empNo: emp.empNo,
+          staffId: emp.staffId,
           name: emp.name,
           role: emp.role,
+          avatar: emp.avatar || '',
           firstIn: '-',
           lastOut: '-',
           workHours: 0,
@@ -694,7 +756,8 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
       sum.totalHours = Math.round((sum.totalHours + workHours) * 100) / 100;
 
       let lateMins = 0;
-      if (inMins !== null && inMins > (dayStartMins + graceMins)) {
+      const isExcusedPunch = Boolean(ov && (ov.status === 'OFFICIAL_DUTY' || ov.status === 'EXCUSED'));
+      if (!isExcusedPunch && inMins !== null && inMins > (dayStartMins + graceMins)) {
         lateMins = inMins - (dayStartMins + graceMins);
         sum.lateDays += 1;
         sum.lateMins += lateMins;
@@ -702,18 +765,22 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
         sum.onTimeDays += 1;
       }
 
-      const status = lateMins > 0 ? 'LATE' : (lastTime === '-' ? 'NO_OUT' : 'ON_TIME');
+      const status = isExcusedPunch ? ov.status : (lateMins > 0 ? 'LATE' : (lastTime === '-' ? 'NO_OUT' : 'ON_TIME'));
       const row = {
         date: dStr,
         empNo: emp.empNo,
+        staffId: emp.staffId,
         name: emp.name,
         role: emp.role,
+        avatar: emp.avatar || '',
         firstIn: firstTime,
         lastOut: lastTime,
         workHours,
         lateMins,
         punchCount: punches.length,
-        status
+        status,
+        overrideNote: ov ? (ov.note || '') : '',
+        authorizedBy: ov ? (ov.authorized_by || '') : ''
       };
       daily.push(row);
       if (status === 'LATE' || status === 'NO_OUT') exceptions.push(row);
@@ -786,6 +853,10 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
     if (st === 'LATE') return isTr ? 'Geç Kaldı' : 'Late';
     if (st === 'NO_OUT') return isTr ? 'Çıkış Yok' : 'No Check-Out';
     if (st === 'DAY_OFF') return isTr ? 'İzinli' : 'Day Off';
+    if (st === 'OFFICIAL_DUTY') return isTr ? 'Dış Görev' : 'Official Duty';
+    if (st === 'ANNUAL_LEAVE') return isTr ? 'Yıllık İzin' : 'Annual Leave';
+    if (st === 'SICK_LEAVE') return isTr ? 'Raporlu' : 'Sick Leave';
+    if (st === 'EXCUSED') return isTr ? 'Mazeretli' : 'Excused';
     return isTr ? 'Gelmedi' : 'Absent';
   };
   const markOffDayCells = (row, col) => {

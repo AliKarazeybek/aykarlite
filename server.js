@@ -247,15 +247,26 @@ app.use('/api', (req, res, next) => {
         if (now - ts > 6000) recentPostSubmissions.delete(k);
       }
     }
-    const sig = `${req.path}|${JSON.stringify(req.body || {})}`;
+    const pinHdr = String(req.headers['x-manager-pin'] || '').trim();
+    const sig = `${req.path}|${JSON.stringify(req.body || {})}|${pinHdr}`;
     const lastTs = recentPostSubmissions.get(sig);
     if (lastTs && (now - lastTs) < 5000) {
+      let langIsTr = false;
+      try {
+        const lr = db.prepare("SELECT value FROM settings WHERE key = 'app_lang'").get();
+        langIsTr = Boolean(lr && lr.value === 'tr');
+      } catch (_) {}
       return res.status(409).json({
         code: 'DUPLICATE_SUBMIT',
-        error: 'Bu kayıt az önce gönderildi, mükerrer kayıt engellendi. / Duplicate submission blocked.'
+        error: langIsTr
+          ? 'Bu kayıt az önce gönderildi, mükerrer kayıt engellendi.'
+          : 'Duplicate submission blocked (already sent a moment ago).'
       });
     }
     recentPostSubmissions.set(sig, now);
+    res.on('finish', () => {
+      if (res.statusCode >= 400) recentPostSubmissions.delete(sig);
+    });
   } catch (_) {}
   next();
 });
@@ -468,6 +479,15 @@ function getAuditModuleAndSummary(req) {
     return { module, summary: `${staffName} — ${detail}`.slice(0, 220) };
   }
 
+  if (/^\/attendance\/override/i.test(p)) {
+    const sName = String(b.staffName || b.empNo || '').trim();
+    const dRange = (b.startDate && b.endDate && b.startDate !== b.endDate)
+      ? `${b.startDate} → ${b.endDate}`
+      : (b.startDate || '');
+    const noteStr = b.note ? ` (${String(b.note).trim()})` : '';
+    return { module: 'Attendance', summary: `${sName} • ${dRange} • ${String(b.status || '').trim()}${noteStr}`.slice(0, 220) };
+  }
+
   if (/^\/security\/pin/i.test(p)) {
     const rawPin = String(b.pin || '').trim();
     return { module: 'Settings', summary: rawPin ? 'Shared Manager Override PIN updated' : 'Shared Manager Override PIN disabled' };
@@ -570,10 +590,63 @@ function getAuditModuleAndSummary(req) {
   return { module, summary: parts.join(' • ').slice(0, 220) };
 }
 
+function buildAuditDetailsJson(req, module, action) {
+  try {
+    const b = req.body || {};
+    const before = req._auditBefore || null;
+    const skipKeys = new Set(['avatar', 'store_logo_image', 'doc_logo_image', 'photos', 'line_items', 'stock_items']);
+    const labelMap = {
+      name: 'Name', customer_name: 'Customer Name', receipt_no: 'Receipt No', date: 'Date',
+      phone: 'Phone', role: 'Role', status: 'Status', total_amount: 'Total Amount',
+      paid_amount: 'Paid Amount', balance: 'Balance', payment_method: 'Payment Channel',
+      sales_staff: 'Sales Rep', notes: 'Notes', items: 'Items', description: 'Description',
+      amount: 'Amount', active: 'Active', pin: 'PIN', staffName: 'Staff', startDate: 'Start Date',
+      endDate: 'End Date', note: 'Note'
+    };
+    const changes = [];
+    if (action === 'UPDATE' && before) {
+      for (const k of Object.keys(before)) {
+        if (k === 'id' || b[k] === undefined) continue;
+        if (skipKeys.has(k)) {
+          if (String(b[k] || '') !== String(before[k] || '')) {
+            changes.push({ field: labelMap[k] || k, from: '(previous)', to: '(updated)' });
+          }
+          continue;
+        }
+        const oldVal = before[k] == null ? '' : String(before[k]).trim();
+        const newVal = b[k] == null ? '' : String(b[k]).trim();
+        if (oldVal !== newVal) {
+          changes.push({ field: labelMap[k] || k, from: oldVal || '-', to: newVal || '-' });
+        }
+      }
+      // Also capture extra edited keys in body not in before snapshot
+      for (const k of ['phone', 'notes', 'payment_method', 'sales_staff', 'items']) {
+        if (before[k] === undefined && b[k] !== undefined && String(b[k]).trim() !== '') {
+          changes.push({ field: labelMap[k] || k, from: '-', to: String(b[k]).trim() });
+        }
+      }
+    } else if (action === 'CREATE') {
+      for (const k of Object.keys(b)) {
+        if (skipKeys.has(k) || b[k] === undefined || b[k] === null || String(b[k]).trim() === '') continue;
+        if (typeof b[k] === 'object') continue;
+        changes.push({ field: labelMap[k] || k, from: '-', to: String(b[k]).trim() });
+      }
+    } else if (action === 'DELETE' && before) {
+      for (const k of Object.keys(before)) {
+        if (k === 'id' || skipKeys.has(k) || before[k] === null || before[k] === '') continue;
+        changes.push({ field: labelMap[k] || k, from: String(before[k]), to: '(deleted)' });
+      }
+    }
+    return JSON.stringify({ module, action, changes: changes.slice(0, 20) });
+  } catch (_) {
+    return '';
+  }
+}
+
 function recordAuditEvent(req) {
   try {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return;
-    if (/\/(copy-pdf|reload|check|verify-pin)/i.test(req.path)) return;
+    if (/\/(copy-pdf|reload|check|verify-pin|hikvision\/(test|discover|sync|sync-time|push-staff|config|enroll)|preferences|audit-logs|update|system)/i.test(req.path)) return;
     const isHost = isLocalClientReq(req);
     let actorName = 'Manager (Terminal PC)';
     let actorRole = 'MANAGER';
@@ -610,12 +683,13 @@ function recordAuditEvent(req) {
 
     const action = req.method === 'POST' ? 'CREATE' : (req.method === 'DELETE' ? 'DELETE' : 'UPDATE');
     const { module, summary } = getAuditModuleAndSummary(req);
+    const detailsJson = buildAuditDetailsJson(req, module, action);
     const ip = String(req.ip || (req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
 
     db.prepare(`
-      INSERT INTO audit_logs (actor_name, actor_role, source, action, module, summary, ip_address)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(actorName, actorRole, source, action, module, summary, ip);
+      INSERT INTO audit_logs (actor_name, actor_role, source, action, module, summary, details_json, ip_address)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(actorName, actorRole, source, action, module, summary, detailsJson, ip);
 
     // Also append to permanent human-readable log file on Terminal PC
     try {
@@ -809,8 +883,8 @@ app.get('/api/audit-logs', (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     const limit = Math.min(300, Math.max(20, parseInt(req.query.limit, 10) || 120));
     let rows = action && ['CREATE', 'UPDATE', 'DELETE'].includes(action)
-      ? db.prepare('SELECT * FROM audit_logs WHERE action = ? ORDER BY id DESC LIMIT ?').all(action, limit)
-      : db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(limit);
+      ? db.prepare("SELECT * FROM audit_logs WHERE action = ? AND module != 'System' AND summary NOT LIKE '/%' ORDER BY id DESC LIMIT ?").all(action, limit)
+      : db.prepare("SELECT * FROM audit_logs WHERE module != 'System' AND summary NOT LIKE '/%' ORDER BY id DESC LIMIT ?").all(limit);
     if (q) {
       rows = rows.filter(r =>
         `${r.actor_name} ${r.actor_role} ${r.action} ${r.module} ${r.summary} ${r.created_at}`.toLowerCase().includes(q)
@@ -2846,7 +2920,14 @@ function parseItemWithQty(part) {
       clean = clean.replace(mTrail[0], '').trim();
     }
   }
-  clean = clean.replace(/\s+/g, ' ').replace(/^[+\-,&\s]+|[+\-,&\s]+$/g, '').toUpperCase();
+  clean = clean
+    .replace(/\(\s*(GIFT|HEDİYE|PRODUCTION|PRODUCE|PRODUCED|ÜRETİM|URETIM|TURCO|ZARIA\s*ROAD|FACTORY|IDU|KADO|SHOWROOM)\s*\)/gi, '')
+    .replace(/\b(PRODUCTION|PRODUCE|PRODUCED|ÜRETİM|URETIM|GIFT|HEDİYE)\b/gi, '')
+    .replace(/\b\d+(?:[.+]\d+){2,}\b/g, '')
+    .replace(/\bSOFA\s+SET\b/gi, 'SOFA')
+    .replace(/\s+/g, ' ')
+    .replace(/^[+\-,&\s]+|[+\-,&\s]+$/g, '')
+    .toUpperCase();
   if (!clean || clean.length < 2) return null;
   return { name: clean, qty };
 }
@@ -6285,6 +6366,80 @@ app.get('/api/attendance', async (req, res) => {
         lastSync: cfg.lastSync
       }
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/attendance/override', (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.', hostOnly: true });
+  }
+  if (hasAnyOverridePin()) {
+    const suppliedPin = String(req.headers['x-manager-pin'] || '').trim();
+    const actor = suppliedPin ? resolvePinActor(suppliedPin) : null;
+    if (!actor) {
+      return res.status(403).json({
+        error: suppliedPin ? 'Incorrect Manager PIN!' : 'Manager PIN authorization is required.',
+        hostOnly: true,
+        pinRequired: true,
+        invalidPin: Boolean(suppliedPin)
+      });
+    }
+    req._pinActor = actor;
+  }
+  const authorizer = (req._pinActor && req._pinActor.name) || 'Admin';
+  try {
+    const b = req.body || {};
+    const staffId = b.staffId ? parseInt(b.staffId, 10) : null;
+    const empNo = String(b.empNo || (staffId || '')).trim();
+    const staffName = String(b.staffName || '').trim();
+    const startIso = String(b.startDate || '').trim();
+    const endIso = String(b.endDate || startIso).trim();
+    const status = String(b.status || '').trim().toUpperCase();
+    const note = String(b.note || '').trim();
+    if (!empNo || !/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
+      return res.status(400).json({ error: 'Valid staff and date range (YYYY-MM-DD) required.' });
+    }
+    const allowed = new Set(['AUTO', 'DAY_OFF', 'OFFICIAL_DUTY', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED']);
+    if (!allowed.has(status)) {
+      return res.status(400).json({ error: 'Invalid override status.' });
+    }
+    const d0 = new Date(`${startIso <= endIso ? startIso : endIso}T00:00:00`);
+    const d1 = new Date(`${startIso <= endIso ? endIso : startIso}T00:00:00`);
+    const dates = [];
+    for (let cur = new Date(d0); cur <= d1 && dates.length < 62; cur.setDate(cur.getDate() + 1)) {
+      const p = (n) => String(n).padStart(2, '0');
+      dates.push(`${cur.getFullYear()}-${p(cur.getMonth() + 1)}-${p(cur.getDate())}`);
+    }
+    if (status === 'AUTO') {
+      const del = db.prepare('DELETE FROM attendance_overrides WHERE (emp_no = ? OR (staff_id IS NOT NULL AND staff_id = ?)) AND override_date = ?');
+      dates.forEach((d) => del.run(empNo, staffId || -1, d));
+    } else {
+      const ups = db.prepare(`
+        INSERT INTO attendance_overrides (staff_id, emp_no, staff_name, override_date, status, note, authorized_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(emp_no, override_date) DO UPDATE SET
+          staff_id = excluded.staff_id,
+          staff_name = excluded.staff_name,
+          status = excluded.status,
+          note = excluded.note,
+          authorized_by = excluded.authorized_by,
+          created_at = datetime('now', 'localtime')
+      `);
+      dates.forEach((d) => ups.run(staffId, empNo, staffName, d, status, note, authorizer));
+    }
+    try {
+      db.prepare('INSERT INTO audit_log (action, module, target_id, details, user_name) VALUES (?, ?, ?, ?, ?)').run(
+        status === 'AUTO' ? 'DELETE' : 'UPDATE',
+        'Attendance Override',
+        empNo,
+        `${staffName || empNo}: ${startIso} -> ${endIso} | ${status}${note ? ` (${note})` : ''}`,
+        authorizer
+      );
+    } catch (_) {}
+    broadcast('ATTENDANCE_UPDATED', { empNo, startIso, endIso, status });
+    res.json({ ok: true, count: dates.length, status });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
