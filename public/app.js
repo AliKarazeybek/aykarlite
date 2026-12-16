@@ -5093,6 +5093,7 @@ async function openNewSaleModal() {
     if (res.ok) {
       const fresh = await res.json();
       allSales = fresh;
+      populateSaleItemSuggestions();
       if (receiptEl && (!receiptEl.value || receiptEl.value === 'INV-0001' || document.activeElement !== receiptEl)) {
         receiptEl.value = computeNextReceiptNo(fresh);
       }
@@ -11343,18 +11344,52 @@ function lookupKnownItemPrice(itemName) {
 function populateSaleItemSuggestions() {
   const dl = document.getElementById('sale-item-suggestions');
   if (!dl) return;
-  const set = new Set();
+  const bestByKey = new Map();
+  const toCanonKey = (str) => String(str || '')
+    .toUpperCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b(SET|PRODUCTION|PRODUCE|PRODUCED|ÜRETİM|URETIM|REFURBISHMENT|REFURBISH|GIFT|HEDİYE)\b/gi, '')
+    .replace(/\b\d+(?:[.+]\d+){2,}\b/g, '')
+    .replace(/[^A-Z0-9\u00C0-\u024F]/g, '');
+  const record = (rawName, weight = 1) => {
+    const clean = String(rawName || '')
+      .replace(/\(\s*(GIFT|HEDİYE|PRODUCTION|PRODUCE|PRODUCED|ÜRETİM|URETIM)\s*\)/gi, '')
+      .replace(/\(\s*\d+\s*(PCS|ADET)?\s*\)/gi, '')
+      .replace(/^\s*\d+\s*[xX×]\s*/g, '')
+      .replace(/@\s*[\d.,]+/g, '')
+      .replace(/\b\d+(?:[.+]\d+){2,}\b/g, '')
+      .replace(/\b(SET|PRODUCTION|PRODUCE|PRODUCED|ÜRETİM|URETIM)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+    if (clean.length < 3 || clean.length > 60) return;
+    const key = toCanonKey(clean);
+    if (!key) return;
+    const existing = bestByKey.get(key);
+    if (!existing) {
+      bestByKey.set(key, { label: clean, count: weight, spaceCount: (clean.match(/ /g) || []).length });
+    } else {
+      existing.count += weight;
+      const sc = (clean.match(/ /g) || []).length;
+      if (weight >= 1000 || (existing.count < 1000 && sc > existing.spaceCount)) {
+        existing.label = clean;
+        existing.spaceCount = sc;
+      }
+    }
+  };
   (typeof allProducts !== 'undefined' && Array.isArray(allProducts) ? allProducts : []).forEach(p => {
-    if (p && p.name) set.add(String(p.name).trim().toUpperCase());
+    if (p && p.name) record(p.name, 1000);
   });
   (typeof allSales !== 'undefined' && Array.isArray(allSales) ? allSales : []).forEach(s => {
     if (!s || !s.items) return;
-    String(s.items).split(',').forEach(raw => {
-      const cleaned = raw.replace(/\(\s*GIFT\s*\)/gi, '').replace(/\(\s*\d+\s*(PCS|ADET)?\s*\)/gi, '').replace(/^\s*\d+\s*[xX×]\s*/g, '').replace(/@\s*[\d.,]+/g, '').trim();
-      if (cleaned.length >= 3 && cleaned.length <= 60) set.add(cleaned.toUpperCase());
-    });
+    String(s.items).split(',').forEach(raw => record(raw, 1));
   });
-  dl.innerHTML = Array.from(set).sort().slice(0, 150).map(n => `<option value="${escapeHtml(n)}"></option>`).join('');
+  const list = Array.from(bestByKey.values())
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .slice(0, 150)
+    .map(v => `<option value="${escapeHtml(v.label)}"></option>`)
+    .join('');
+  dl.innerHTML = list;
 }
 
 let saleBuilderItems = [];

@@ -2823,7 +2823,7 @@ function classifyProductItem(rawName, activeCategories) {
     if (/(DINING|DINNING|CHAIR|CONSOLE|YEMEK)/i.test(s) && pickCat('DINING SET')) return pickCat('DINING SET');
     if (/(BED|MATTRESS|WARDROBE|DRESSING|YATAK)/i.test(s) && pickCat('BED SET')) return pickCat('BED SET');
     if (/(COFFEE TABLE|CENTER TABLE|CENTRE TABLE|SIDE TABLE|STOOL|ZIGON|SEHPA|DRESSUAR)/i.test(s) && pickCat('CENTER TABLE / SIDE')) return pickCat('CENTER TABLE / SIDE');
-    if (/(SOFA|SEATER|SINGLE|KOLTUK)/i.test(s) && pickCat('SOFA SET')) return pickCat('SOFA SET');
+    if (/(SOFA|KOLTUK)/i.test(s) && pickCat('SOFA SET')) return pickCat('SOFA SET');
   }
   return pickCat('OTHERS') || pickCat('OTHER') || pickCat('GENERAL') || 'GENERAL';
 }

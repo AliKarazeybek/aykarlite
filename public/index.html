@@ -2291,8 +2291,8 @@
   </div>
 
   <!-- MODAL: YENİ SATIŞ / DÜZENLE -->
-  <div class="modal-overlay" id="modal-sale">
-    <div class="modal-box" style="max-width: 780px; width: 94vw; max-height: calc(100vh - 44px); display: flex; flex-direction: column; overflow: hidden;">
+  <div class="modal-overlay" id="modal-sale" style="padding-top: 38px; padding-bottom: 12px;">
+    <div class="modal-box" style="max-width: 820px; width: 94vw; max-height: calc(100vh - 54px); display: flex; flex-direction: column; overflow: hidden;">
       <div class="modal-header" style="padding: 12px 20px; flex-shrink: 0;">
         <div class="modal-title" id="modal-sale-title" data-i18n="modal_sale_title">Yeni Satış / Makbuz Kaydı</div>
         <button class="modal-close" onclick="closeModal('modal-sale')">&times;</button>
@@ -2349,7 +2349,7 @@
                   <input type="text" id="sale-entry-location" class="form-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Depo / Yer..." data-i18n-placeholder="ph_sale_entry_location" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
                   <button type="button" class="btn-primary" style="width: 100%; height: 32px; padding: 0 8px; font-size: 12px; font-weight: 700; background: #16a34a; border-color: #16a34a; display: inline-flex; align-items: center; justify-content: center;" onclick="commitSaleEntryItem()" data-i18n="btn_add">+ Ekle</button>
                 </div>
-                <div id="sale-item-rows" style="display: flex; flex-direction: column; gap: 5px; margin-top: 7px; max-height: 150px; overflow-y: auto;"></div>
+                <div id="sale-item-rows" style="display: flex; flex-direction: column; gap: 5px; margin-top: 7px; max-height: clamp(160px, 32vh, 360px); overflow-y: auto;"></div>
               </div>
               <datalist id="sale-item-suggestions"></datalist>
               <input type="hidden" id="sale-items">
