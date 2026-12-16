@@ -864,6 +864,162 @@ app.get('/api/system/info', (req, res) => {
   });
 });
 
+// Remote Client Mode & Main Terminal Auto-Discovery (works in browser & Electron)
+const REMOTE_URL_FILE = path.join(__dirname, 'remote_url.txt');
+
+function readRemoteUrlConfig() {
+  try {
+    if (!fs.existsSync(REMOTE_URL_FILE)) return '';
+    const val = fs.readFileSync(REMOTE_URL_FILE, 'utf8').trim();
+    return /^https?:\/\//i.test(val) ? val.replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+}
+
+function probeHttpJson(ip, port, reqPath, timeoutMs = 550) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (!settled) {
+        settled = true;
+        resolve(val);
+      }
+    };
+    try {
+      const req = require('http').get({ host: ip, port, path: reqPath, timeout: timeoutMs }, (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          return done(null);
+        }
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+          if (body.length > 65536) {
+            req.destroy();
+            done(null);
+          }
+        });
+        res.on('end', () => {
+          try {
+            done(JSON.parse(body));
+          } catch {
+            done(null);
+          }
+        });
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        done(null);
+      });
+      req.on('error', () => done(null));
+    } catch {
+      done(null);
+    }
+  });
+}
+
+async function probeAykarTerminal(ip, port = PORT) {
+  const info = await probeHttpJson(ip, port, '/api/system/info', 550);
+  if (!info || !info.hostname || !info.port) return null;
+  let storeName = '';
+  try {
+    const settings = await probeHttpJson(ip, port, '/api/settings', 550);
+    if (settings && settings.store_name) storeName = String(settings.store_name);
+  } catch {}
+  return {
+    ip,
+    url: `http://${ip}:${port}`,
+    hostname: String(info.hostname),
+    storeName
+  };
+}
+
+app.get('/api/system/remote-status', (req, res) => {
+  const remoteUrl = readRemoteUrlConfig();
+  res.json({
+    isRemoteMode: Boolean(remoteUrl),
+    remoteUrl
+  });
+});
+
+app.get('/api/system/discover-terminals', async (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ ok: false, error: 'Only available on local PC.' });
+  }
+  try {
+    const ifaces = os.networkInterfaces();
+    const myIps = new Set();
+    const prefixes = new Set();
+    for (const list of Object.values(ifaces)) {
+      if (!Array.isArray(list)) continue;
+      for (const iface of list) {
+        if (iface && iface.family === 'IPv4' && !iface.internal && iface.address) {
+          myIps.add(iface.address);
+          const parts = iface.address.split('.');
+          if (parts.length === 4) {
+            prefixes.add(`${parts[0]}.${parts[1]}.${parts[2]}`);
+          }
+        }
+      }
+    }
+
+    const candidates = [];
+    for (const prefix of prefixes) {
+      for (let i = 1; i <= 254; i++) {
+        const ip = `${prefix}.${i}`;
+        if (!myIps.has(ip)) candidates.push(ip);
+      }
+    }
+
+    const terminals = [];
+    const batchSize = 64;
+    for (let i = 0; i < candidates.length; i += batchSize) {
+      const batch = candidates.slice(i, i + batchSize);
+      const results = await Promise.all(batch.map((ip) => probeAykarTerminal(ip, PORT)));
+      for (const r of results) {
+        if (r) terminals.push(r);
+      }
+    }
+
+    res.json({ ok: true, terminals });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/system/set-remote', (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ ok: false, error: 'Only available on local PC.' });
+  }
+  try {
+    const rawUrl = req.body && req.body.url ? String(req.body.url).trim() : '';
+    if (!rawUrl) {
+      if (fs.existsSync(REMOTE_URL_FILE)) {
+        fs.unlinkSync(REMOTE_URL_FILE);
+      }
+      return res.json({
+        ok: true,
+        isRemoteMode: false,
+        redirectUrl: `http://localhost:${PORT}`
+      });
+    }
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      return res.status(400).json({ ok: false, error: 'Invalid URL. Must start with http:// or https://' });
+    }
+    const cleanUrl = rawUrl.replace(/\/+$/, '');
+    fs.writeFileSync(REMOTE_URL_FILE, cleanUrl, 'utf8');
+    res.json({
+      ok: true,
+      isRemoteMode: true,
+      redirectUrl: cleanUrl
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // Manager / Assistant Override PIN Endpoints (Host PC sets PIN; remote PCs never see the PIN value)
 app.get('/api/security/pin-status', (req, res) => {
   res.json({

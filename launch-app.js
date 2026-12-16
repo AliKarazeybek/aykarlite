@@ -92,9 +92,20 @@ Write-Output 'FOCUSED'
   return String(result.stdout || '').includes('FOCUSED');
 }
 
-function launchBrowser() {
+function getRemoteUrl() {
+  try {
+    const f = path.join(APP_DIR, 'remote_url.txt');
+    if (fs.existsSync(f)) {
+      const raw = fs.readFileSync(f, 'utf8').trim().replace(/\/+$/, '');
+      if (raw) return /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+    }
+  } catch (_) {}
+  return '';
+}
+
+function launchBrowser(targetUrl) {
   const browser = findBrowser();
-  const child = spawn(browser, [`--app=${URL}`, '--window-size=1440,900'], {
+  const child = spawn(browser, [`--app=${targetUrl || URL}`, '--window-size=1440,900'], {
     cwd: APP_DIR,
     detached: true,
     stdio: 'ignore',
@@ -105,6 +116,12 @@ function launchBrowser() {
 
 async function main() {
   if (focusExistingWindow()) return;
+
+  const remoteUrl = getRemoteUrl();
+  if (remoteUrl) {
+    launchBrowser(remoteUrl);
+    return;
+  }
 
   const up = await isServerUp();
   if (!up) {

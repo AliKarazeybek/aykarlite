@@ -13518,12 +13518,15 @@ async function handleSaveAttendanceOverride(e) {
 }
 
 async function initRemoteClientUi() {
-  const api = window.electronAPI;
   const box = document.getElementById('settings-remote-client-box');
-  if (!api || typeof api.getRemoteStatus !== 'function') return;
+  if (window.isHostPc === false) {
+    if (box) box.style.display = 'none';
+    return;
+  }
   if (box) box.style.display = 'block';
   try {
-    const st = await api.getRemoteStatus();
+    const r = await fetch('/api/system/remote-status').catch(() => null);
+    const st = r && r.ok ? await r.json().catch(() => ({})) : {};
     const statusEl = document.getElementById('settings-client-status');
     const discBtn = document.getElementById('btn-disconnect-terminal');
     if (st && st.isRemoteMode) {
@@ -13537,12 +13540,14 @@ async function initRemoteClientUi() {
     }
     if (discBtn) discBtn.style.display = 'none';
     // Fresh empty install auto-detection: if this PC has 0 sales and hasn't declined, auto-scan for Main Terminal PC
-    if (!localStorage.getItem('aykar_skip_remote_prompt') && typeof api.discoverTerminalPcs === 'function') {
+    if (!localStorage.getItem('aykar_skip_remote_prompt')) {
       const sRes = await fetch('/api/sales').catch(() => null);
       const sList = sRes && sRes.ok ? await sRes.json().catch(() => []) : [];
       if (Array.isArray(sList) && sList.length === 0) {
-        const found = await api.discoverTerminalPcs();
-        if (Array.isArray(found) && found.length > 0) {
+        const dRes = await fetch('/api/system/discover-terminals').catch(() => null);
+        const dData = dRes && dRes.ok ? await dRes.json().catch(() => ({})) : {};
+        const found = Array.isArray(dData.terminals) ? dData.terminals : [];
+        if (found.length > 0) {
           const t = found[0];
           const isTr = currentLang === 'tr';
           const msg = isTr
@@ -13550,7 +13555,7 @@ async function initRemoteClientUi() {
             : `Main Terminal PC found on network: "${t.storeName}" (${t.ip}). Connect this PC to it as 2nd Terminal?`;
           const ok = await showAppConfirm(msg, 'info');
           if (ok) {
-            await api.setRemoteUrl(t.url || t.directUrl);
+            await connectToRemoteTerminal(t.url || t.directUrl);
           } else {
             localStorage.setItem('aykar_skip_remote_prompt', '1');
           }
@@ -13561,12 +13566,7 @@ async function initRemoteClientUi() {
 }
 
 async function scanAndShowTerminalPcs() {
-  const api = window.electronAPI;
   const isTr = currentLang === 'tr';
-  if (!api || typeof api.discoverTerminalPcs !== 'function') {
-    showToast(isTr ? 'Bu özellik sadece masaüstü uygulamasında çalışır.' : 'Available in desktop app only.', 'info');
-    return;
-  }
   const resBox = document.getElementById('settings-terminal-results');
   const btn = document.getElementById('btn-scan-terminals');
   if (btn) btn.disabled = true;
@@ -13575,8 +13575,10 @@ async function scanAndShowTerminalPcs() {
     resBox.innerHTML = `<div style="font-size:12px; color:var(--text-muted);">${isTr ? '⏳ Ağdaki Ana Terminal PC aranıyor (2-3 sn)...' : '⏳ Scanning network for Main Terminal PC (2-3s)...'}</div>`;
   }
   try {
-    const list = await api.discoverTerminalPcs();
-    if (!list || !list.length) {
+    const res = await fetch('/api/system/discover-terminals');
+    const d = await res.json();
+    const list = (d && d.terminals) || [];
+    if (!list.length) {
       if (resBox) {
         resBox.innerHTML = `<div style="font-size:12px; color:#d97706;">${isTr ? 'Ağda başka Ana Terminal PC bulunamadı. Aynı Wi-Fi/LAN ağında olduğunuzdan ve Ana PC\'de AykarLite\'ın açık olduğundan emin olun.' : 'No other Main Terminal PC found. Ensure both PCs are on the same Wi-Fi/LAN and AykarLite is open on the Main PC.'}</div>`;
       }
@@ -13601,14 +13603,34 @@ async function scanAndShowTerminalPcs() {
 }
 
 async function connectToRemoteTerminal(url) {
-  if (!window.electronAPI || typeof window.electronAPI.setRemoteUrl !== 'function') return;
   showToast(currentLang === 'tr' ? '🔗 Ana Terminale bağlanılıyor...' : '🔗 Connecting to Main Terminal...', 'info');
-  await window.electronAPI.setRemoteUrl(url);
+  if (window.electronAPI && typeof window.electronAPI.setRemoteUrl === 'function') {
+    await window.electronAPI.setRemoteUrl(url);
+    return;
+  }
+  const res = await fetch('/api/system/set-remote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url })
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok && d.redirectUrl) {
+    window.location.href = d.redirectUrl;
+  }
 }
 
 async function disconnectRemoteTerminal() {
-  if (!window.electronAPI || typeof window.electronAPI.setRemoteUrl !== 'function') return;
-  await window.electronAPI.setRemoteUrl('');
+  if (window.electronAPI && typeof window.electronAPI.setRemoteUrl === 'function') {
+    await window.electronAPI.setRemoteUrl('');
+    return;
+  }
+  const res = await fetch('/api/system/set-remote', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: '' })
+  });
+  const d = await res.json().catch(() => ({}));
+  if (res.ok && d.redirectUrl) window.location.href = d.redirectUrl;
 }
 
 function setAttendanceQuickRange(mode) {
