@@ -1020,6 +1020,44 @@ app.post('/api/system/set-remote', (req, res) => {
   }
 });
 
+// Local clipboard bridge for Remote PCs: copies a remote PDF onto this PC's Windows clipboard
+app.options('/api/local/copy-pdf', (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  res.sendStatus(204);
+});
+
+app.post('/api/local/copy-pdf', async (req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ ok: false, error: 'Only available on local PC.' });
+  }
+  try {
+    const pdfUrl = req.body && req.body.pdfUrl ? String(req.body.pdfUrl).trim() : '';
+    const rawName = (req.body && req.body.fileName ? String(req.body.fileName).trim() : '') || 'document.pdf';
+    if (!/^https?:\/\//i.test(pdfUrl)) {
+      return res.status(400).json({ ok: false, error: 'Invalid pdfUrl' });
+    }
+    const safeName = path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_');
+    const dir = path.join(os.tmpdir(), 'aykarlite-pdfs');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const destPath = path.join(dir, safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`);
+
+    const resp = await fetch(pdfUrl);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    fs.writeFileSync(destPath, buf);
+
+    const copiedToClipboard = pdfClipboardService.copyFileToWindowsClipboard(destPath);
+    res.json({ ok: true, copiedToClipboard, fileName: path.basename(destPath) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 // Manager / Assistant Override PIN Endpoints (Host PC sets PIN; remote PCs never see the PIN value)
 app.get('/api/security/pin-status', (req, res) => {
   res.json({

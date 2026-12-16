@@ -322,7 +322,26 @@ async function pushStaffToDevice(cfg, db) {
       errors.push(`${st.name}: ${e.message}`);
     }
   }
-  return { ok: true, totalStaff: activeStaff.length, synced, skipped, errors };
+
+  // Also remove any inactive staff members still present on the device
+  const inactiveStaff = db.prepare("SELECT id, name, hik_employee_no FROM staff WHERE active = 0 AND TRIM(COALESCE(hik_employee_no, '')) != ''").all();
+  let removed = 0;
+  for (const st of inactiveStaff) {
+    const empNo = String(st.hik_employee_no || '').trim();
+    if (!empNo || empNo === '1') continue;
+    const onDevice = deviceUsers.some(u => String(u.employeeNo) === empNo);
+    if (!onDevice) continue;
+    try {
+      await reqDigest(cfg, 'PUT', '/ISAPI/AccessControl/UserInfo/Delete?format=json', {
+        UserInfoDelCond: { EmployeeNoList: [{ employeeNo: empNo }] }
+      });
+      removed += 1;
+    } catch (e) {
+      errors.push(`${st.name} (remove): ${e.message}`);
+    }
+  }
+
+  return { ok: true, totalStaff: activeStaff.length, synced, skipped, removed, errors };
 }
 
 // Convert ISO timestamp (even if device clock was +08:00) into PC local YYYY-MM-DD HH:MM:SS
@@ -1043,46 +1062,56 @@ function roleToGroupId(role) {
   return 1; // Company
 }
 
-async function syncSingleStaffToDevice(cfg, db, staffId, forceDeleteEmpNo = null) {
+async function syncSingleStaffToDevice(cfg, db, staffId, forceDeleteEmpNo = null, _retried = false) {
   if (!cfg || !cfg.ip || !cfg.pass) return { skipped: true };
-  if (forceDeleteEmpNo) {
-    const empNo = String(forceDeleteEmpNo).trim();
-    if (!empNo || empNo === '1') return { skipped: true, reason: 'protected_admin' };
-    await reqDigest(cfg, 'PUT', '/ISAPI/AccessControl/UserInfo/Delete?format=json', {
-      UserInfoDelCond: { EmployeeNoList: [{ employeeNo: empNo }] }
-    });
-    return { ok: true, deleted: empNo };
-  }
-
-  const st = db.prepare('SELECT id, name, role, active, hik_employee_no FROM staff WHERE id = ?').get(Number(staffId));
-  if (!st) return { skipped: true };
-  const empNo = String(st.hik_employee_no || '').trim();
-  if (empNo === '1') return { skipped: true, reason: 'protected_admin' };
-
-  if (!st.active) {
-    if (empNo) {
+  try {
+    if (forceDeleteEmpNo) {
+      const empNo = String(forceDeleteEmpNo).trim();
+      if (!empNo || empNo === '1') return { skipped: true, reason: 'protected_admin' };
       await reqDigest(cfg, 'PUT', '/ISAPI/AccessControl/UserInfo/Delete?format=json', {
         UserInfoDelCond: { EmployeeNoList: [{ employeeNo: empNo }] }
       });
       return { ok: true, deleted: empNo };
     }
-    return { skipped: true };
-  }
 
-  const deviceUsers = await fetchDeviceUsers(cfg);
-  const existingDev = empNo ? deviceUsers.find(u => String(u.employeeNo) === empNo) : null;
-  if (existingDev) {
-    const modPayload = {
-      UserInfo: {
-        employeeNo: empNo,
-        name: String(st.name || '').trim().toUpperCase().slice(0, 32),
-        groupId: roleToGroupId(st.role)
+    const st = db.prepare('SELECT id, name, role, active, hik_employee_no FROM staff WHERE id = ?').get(Number(staffId));
+    if (!st) return { skipped: true };
+    const empNo = String(st.hik_employee_no || '').trim();
+    if (empNo === '1') return { skipped: true, reason: 'protected_admin' };
+
+    if (!st.active) {
+      if (empNo) {
+        await reqDigest(cfg, 'PUT', '/ISAPI/AccessControl/UserInfo/Delete?format=json', {
+          UserInfoDelCond: { EmployeeNoList: [{ employeeNo: empNo }] }
+        });
+        return { ok: true, deleted: empNo };
       }
-    };
-    const res = await reqDigest(cfg, 'PUT', '/ISAPI/AccessControl/UserInfo/Modify?format=json', modPayload);
-    return { ok: res.status === 200, modified: empNo, groupId: roleToGroupId(st.role) };
+      return { skipped: true };
+    }
+
+    const deviceUsers = await fetchDeviceUsers(cfg);
+    const existingDev = empNo ? deviceUsers.find(u => String(u.employeeNo) === empNo) : null;
+    if (existingDev) {
+      const modPayload = {
+        UserInfo: {
+          employeeNo: empNo,
+          name: String(st.name || '').trim().toUpperCase().slice(0, 32),
+          groupId: roleToGroupId(st.role)
+        }
+      };
+      const res = await reqDigest(cfg, 'PUT', '/ISAPI/AccessControl/UserInfo/Modify?format=json', modPayload);
+      return { ok: res.status === 200, modified: empNo, groupId: roleToGroupId(st.role) };
+    }
+    return await ensureStaffOnDevice(cfg, db, staffId);
+  } catch (err) {
+    if (!_retried && isNetworkFailure(err)) {
+      const healedIp = await autoHealDeviceIp(cfg, db).catch(() => null);
+      if (healedIp) {
+        return syncSingleStaffToDevice({ ...cfg, ip: healedIp }, db, staffId, forceDeleteEmpNo, true);
+      }
+    }
+    throw err;
   }
-  return ensureStaffOnDevice(cfg, db, staffId);
 }
 
 async function ensureStaffOnDevice(cfg, db, staffId) {

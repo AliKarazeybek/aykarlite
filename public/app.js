@@ -3594,7 +3594,7 @@ function openDownloadProgressModal(opts) {
   overlay.classList.add('active');
 }
 
-function startDownloadProgressSimulation(maxBeforeDone) {
+function startDownloadProgressSimulation(maxBeforeDone, progressPrefix) {
   const cap = maxBeforeDone == null ? 97 : maxBeforeDone;
   if (_dlProgressTimer) clearInterval(_dlProgressTimer);
   _dlProgressTimer = setInterval(() => {
@@ -3604,9 +3604,8 @@ function startDownloadProgressSimulation(maxBeforeDone) {
     setDownloadProgressUi(Math.min(cap, _dlProgressPct + step));
     const msgEl = document.getElementById('download-progress-msg');
     if (msgEl) {
-      msgEl.textContent = currentLang === 'tr'
-        ? `İndiriliyor... ${_dlProgressPct}%`
-        : `Downloading... ${_dlProgressPct}%`;
+      const label = progressPrefix || (currentLang === 'tr' ? 'İndiriliyor...' : 'Downloading...');
+      msgEl.textContent = `${label} ${_dlProgressPct}%`;
     }
   }, 70);
 }
@@ -3687,7 +3686,7 @@ async function runWithDownloadProgress(workFn, opts) {
     title: options.title,
     message: options.message
   });
-  startDownloadProgressSimulation(options.simCap != null ? options.simCap : 97);
+  startDownloadProgressSimulation(options.simCap != null ? options.simCap : 97, options.progressPrefix);
   try {
     const result = await workFn({
       setProgress: (p) => {
@@ -4779,6 +4778,73 @@ async function deleteDailyProduct(id) {
   }
 }
 
+async function tryRemoteLocalClipboardOrDownload(data, useAnchorDownload = false) {
+  if (!data || !data.downloadUrl) return data;
+  if (data.copiedToClipboard) {
+    window.location.href = data.downloadUrl;
+    return data;
+  }
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4000);
+    const localResp = await fetch('http://127.0.0.1:5000/api/local/copy-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pdfUrl: new URL(data.downloadUrl, window.location.origin).href,
+        fileName: data.fileName || 'document.pdf'
+      }),
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (localResp.ok) {
+      const localData = await localResp.json().catch(() => null);
+      if (localData && localData.copiedToClipboard) {
+        return { ...data, copiedToClipboard: true };
+      }
+    }
+  } catch (_) {}
+
+  if (useAnchorDownload) {
+    const a = document.createElement('a');
+    a.href = data.downloadUrl;
+    a.download = data.fileName || 'document.pdf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } else {
+    window.location.href = data.downloadUrl;
+  }
+  return data;
+}
+
+function getCopyPdfProgressOpts() {
+  const isTr = currentLang === 'tr';
+  return {
+    title: isTr ? 'PDF Kopyalanıyor' : 'Copying PDF',
+    progressPrefix: isTr ? 'Kopyalanıyor...' : 'Copying...',
+    doneTitle: isTr ? 'Kopyalandı' : 'Copied'
+  };
+}
+
+function formatCopyPdfResult(data) {
+  const isTr = currentLang === 'tr';
+  if (data && data.copiedToClipboard) {
+    return {
+      success: true,
+      message: isTr
+        ? `PDF panoya kopyalandı (${data.fileName}) — WhatsApp'ta Ctrl+V`
+        : `PDF copied to clipboard (${data.fileName}) — Ctrl+V in WhatsApp`
+    };
+  }
+  return {
+    success: true,
+    message: isTr
+      ? `PDF indirildi (${data.fileName}) — Diğer PC'de tarayıcı panoya dosya kopyalayamaz, İndirilenler'den WhatsApp'a ekleyebilirsiniz.`
+      : `PDF downloaded (${data.fileName}) — Remote browsers cannot copy files to clipboard; attach from Downloads in WhatsApp.`
+  };
+}
+
 async function copyDailyReportPdfForWhatsApp() {
   const { startDate: selectedDate, endDate } = getDailyReportRange();
   const btn = document.getElementById('btn-daily-copy-pdf-wa');
@@ -4795,19 +4861,10 @@ async function copyDailyReportPdfForWhatsApp() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
       setProgress(95);
-      if (data.downloadUrl) window.location.href = data.downloadUrl;
+      const finalData = await tryRemoteLocalClipboardOrDownload(data, false);
       setProgress(100);
-      return {
-        success: true,
-        message: data.copiedToClipboard
-          ? (currentLang === 'tr'
-            ? `PDF panoya kopyalandı (${data.fileName})`
-            : `PDF copied to clipboard (${data.fileName})`)
-          : (currentLang === 'tr'
-            ? `PDF indirildi (${data.fileName})`
-            : `PDF downloaded (${data.fileName})`)
-      };
-    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+      return formatCopyPdfResult(finalData);
+    }, getCopyPdfProgressOpts());
   } catch (_) {
   } finally {
     if (btn) {
@@ -8873,19 +8930,24 @@ function setCustomerFollowupToday() {
   loadCustomerFollowups();
 }
 
+function isSalesStaffRole(s) {
+  const role = String((s && s.role) || '').toUpperCase();
+  const name = String((s && s.name) || '').toUpperCase();
+  if (role.includes('MANAGER') || role.includes('MÜDÜR') || name.includes('MÜDÜR') || name.includes('MANAGER')) return false;
+  if (role.includes('ASISTANT') || role.includes('ASSISTANT') || role.includes('ASİSTAN')) return false;
+  if (role.includes('KASİYER') || role.includes('CASHIER')) return false;
+  if (role.includes('SERVİS') || role.includes('SERVICE') || role.includes('MONTAJ') || role.includes('ASSEMBLY')) return false;
+  if (role.includes('CLEANER') || role.includes('TEMİZLİK') || role.includes('TEMIZLIK')) return false;
+  if (role.includes('INSTALLER') || role.includes('KURULUM')) return false;
+  if (role.includes('DRIVER') || role.includes('ŞOFÖR') || role.includes('SOFOR')) return false;
+  if (role.includes('SECURITY') || role.includes('GÜVENLİK') || role.includes('GUVENLIK')) return false;
+  if (role.includes('WAREHOUSE') || role.includes('DEPO')) return false;
+  return true; // allows Sales Representative, Supervisor, etc.
+}
+
 function getActiveSalesRepNames() {
   if (!Array.isArray(cachedStaffList)) return [];
-  return cachedStaffList.filter(s => {
-    if (!s.active) return false;
-    const r = String(s.role || '').toUpperCase();
-    const n = String(s.name || '').toUpperCase();
-    if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ASISTANT') || r.includes('ASİSTAN') ||
-        r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
-        r.includes('MONTAJ') || r.includes('ASSEMBLY') || n.includes('MÜDÜR') || n.includes('MANAGER')) {
-      return false;
-    }
-    return true;
-  }).map(s => s.name);
+  return cachedStaffList.filter(s => s.active && isSalesStaffRole(s)).map(s => s.name);
 }
 
 async function loadCustomerFollowups() {
@@ -9148,19 +9210,10 @@ async function copyCustomerFollowupPdfForWhatsApp() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
       setProgress(95);
-      if (data.downloadUrl) window.location.href = data.downloadUrl;
+      const finalData = await tryRemoteLocalClipboardOrDownload(data, false);
       setProgress(100);
-      return {
-        success: true,
-        message: data.copiedToClipboard
-          ? (currentLang === 'tr'
-            ? `PDF panoya kopyalandı (${data.fileName})`
-            : `PDF copied to clipboard (${data.fileName})`)
-          : (currentLang === 'tr'
-            ? `PDF indirildi (${data.fileName})`
-            : `PDF downloaded (${data.fileName})`)
-      };
-    }, { title: currentLang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+      return formatCopyPdfResult(finalData);
+    }, getCopyPdfProgressOpts());
   } catch (_) {
   } finally {
     if (btn) {
@@ -9657,22 +9710,6 @@ function populateStaffDropdowns(staffList) {
   const activeStaffList = safeList.filter(s => s.active === 1 || s.active === undefined || s.active === null);
 
   // Filter only sales representatives and supervisors for sales!
-  // Exclude manager, manager assistant, cashier, assembly, technical service
-  const isSalesStaffRole = (s) => {
-    const role = (s.role || '').toUpperCase();
-    const name = (s.name || '').toUpperCase();
-    if (role.includes('MANAGER') || role.includes('MÜDÜR') || name.includes('MÜDÜR') || name.includes('MANAGER')) return false;
-    if (role.includes('ASISTANT') || role.includes('ASSISTANT') || role.includes('ASİSTAN')) return false;
-    if (role.includes('KASİYER') || role.includes('CASHIER')) return false;
-    if (role.includes('SERVİS') || role.includes('SERVICE') || role.includes('MONTAJ') || role.includes('ASSEMBLY')) return false;
-    if (role.includes('CLEANER') || role.includes('TEMİZLİK') || role.includes('TEMIZLIK')) return false;
-    if (role.includes('INSTALLER') || role.includes('KURULUM')) return false;
-    if (role.includes('DRIVER') || role.includes('ŞOFÖR') || role.includes('SOFOR')) return false;
-    if (role.includes('SECURITY') || role.includes('GÜVENLİK') || role.includes('GUVENLIK')) return false;
-    if (role.includes('WAREHOUSE') || role.includes('DEPO')) return false;
-    return true; // allows Sales Representative, Supervisor, etc.
-  };
-
   const salesStaffList = activeStaffList.filter(isSalesStaffRole);
 
   // Sales filter staff
@@ -12220,31 +12257,11 @@ async function copyFormPdfToWhatsApp(endpoint, onDone) {
       const data = await resp.json();
       if (!resp.ok || !data.success) throw new Error(data.error || 'PDF error');
       setProgress(95);
-      if (data.downloadUrl) {
-        const a = document.createElement('a');
-        a.href = data.downloadUrl;
-        a.download = data.fileName || 'document.pdf';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
+      const finalData = await tryRemoteLocalClipboardOrDownload(data, true);
       setProgress(100);
       if (typeof onDone === 'function') onDone();
-      if (data.copiedToClipboard) {
-        return {
-          success: true,
-          message: lang === 'tr'
-            ? `PDF kopyalandı (${data.fileName}) — WhatsApp'ta Ctrl+V`
-            : `PDF copied (${data.fileName}) — Ctrl+V in WhatsApp`
-        };
-      }
-      return {
-        success: true,
-        message: lang === 'tr'
-          ? `PDF indirildi (${data.fileName})`
-          : `PDF downloaded (${data.fileName})`
-      };
-    }, { title: lang === 'tr' ? 'PDF indiriliyor' : 'Downloading PDF' });
+      return formatCopyPdfResult(finalData);
+    }, getCopyPdfProgressOpts());
   } catch (err) {
     // runWithDownloadProgress already shows error modal when thrown from workFn
     // but if open failed before that:
