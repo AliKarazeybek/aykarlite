@@ -118,18 +118,23 @@ function loadSaleLineRows(db, sale) {
     return sale.line_items
       .map(l => ({
         name: String((l && l.name) || '').trim(),
-        qty: Math.max(1, parseInt(l && l.qty, 10) || 1)
+        qty: Math.max(1, parseInt(l && l.qty, 10) || 1),
+        location: String((l && (l.location ?? l.loc)) || '').trim()
       }))
       .filter(r => r.name);
   }
   if (db && sale && sale.id) {
     try {
       const rows = db.prepare(
-        'SELECT name, qty FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC'
+        'SELECT name, qty, location FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC'
       ).all(sale.id);
       if (rows.length) {
         return rows
-          .map(r => ({ name: String(r.name || '').trim(), qty: Math.max(1, parseInt(r.qty, 10) || 1) }))
+          .map(r => ({
+            name: String(r.name || '').trim(),
+            qty: Math.max(1, parseInt(r.qty, 10) || 1),
+            location: String(r.location || '').trim()
+          }))
           .filter(r => r.name);
       }
     } catch (_) {}
@@ -163,7 +168,7 @@ function buildReservationItemsFromSale(db, sale) {
     name: r.name,
     qty: r.qty,
     color: '',
-    location: resolveItemReservationLocation(r.name, locStr, prodNameSet),
+    location: r.location || resolveItemReservationLocation(r.name, locStr, prodNameSet),
     delivery_date: String((sale && sale.promised_delivery_date) || '').trim(),
     store_officer: '',
     warehouse_officer: '',
@@ -722,8 +727,9 @@ function generateReservationPrintHtml(db, row, lang = 'en', autoPrint = false) {
 // =========================================================================
 function isProductionSale(sale, db) {
   if (!sale || Number(sale.is_cancelled) === 1) return false;
-  const lineNames = loadSaleLineRows(db, sale).map(r => r.name).join(' ');
-  const hay = `${sale.status || ''} ${sale.items || ''} ${sale.notes || ''} ${sale.agreement_note || ''} ${lineNames}`;
+  const rows = loadSaleLineRows(db, sale);
+  const lineText = rows.map(r => `${r.name} ${r.location || ''}`).join(' ');
+  const hay = `${sale.status || ''} ${sale.items || ''} ${sale.notes || ''} ${sale.agreement_note || ''} ${lineText}`;
   return isProdText(hay);
 }
 
@@ -733,10 +739,11 @@ function buildProductionItemsFromSale(db, sale) {
   const locStr = String((sale && sale.status) || '').trim();
   const notesStr = String((sale && (sale.notes || sale.agreement_note)) || '').trim();
   const prodNameSet = detectProductionItemNames(rawRows, locStr, notesStr);
+  const hasPerLineLoc = rawRows.some(r => Boolean(r.location));
 
-  let selected = rawRows.filter(r => prodNameSet.has(r.name) || isProdText(r.name));
-  // Whole-sale production / notes only: all lines go to production form
-  if (!selected.length && (isProdText(locStr) || isProdText(notesStr))) {
+  let selected = rawRows.filter(r => isProdText(r.location) || isProdText(r.name) || (!hasPerLineLoc && prodNameSet.has(r.name)));
+  // Whole-sale production / notes only (when no per-line locations are specified): all lines go to production form
+  if (!selected.length && !hasPerLineLoc && (isProdText(locStr) || isProdText(notesStr))) {
     selected = rawRows;
   }
 

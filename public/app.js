@@ -62,6 +62,8 @@ const translations = {
     att_tab_daily: "Günlük Giriş / Çıkış",
     att_tab_exceptions: "Geç & Devamsızlık",
     att_tab_raw: "Ham Okumalar",
+    att_btn_today: "Bugün",
+    att_btn_month: "Bu Ay",
     hik_modal_title: "Hikvision Parmak İzi Cihazı Ayarları",
     hik_lbl_ip: "Cihaz IP Adresi",
     hik_lbl_user: "Kullanıcı Adı",
@@ -238,6 +240,8 @@ const translations = {
     col_item_name: "Ürün Adı",
     col_qty_short: "Adet",
     col_unit_price_short: "Birim Fiyat (₦)",
+    col_item_location: "Nereden / Depo",
+    ph_sale_entry_location: "Depo / Yer...",
     nav_grp_sales: "Satış & CRM",
     nav_grp_ops: "Operasyon",
     nav_grp_finance: "Finans",
@@ -877,6 +881,8 @@ const translations = {
     att_tab_daily: "Daily Check-In / Out",
     att_tab_exceptions: "Late & Absent",
     att_tab_raw: "Raw Logs",
+    att_btn_today: "Today",
+    att_btn_month: "This Month",
     hik_modal_title: "Hikvision Biometric Device Settings",
     hik_lbl_ip: "Device IP Address",
     hik_lbl_user: "Username",
@@ -1053,6 +1059,8 @@ const translations = {
     col_item_name: "Item / Product Name",
     col_qty_short: "Qty",
     col_unit_price_short: "Unit Price (₦)",
+    col_item_location: "Source / Location",
+    ph_sale_entry_location: "Location / Source...",
     nav_grp_sales: "Sales & CRM",
     nav_grp_ops: "Operations",
     nav_grp_finance: "Finance",
@@ -5061,6 +5069,8 @@ async function openNewSaleModal() {
   }
   const dateEl = document.getElementById('sale-date');
   if (dateEl) dateEl.value = typeof getTodayDateStr === 'function' ? getTodayDateStr() : '';
+  const stEl = document.getElementById('sale-status');
+  if (stEl) stEl.value = '';
   const staffEl = document.getElementById('sale-staff');
   if (staffEl) {
     if (userProfile.name && Array.from(staffEl.options).some(o => o.value === userProfile.name)) {
@@ -5114,11 +5124,13 @@ function editSale(id) {
       name: String(it.name || '').trim(),
       qty: Math.max(1, parseInt(it.qty, 10) || 1),
       price: Math.max(0, parseFloat(it.unit_price) || 0),
+      location: String(it.location || '').trim(),
       isGift: false
     })).filter((it) => it.name);
     const nameEl = document.getElementById('sale-entry-name'); if (nameEl) nameEl.value = '';
     const qtyEl = document.getElementById('sale-entry-qty'); if (qtyEl) qtyEl.value = '1';
     const priceEl = document.getElementById('sale-entry-price'); if (priceEl) priceEl.value = '';
+    const locEl = document.getElementById('sale-entry-location'); if (locEl) locEl.value = '';
     renderSaleBuilderList(false);
   } else {
     renderSaleItemRowsFromString(sale.items || '');
@@ -5272,12 +5284,17 @@ async function handleSaveSale(e) {
   const line_items = (saleBuilderItems || []).map((it) => ({
     name: String(it.name || '').trim(),
     qty: Math.max(1, parseInt(it.qty, 10) || 1),
-    unit_price: Math.max(0, parseFloat(it.price) || 0)
+    unit_price: Math.max(0, parseFloat(it.price) || 0),
+    location: String(it.location || '').trim()
   })).filter((it) => it.name);
   if (!line_items.length) {
     showToast(currentLang === 'tr' ? 'Lütfen en az bir ürün ekleyip + Ekle butonuna basın.' : 'Please add at least one product item.', 'error');
     return;
   }
+  const uniqueLocs = [...new Set(line_items.map((i) => String(i.location || '').trim()).filter(Boolean))];
+  const existingStatus = (document.getElementById('sale-status')?.value || '').trim();
+  const derivedStatus = uniqueLocs.length ? uniqueLocs.join(', ') : (existingStatus || 'PENDING');
+
   const payload = {
     receipt_no: receiptInput.value.trim().toUpperCase(),
     date: document.getElementById('sale-date').value,
@@ -5289,7 +5306,7 @@ async function handleSaveSale(e) {
     paid_amount: parseMoneyInput(document.getElementById('sale-paid').value),
     payment_method: document.getElementById('sale-payment-method').value,
     sales_staff: document.getElementById('sale-staff').value,
-    status: document.getElementById('sale-status').value.trim(),
+    status: derivedStatus,
     notes: document.getElementById('sale-notes').value,
     stock_items: !id ? selectedSaleStockItems.map(i => ({ product_id: i.id, qty: i.qty })) : []
   };
@@ -11379,6 +11396,7 @@ function commitSaleEntryItem(silent = false) {
   const nameEl = document.getElementById('sale-entry-name');
   const qtyEl = document.getElementById('sale-entry-qty');
   const priceEl = document.getElementById('sale-entry-price');
+  const locEl = document.getElementById('sale-entry-location');
   if (!nameEl) return;
 
   const name = nameEl.value.trim();
@@ -11391,14 +11409,16 @@ function commitSaleEntryItem(silent = false) {
   }
   const qty = Math.max(1, parseInt(qtyEl ? qtyEl.value : '1', 10) || 1);
   const price = parseMoneyInput(priceEl ? priceEl.value : '');
+  const location = locEl ? locEl.value.trim() : '';
   const isGift = !(price > 0);
 
-  saleBuilderItems.push({ name, qty, price: price > 0 ? price : 0, isGift });
+  saleBuilderItems.push({ name, qty, price: price > 0 ? price : 0, location, isGift });
 
   // Clear inputs immediately for the next item
   nameEl.value = '';
   if (qtyEl) qtyEl.value = '1';
   if (priceEl) priceEl.value = '';
+  if (locEl) locEl.value = '';
   if (!silent) nameEl.focus();
 
   renderSaleBuilderList(true);
@@ -11421,12 +11441,16 @@ function renderSaleBuilderList(recalcTotal = false) {
       const priceDisplay = it.price > 0
         ? `<span style="font-weight:700; color:var(--text-main); white-space:nowrap;">${formatNaira(lineTotal)}</span>`
         : `<span style="color:var(--text-muted); font-size:11px; white-space:nowrap;">—</span>`;
+      const locBadge = it.location
+        ? `<span style="font-size:10.5px; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.12); padding:1px 6px; border-radius:4px; white-space:nowrap;">${escapeHtml(it.location)}</span>`
+        : '';
       return `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; font-size:12px;">
           <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
             <span style="font-weight:800; color:var(--text-muted); font-size:11px;">${idx + 1}.</span>
             <span style="font-weight:700; color:var(--text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(it.name)}</span>
             <span style="font-weight:700; color:var(--accent-blue); font-size:11px; white-space:nowrap;">×${it.qty}</span>
+            ${locBadge}
           </div>
           <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
             ${priceDisplay}
@@ -11446,6 +11470,7 @@ function renderSaleItemRowsFromString(itemsStr) {
   const nameEl = document.getElementById('sale-entry-name'); if (nameEl) nameEl.value = '';
   const qtyEl = document.getElementById('sale-entry-qty'); if (qtyEl) qtyEl.value = '1';
   const priceEl = document.getElementById('sale-entry-price'); if (priceEl) priceEl.value = '';
+  const locEl = document.getElementById('sale-entry-location'); if (locEl) locEl.value = '';
   renderSaleBuilderList(false);
 }
 
@@ -13088,9 +13113,21 @@ function renderAttendanceTable() {
   }
 
   if (activeAttendanceTab === 'daily' || activeAttendanceTab === 'exceptions') {
-    const list = activeAttendanceTab === 'daily' ? (cachedAttendanceData.daily || []) : (cachedAttendanceData.exceptions || []);
+    const allList = activeAttendanceTab === 'daily' ? (cachedAttendanceData.daily || []) : (cachedAttendanceData.exceptions || []);
+    const eEl = document.getElementById('att-end-date');
+    const nowD = new Date();
+    const padD = (n) => String(n).padStart(2, '0');
+    const todayIso = `${nowD.getFullYear()}-${padD(nowD.getMonth() + 1)}-${padD(nowD.getDate())}`;
+    const targetDay = (eEl && eEl.value) ? eEl.value : todayIso;
+    const showAllDaily = Boolean(window._attDailyShowAll);
+    const list = (activeAttendanceTab === 'daily' && !showAllDaily)
+      ? allList.filter(d => d.date === targetDay)
+      : allList;
+    const toggleBtn = activeAttendanceTab === 'daily'
+      ? `<button type="button" class="btn-secondary" onclick="window._attDailyShowAll=!window._attDailyShowAll; renderAttendanceTable();" style="padding:2px 8px; font-size:10.5px; margin-left:6px;">${showAllDaily ? (isTr ? 'Sadece Bugün' : 'Today Only') : (isTr ? 'Tüm Dönem' : 'All Days')}</button>`
+      : '';
     thead.innerHTML = `<tr>
-      <th style="width:110px;">${isTr ? 'TARİH' : 'DATE'}</th>
+      <th style="width:185px;">${isTr ? 'TARİH' : 'DATE'}${toggleBtn}</th>
       <th style="width:65px; text-align:center;">ID</th>
       <th>${isTr ? 'PERSONEL' : 'STAFF NAME'}</th>
       <th style="text-align:center;">${isTr ? 'İLK GİRİŞ' : 'FIRST IN'}</th>
@@ -13158,13 +13195,36 @@ async function syncAttendanceFromDevice() {
   }
 }
 
+function setAttendanceQuickRange(mode) {
+  const sEl = document.getElementById('att-start-date');
+  const eEl = document.getElementById('att-end-date');
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const monthStartIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  if (mode === 'today') {
+    if (sEl) sEl.value = todayIso;
+    if (eEl) eEl.value = todayIso;
+  } else {
+    if (sEl) sEl.value = monthStartIso;
+    if (eEl) eEl.value = todayIso;
+  }
+  loadAttendance();
+}
+
 function exportAttendanceExcel() {
   const sEl = document.getElementById('att-start-date');
   const eEl = document.getElementById('att-end-date');
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const defStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  const defEnd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const lang = currentLang === 'tr' ? 'tr' : 'en';
-  const params = new URLSearchParams({ lang });
-  if (sEl && sEl.value) params.set('startDate', sEl.value);
-  if (eEl && eEl.value) params.set('endDate', eEl.value);
+  const params = new URLSearchParams({
+    lang,
+    startDate: (sEl && sEl.value) ? sEl.value : defStart,
+    endDate: (eEl && eEl.value) ? eEl.value : defEnd
+  });
   triggerExcelDownload(`/api/attendance/excel?${params.toString()}`);
 }
 

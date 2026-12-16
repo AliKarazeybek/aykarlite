@@ -501,6 +501,10 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
   const graceMins = Number.isFinite(cfg.graceMins) ? cfg.graceMins : 10;
 
   const staffRows = db.prepare('SELECT id, name, role, avatar, hik_employee_no, off_day, active FROM staff WHERE active = 1 ORDER BY id ASC').all();
+  const inactiveRows = db.prepare('SELECT id, name, hik_employee_no FROM staff WHERE active = 0').all();
+  const inactiveStaffIds = new Set(inactiveRows.map(s => Number(s.id)).filter(Boolean));
+  const inactiveEmpNos = new Set(inactiveRows.map(s => String(s.hik_employee_no || '').trim()).filter(Boolean));
+  const inactiveNames = new Set(inactiveRows.map(s => String(s.name || '').trim().toUpperCase()).filter(Boolean));
   const lbDate = new Date(`${startIso}T12:00:00`);
   lbDate.setDate(lbDate.getDate() - 7);
   const pad2 = (n) => String(n).padStart(2, '0');
@@ -535,6 +539,13 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
   }
 
   for (const log of rawLogs) {
+    if (
+      (log.staff_id && inactiveStaffIds.has(Number(log.staff_id))) ||
+      (log.employee_no && inactiveEmpNos.has(String(log.employee_no).trim())) ||
+      (log.employee_name && inactiveNames.has(String(log.employee_name).trim().toUpperCase()))
+    ) {
+      continue;
+    }
     const k1 = `EMP:${log.employee_no}`;
     const k2 = `NAME:${String(log.employee_name || '').trim().toUpperCase()}`;
     if (!empByKey.has(k1) && !empByKey.has(k2)) {

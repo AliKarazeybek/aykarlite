@@ -101,7 +101,8 @@ function normalizeSaleLineItems(raw) {
     if (!name) return null;
     const qty = Math.max(1, parseInt(it.qty ?? it.quantity ?? 1, 10) || 1);
     const unit_price = Math.max(0, parseFloat(it.unit_price ?? it.price ?? it.unitPrice ?? 0) || 0);
-    return { name, qty, unit_price, sort_order: idx };
+    const location = String(it.location ?? it.loc ?? '').trim();
+    return { name, qty, unit_price, location, sort_order: idx };
   }).filter(Boolean);
 }
 
@@ -124,16 +125,16 @@ function replaceSaleItems(saleId, lines) {
   db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(saleId);
   if (!lines || !lines.length) return;
   const ins = db.prepare(
-    'INSERT INTO sale_items (sale_id, name, qty, unit_price, sort_order) VALUES (?, ?, ?, ?, ?)'
+    'INSERT INTO sale_items (sale_id, name, qty, unit_price, location, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
   );
   lines.forEach((it, idx) => {
-    ins.run(saleId, it.name, it.qty, it.unit_price, it.sort_order != null ? it.sort_order : idx);
+    ins.run(saleId, it.name, it.qty, it.unit_price, String(it.location || '').trim(), it.sort_order != null ? it.sort_order : idx);
   });
 }
 
 function getSaleLineItems(saleId) {
   return db.prepare(
-    'SELECT id, name, qty, unit_price, sort_order FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC'
+    'SELECT id, name, qty, unit_price, location, sort_order FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC'
   ).all(saleId);
 }
 
@@ -148,7 +149,7 @@ function attachSaleLineItems(sales) {
   }
   const placeholders = ids.map(() => '?').join(',');
   const rows = db.prepare(
-    `SELECT id, sale_id, name, qty, unit_price, sort_order FROM sale_items WHERE sale_id IN (${placeholders}) ORDER BY sort_order ASC, id ASC`
+    `SELECT id, sale_id, name, qty, unit_price, location, sort_order FROM sale_items WHERE sale_id IN (${placeholders}) ORDER BY sort_order ASC, id ASC`
   ).all(...ids);
   const bySale = new Map();
   for (const r of rows) {
@@ -158,6 +159,7 @@ function attachSaleLineItems(sales) {
       name: r.name,
       qty: r.qty,
       unit_price: r.unit_price,
+      location: r.location || '',
       sort_order: r.sort_order
     });
   }

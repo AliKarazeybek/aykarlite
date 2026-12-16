@@ -2149,6 +2149,8 @@
               <input type="date" id="att-start-date" class="form-input" style="width: 132px; font-weight: 700;" onchange="loadAttendance()">
               <span style="font-weight: 700; color: var(--text-muted);">–</span>
               <input type="date" id="att-end-date" class="form-input" style="width: 132px; font-weight: 700;" onchange="loadAttendance()">
+              <button type="button" class="btn-secondary" onclick="setAttendanceQuickRange('today')" style="padding: 5px 10px; font-size: 11.5px; font-weight: 700;" data-i18n="att_btn_today">Bugün</button>
+              <button type="button" class="btn-secondary" onclick="setAttendanceQuickRange('month')" style="padding: 5px 10px; font-size: 11.5px; font-weight: 700;" data-i18n="att_btn_month">Bu Ay</button>
               <span id="att-last-sync" style="font-size: 11px; color: var(--text-muted); margin-left: 4px;"></span>
             </div>
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto;">
@@ -2290,7 +2292,7 @@
 
   <!-- MODAL: YENİ SATIŞ / DÜZENLE -->
   <div class="modal-overlay" id="modal-sale">
-    <div class="modal-box" style="max-width: 620px; max-height: calc(100vh - 50px); display: flex; flex-direction: column; overflow: hidden;">
+    <div class="modal-box" style="max-width: 780px; width: 94vw; max-height: calc(100vh - 44px); display: flex; flex-direction: column; overflow: hidden;">
       <div class="modal-header" style="padding: 12px 20px; flex-shrink: 0;">
         <div class="modal-title" id="modal-sale-title" data-i18n="modal_sale_title">Yeni Satış / Makbuz Kaydı</div>
         <button class="modal-close" onclick="closeModal('modal-sale')">&times;</button>
@@ -2333,30 +2335,38 @@
             <div class="form-group full">
               <label class="form-label" data-i18n="lbl_items">Satın Alınan Ürünler *</label>
               <div id="sale-item-builder" style="background: var(--bg-main); border: 1px solid var(--border-color); border-radius: 8px; padding: 8px;">
-                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 54px 104px 68px; gap: 6px; font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; padding: 0 0 4px 2px;">
+                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 140px 72px; gap: 6px; font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; padding: 0 0 4px 2px;">
                   <span data-i18n="col_item_name">Ürün / Model Adı</span>
                   <span style="text-align: center;" data-i18n="col_item_qty">Adet</span>
                   <span style="text-align: right;" data-i18n="col_item_price">Fiyat</span>
+                  <span data-i18n="col_item_location">Nereden / Depo</span>
                   <span></span>
                 </div>
-                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 54px 104px 68px; gap: 6px; align-items: center;">
+                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 140px 72px; gap: 6px; align-items: center;">
                   <input type="text" id="sale-entry-name" class="form-input" list="sale-item-suggestions" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Ürün veya hizmet adı yazın..." data-i18n-placeholder="ph_sale_entry_name" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
                   <input type="number" id="sale-entry-qty" class="form-input" style="width: 100%; min-width: 0; padding: 6px 4px; font-size: 12px; text-align: center; font-weight: 700;" min="1" value="1" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
                   <input type="text" id="sale-entry-price" inputmode="numeric" class="form-input money-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px; text-align: right; font-weight: 700;" placeholder="0" autocomplete="off" oninput="formatSaleEntryPrice(this)" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
+                  <input type="text" id="sale-entry-location" class="form-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Depo / Yer..." data-i18n-placeholder="ph_sale_entry_location" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
                   <button type="button" class="btn-primary" style="width: 100%; height: 32px; padding: 0 8px; font-size: 12px; font-weight: 700; background: #16a34a; border-color: #16a34a; display: inline-flex; align-items: center; justify-content: center;" onclick="commitSaleEntryItem()" data-i18n="btn_add">+ Ekle</button>
                 </div>
-                <div id="sale-item-rows" style="display: flex; flex-direction: column; gap: 5px; margin-top: 7px; max-height: 115px; overflow-y: auto;"></div>
+                <div id="sale-item-rows" style="display: flex; flex-direction: column; gap: 5px; margin-top: 7px; max-height: 150px; overflow-y: auto;"></div>
               </div>
               <datalist id="sale-item-suggestions"></datalist>
               <input type="hidden" id="sale-items">
             </div>
-            <div class="form-group">
-              <label class="form-label" data-i18n="lbl_total_amount">Toplam Satış Tutarı (₦) *</label>
-              <input type="text" inputmode="numeric" id="sale-total" class="form-input money-input" placeholder="0" autocomplete="off" required oninput="calcSaleBalance()">
-            </div>
-            <div class="form-group">
-              <label class="form-label" data-i18n="lbl_paid_amount">Ödenen / Alınan Peşinat (₦) *</label>
-              <input type="text" inputmode="numeric" id="sale-paid" class="form-input money-input" placeholder="0" autocomplete="off" required oninput="calcSaleBalance()">
+            <div class="form-group full" style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;">
+              <div>
+                <label class="form-label" data-i18n="lbl_total_amount">Toplam Satış Tutarı (₦) *</label>
+                <input type="text" inputmode="numeric" id="sale-total" class="form-input money-input" placeholder="0" autocomplete="off" required oninput="calcSaleBalance()">
+              </div>
+              <div>
+                <label class="form-label" data-i18n="lbl_paid_amount">Ödenen / Alınan Peşinat (₦) *</label>
+                <input type="text" inputmode="numeric" id="sale-paid" class="form-input money-input" placeholder="0" autocomplete="off" required oninput="calcSaleBalance()">
+              </div>
+              <div>
+                <label class="form-label" data-i18n="lbl_remaining_balance">Kalan Bakiye (₦)</label>
+                <input type="text" id="sale-balance" class="form-input" readonly style="color: var(--accent-red); font-weight: 700;" autocomplete="off">
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_payment_channel">Ödeme Kanalı (Banka / Kasa) *</label>
@@ -2376,10 +2386,6 @@
               </div>
             </div>
             <div class="form-group">
-              <label class="form-label" data-i18n="lbl_remaining_balance">Kalan Bakiye (₦)</label>
-              <input type="text" id="sale-balance" class="form-input" readonly style="color: var(--accent-red); font-weight: 700;" autocomplete="off">
-            </div>
-            <div class="form-group">
               <label class="form-label" data-i18n="lbl_staff">Satış Temsilcisi *</label>
               <div style="display: flex; gap: 6px; align-items: center;">
                 <select id="sale-staff" class="form-select" style="flex: 1;">
@@ -2391,19 +2397,7 @@
                 <button type="button" class="btn-primary" style="padding: 5px 10px; font-size: 11.5px;" onclick="saveQuickStaffFromModal('quick-sale-staff-name','quick-sale-staff-box','sale-staff')" data-i18n="btn_add">+ Ekle</button>
               </div>
             </div>
-            <div class="form-group">
-              <label class="form-label" data-i18n="lbl_status">Ürün / Teslimat Durumu</label>
-              <div style="display: flex; gap: 6px; align-items: center;">
-                <input type="text" id="sale-status" class="form-input" style="flex: 1;" list="sale-status-suggestions" placeholder="Durum yazın veya + ile ekleyin..." data-i18n-placeholder="sale_status_ph">
-                <button type="button" class="btn-secondary" style="padding: 7px 10px; font-weight: 800; font-size: 13px; color: var(--accent-blue); border-color: rgba(37, 99, 235, 0.35); flex-shrink: 0;" onclick="toggleQuickAddBox('quick-sale-status-box', 'quick-sale-status-name')" title="Yeni Durum Tanımla" data-i18n-title="quick_status_add_title">+</button>
-              </div>
-              <div id="quick-sale-status-box" style="display: none; margin-top: 6px; padding: 8px; border-radius: 8px; background: var(--bg-main); border: 1px solid var(--border-color); gap: 6px; align-items: center;">
-                <input type="text" id="quick-sale-status-name" class="form-input" style="flex: 1; padding: 5px 8px; font-size: 12px;" placeholder="Yeni durum adı..." data-i18n-placeholder="quick_status_ph" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();saveQuickOption('sale_status','quick-sale-status-name','quick-sale-status-box','sale-status');}">
-                <button type="button" class="btn-primary" style="padding: 5px 10px; font-size: 11.5px;" onclick="saveQuickOption('sale_status','quick-sale-status-name','quick-sale-status-box','sale-status')" data-i18n="btn_add">+ Ekle</button>
-              </div>
-              <datalist id="sale-status-suggestions">
-              </datalist>
-            </div>
+            <input type="hidden" id="sale-status">
             <div class="form-group full">
               <label class="form-label" data-i18n="lbl_notes">Özel Notlar</label>
               <input type="text" id="sale-notes" class="form-input" placeholder="Örn: Teslimat notu, renk veya kumaş tercihi..." data-i18n-placeholder="ph_sale_notes">

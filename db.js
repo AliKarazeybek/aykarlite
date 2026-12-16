@@ -372,6 +372,7 @@ function initDatabase() {
       name TEXT NOT NULL,
       qty INTEGER NOT NULL DEFAULT 1,
       unit_price REAL NOT NULL DEFAULT 0,
+      location TEXT DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
@@ -394,6 +395,10 @@ function initDatabase() {
   try {
     db.exec('CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_att_punch_date ON attendance_logs(punch_date)');
+    const siCols = db.prepare('PRAGMA table_info(sale_items)').all().map(c => c.name);
+    if (!siCols.includes('location')) {
+      db.exec("ALTER TABLE sale_items ADD COLUMN location TEXT DEFAULT ''");
+    }
   } catch (e) {
     console.warn('[DB] index warning:', e.message);
   }
