@@ -294,6 +294,106 @@ ipcMain.handle('save-pdf', async (event, options = {}) => {
   }
 });
 
+function probeAykarTerminal(ip, timeoutMs = 550) {
+  return new Promise((resolve) => {
+    const req = http.get(`http://${ip}:5000/api/system/info`, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => {
+        try {
+          if (res.statusCode !== 200) return resolve(null);
+          const info = JSON.parse(body);
+          if (!info || info.port === undefined) return resolve(null);
+          const sReq = http.get(`http://${ip}:5000/api/settings`, (sRes) => {
+            let sBody = '';
+            sRes.on('data', (c) => { sBody += c; });
+            sRes.on('end', () => {
+              let storeName = info.hostname || ip;
+              try {
+                const st = JSON.parse(sBody);
+                if (st && st.store_name) storeName = String(st.store_name).trim();
+              } catch (_) {}
+              resolve({
+                ip,
+                url: info.hostname ? `http://${String(info.hostname).toLowerCase()}.local:5000` : `http://${ip}:5000`,
+                directUrl: `http://${ip}:5000`,
+                hostname: info.hostname || '',
+                storeName
+              });
+            });
+          });
+          sReq.setTimeout(timeoutMs, () => { sReq.destroy(); resolve({ ip, url: `http://${ip}:5000`, directUrl: `http://${ip}:5000`, hostname: info.hostname || '', storeName: info.hostname || ip }); });
+          sReq.on('error', () => resolve({ ip, url: `http://${ip}:5000`, directUrl: `http://${ip}:5000`, hostname: info.hostname || '', storeName: info.hostname || ip }));
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    });
+    req.setTimeout(timeoutMs, () => { req.destroy(); resolve(null); });
+    req.on('error', () => resolve(null));
+  });
+}
+
+ipcMain.handle('get-remote-status', () => {
+  const remoteUrl = resolveRemoteBaseUrl();
+  return { isRemoteMode: Boolean(remoteUrl), remoteUrl };
+});
+
+ipcMain.handle('discover-terminal-pcs', async () => {
+  const ifaces = os.networkInterfaces();
+  const myIps = new Set(['127.0.0.1']);
+  const prefixes = new Set();
+  for (const list of Object.values(ifaces)) {
+    for (const info of (list || [])) {
+      if (info.family === 'IPv4' && !info.internal && info.address) {
+        myIps.add(info.address);
+        const parts = info.address.split('.');
+        if (parts.length === 4) prefixes.add(`${parts[0]}.${parts[1]}.${parts[2]}`);
+      }
+    }
+  }
+  const found = [];
+  for (const prefix of prefixes) {
+    const ips = [];
+    for (let i = 1; i <= 254; i++) {
+      const ip = `${prefix}.${i}`;
+      if (!myIps.has(ip)) ips.push(ip);
+    }
+    const batchSize = 64;
+    for (let i = 0; i < ips.length; i += batchSize) {
+      const chunk = ips.slice(i, i + batchSize);
+      const resList = await Promise.all(chunk.map(ip => probeAykarTerminal(ip, 550)));
+      resList.forEach(item => { if (item) found.push(item); });
+    }
+  }
+  return found;
+});
+
+ipcMain.handle('set-remote-url', async (_evt, rawUrl) => {
+  const cfgFile = path.join(app.getPath('userData'), 'remote_url.txt');
+  let clean = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (clean && !/^https?:\/\//i.test(clean)) clean = `http://${clean}`;
+  if (!clean) {
+    try { if (fs.existsSync(cfgFile)) fs.unlinkSync(cfgFile); } catch (_) {}
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      ensureServerRunning(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL('http://127.0.0.1:5000/#/');
+      });
+    }
+    return { ok: true, isRemoteMode: false, remoteUrl: '' };
+  }
+  fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+  fs.writeFileSync(cfgFile, clean, 'utf8');
+  if (serverProcess) {
+    try { serverProcess.kill(); } catch (_) {}
+    serverProcess = null;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.loadURL(`${clean}/#/`);
+  }
+  return { ok: true, isRemoteMode: true, remoteUrl: clean };
+});
+
 function createWindow() {
   const iconPath = getAppIconPath();
 

@@ -1922,6 +1922,20 @@
               <button type="button" class="btn-primary" style="padding:4px 10px; font-size:11px;" onclick="copySettingsWifiUrl()" data-i18n="copy">KOPYALA</button>
             </div>
           </div>
+
+          <div id="settings-remote-client-box" style="display: none; background: rgba(14, 165, 233, 0.06); border: 1px solid rgba(14, 165, 233, 0.28); border-radius: 8px; padding: 12px 14px; margin-top: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <div style="min-width: 0; flex: 1;">
+                <div style="font-size: 12px; font-weight: 800; color: #0284c7;" data-i18n="settings_client_title">🖥️ 2. Bilgisayar / Ana Terminale Bağlan</div>
+                <div id="settings-client-status" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;" data-i18n="settings_client_desc">Bu bilgisayarı mağazadaki Ana Terminal PC'ye tek tıkla bağlayın (ayrı veritabanı açılmaz).</div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <button type="button" id="btn-scan-terminals" class="btn-primary" style="padding: 6px 12px; font-size: 11.5px; font-weight: 700; background: #0284c7; border-color: #0284c7;" onclick="scanAndShowTerminalPcs()" data-i18n="btn_scan_terminals">🔍 Ana Terminali Otomatik Bul</button>
+                <button type="button" id="btn-disconnect-terminal" class="btn-secondary" style="display: none; padding: 6px 10px; font-size: 11.5px; font-weight: 700; color: var(--accent-red); border-color: rgba(239,68,68,0.35);" onclick="disconnectRemoteTerminal()" data-i18n="btn_disconnect_terminal">Bağımsız Moda Dön</button>
+              </div>
+            </div>
+            <div id="settings-terminal-results" style="display: none; margin-top: 10px; display: flex; flex-direction: column; gap: 6px;"></div>
+          </div>
           <div style="margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: linear-gradient(135deg, rgba(245,158,11,0.10), rgba(37,99,235,0.08)); border: 1.5px solid rgba(245,158,11,0.35); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;"><div><div style="font-size: 12.5px; font-weight: 800; color: var(--text-main);" data-i18n="aykarprime_promo_title">🚀 Aykarprime — E-Ticaret &amp; Bulut ERP</div><div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;" data-i18n="aykarprime_promo_desc">%0 Komisyonlu Online Mağaza, Çoklu Şube Stok &amp; Entegre ERP</div></div><a href="https://aykarprime.com" target="_blank" rel="noopener noreferrer" class="btn-primary" style="padding: 6px 12px; font-size: 11.5px; font-weight: 700; text-decoration: none; white-space: nowrap;">aykarprime.com ↗</a></div>
         </div>
       </section>

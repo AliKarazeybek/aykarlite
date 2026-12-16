@@ -1,6 +1,6 @@
 {
   "name": "aykarlite",
-  "version": "1.5.30",
+  "version": "1.5.31",
   "updateRepo": "AliKarazeybek/aykarlite",
   "description": "AykarLite Showroom Management — Powered by Aykarprime",
   "main": "electron-main.js",

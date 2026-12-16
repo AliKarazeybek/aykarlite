@@ -250,6 +250,10 @@ const translations = {
     att_ov_status: "Durum *",
     att_ov_note: "Mazeret / Görev Notu",
     att_ov_note_ph: "Örn: Lokogoma kurulum devamı, Pazar çalıştı Çarşamba izinli...",
+    settings_client_title: "🖥️ 2. Bilgisayar / Ana Terminale Bağlan",
+    settings_client_desc: "Bu bilgisayarı mağazadaki Ana Terminal PC'ye tek tıkla bağlayın (ayrı veritabanı açılmaz).",
+    btn_scan_terminals: "🔍 Ana Terminali Otomatik Bul",
+    btn_disconnect_terminal: "Bağımsız Moda Dön",
     nav_grp_sales: "Satış & CRM",
     nav_grp_ops: "Operasyon",
     nav_grp_finance: "Finans",
@@ -1077,6 +1081,10 @@ const translations = {
     att_ov_status: "Status *",
     att_ov_note: "Excuse / Duty Note",
     att_ov_note_ph: "e.g. Leftover installation at customer house, Sunday rotation Day Off...",
+    settings_client_title: "🖥️ 2nd PC / Connect to Main Terminal",
+    settings_client_desc: "Connect this PC to your store's Main Terminal PC in 1 click (shares live database).",
+    btn_scan_terminals: "🔍 Auto-Find Main Terminal PC",
+    btn_disconnect_terminal: "Switch to Standalone Mode",
     nav_grp_sales: "Sales & CRM",
     nav_grp_ops: "Operations",
     nav_grp_finance: "Finance",
@@ -12028,6 +12036,7 @@ window.addEventListener('DOMContentLoaded', () => {
   try { loadTasks(); } catch (e) { console.error(e); }
   setTimeout(() => { try { checkAppUpdates(false); } catch (e) {} }, 3000);
   setInterval(() => { try { checkAppUpdates(false); } catch (e) {} }, 6 * 60 * 60 * 1000);
+  setTimeout(() => { try { initRemoteClientUi(); } catch (e) {} }, 1200);
 
   // Dedicated in-page search and filter event listeners
   try {
@@ -13506,6 +13515,100 @@ async function handleSaveAttendanceOverride(e) {
   } catch (err) {
     showResultModal({ status: 'error', title: isTr ? 'Hata' : 'Error', message: err.message, autoCloseMs: 0 });
   }
+}
+
+async function initRemoteClientUi() {
+  const api = window.electronAPI;
+  const box = document.getElementById('settings-remote-client-box');
+  if (!api || typeof api.getRemoteStatus !== 'function') return;
+  if (box) box.style.display = 'block';
+  try {
+    const st = await api.getRemoteStatus();
+    const statusEl = document.getElementById('settings-client-status');
+    const discBtn = document.getElementById('btn-disconnect-terminal');
+    if (st && st.isRemoteMode) {
+      if (statusEl) {
+        statusEl.textContent = currentLang === 'tr'
+          ? `✅ Şu an Ana Terminale bağlı: ${st.remoteUrl}`
+          : `✅ Connected to Main Terminal: ${st.remoteUrl}`;
+      }
+      if (discBtn) discBtn.style.display = 'inline-flex';
+      return;
+    }
+    if (discBtn) discBtn.style.display = 'none';
+    // Fresh empty install auto-detection: if this PC has 0 sales and hasn't declined, auto-scan for Main Terminal PC
+    if (!localStorage.getItem('aykar_skip_remote_prompt') && typeof api.discoverTerminalPcs === 'function') {
+      const sRes = await fetch('/api/sales').catch(() => null);
+      const sList = sRes && sRes.ok ? await sRes.json().catch(() => []) : [];
+      if (Array.isArray(sList) && sList.length === 0) {
+        const found = await api.discoverTerminalPcs();
+        if (Array.isArray(found) && found.length > 0) {
+          const t = found[0];
+          const isTr = currentLang === 'tr';
+          const msg = isTr
+            ? `Ağda Ana Terminal PC bulundu: "${t.storeName}" (${t.ip}). Bu bilgisayarı 2. PC olarak ona bağlamak ister misiniz?`
+            : `Main Terminal PC found on network: "${t.storeName}" (${t.ip}). Connect this PC to it as 2nd Terminal?`;
+          const ok = await showAppConfirm(msg, 'info');
+          if (ok) {
+            await api.setRemoteUrl(t.url || t.directUrl);
+          } else {
+            localStorage.setItem('aykar_skip_remote_prompt', '1');
+          }
+        }
+      }
+    }
+  } catch (_) {}
+}
+
+async function scanAndShowTerminalPcs() {
+  const api = window.electronAPI;
+  const isTr = currentLang === 'tr';
+  if (!api || typeof api.discoverTerminalPcs !== 'function') {
+    showToast(isTr ? 'Bu özellik sadece masaüstü uygulamasında çalışır.' : 'Available in desktop app only.', 'info');
+    return;
+  }
+  const resBox = document.getElementById('settings-terminal-results');
+  const btn = document.getElementById('btn-scan-terminals');
+  if (btn) btn.disabled = true;
+  if (resBox) {
+    resBox.style.display = 'flex';
+    resBox.innerHTML = `<div style="font-size:12px; color:var(--text-muted);">${isTr ? '⏳ Ağdaki Ana Terminal PC aranıyor (2-3 sn)...' : '⏳ Scanning network for Main Terminal PC (2-3s)...'}</div>`;
+  }
+  try {
+    const list = await api.discoverTerminalPcs();
+    if (!list || !list.length) {
+      if (resBox) {
+        resBox.innerHTML = `<div style="font-size:12px; color:#d97706;">${isTr ? 'Ağda başka Ana Terminal PC bulunamadı. Aynı Wi-Fi/LAN ağında olduğunuzdan ve Ana PC\'de AykarLite\'ın açık olduğundan emin olun.' : 'No other Main Terminal PC found. Ensure both PCs are on the same Wi-Fi/LAN and AykarLite is open on the Main PC.'}</div>`;
+      }
+      return;
+    }
+    if (resBox) {
+      resBox.innerHTML = list.map(t => `
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:var(--bg-card); border:1px solid var(--border-color); border-radius:8px;">
+          <div style="font-size:12px;">
+            <b>${escapeHtml(t.storeName || t.hostname || t.ip)}</b>
+            <span style="color:var(--text-muted); margin-left:6px;">(${escapeHtml(t.ip)})</span>
+          </div>
+          <button type="button" class="btn-primary" style="padding:5px 12px; font-size:11.5px; font-weight:700; background:#16a34a; border-color:#16a34a;" onclick="connectToRemoteTerminal('${escapeHtml(t.url || t.directUrl)}')">${isTr ? 'Bağlan' : 'Connect'}</button>
+        </div>
+      `).join('');
+    }
+  } catch (err) {
+    if (resBox) resBox.innerHTML = `<div style="font-size:12px; color:var(--accent-red);">${escapeHtml(err.message)}</div>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function connectToRemoteTerminal(url) {
+  if (!window.electronAPI || typeof window.electronAPI.setRemoteUrl !== 'function') return;
+  showToast(currentLang === 'tr' ? '🔗 Ana Terminale bağlanılıyor...' : '🔗 Connecting to Main Terminal...', 'info');
+  await window.electronAPI.setRemoteUrl(url);
+}
+
+async function disconnectRemoteTerminal() {
+  if (!window.electronAPI || typeof window.electronAPI.setRemoteUrl !== 'function') return;
+  await window.electronAPI.setRemoteUrl('');
 }
 
 function setAttendanceQuickRange(mode) {
