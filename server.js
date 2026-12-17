@@ -62,6 +62,16 @@ function setDownloadFilename(res, fileName) {
   res.setHeader('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`);
 }
 
+// --- image sanitization helper (stored in DB, lazy-loaded via /:id/image) ---
+function sanitizeImageDataUrl(val) {
+  if (val === null || val === undefined) return '';
+  const s = String(val).trim();
+  if (!s) return '';
+  if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s)) return '';
+  if (s.length > 2600000) return ''; // ~2MB base64 cap
+  return s;
+}
+
 // --- sale_items helpers (modal: name / qty / price) ---
 function parseSaleItemsMoney(v) {
   const cleaned = String(v || '').replace(/[^\d]/g, '');
@@ -102,7 +112,10 @@ function normalizeSaleLineItems(raw) {
     const qty = Math.max(1, parseInt(it.qty ?? it.quantity ?? 1, 10) || 1);
     const unit_price = Math.max(0, parseFloat(it.unit_price ?? it.price ?? it.unitPrice ?? 0) || 0);
     const location = String(it.location ?? it.loc ?? '').trim();
-    return { name, qty, unit_price, location, sort_order: idx };
+    const id = parseInt(it.id, 10) || null;
+    const product_id = parseInt(it.product_id, 10) || null;
+    const image_data = it.image_data !== undefined ? sanitizeImageDataUrl(it.image_data) : undefined;
+    return { id, product_id, name, qty, unit_price, location, sort_order: idx, image_data };
   }).filter(Boolean);
 }
 
@@ -122,19 +135,36 @@ function resolveSaleLineItemsFromBody(body) {
 }
 
 function replaceSaleItems(saleId, lines) {
+  const existingRows = db.prepare('SELECT id, image_data FROM sale_items WHERE sale_id = ?').all(saleId);
+  const existingImageById = new Map();
+  for (const r of existingRows) {
+    if (r.image_data) existingImageById.set(r.id, r.image_data);
+  }
   db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(saleId);
   if (!lines || !lines.length) return;
   const ins = db.prepare(
-    'INSERT INTO sale_items (sale_id, name, qty, unit_price, location, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
+    'INSERT INTO sale_items (sale_id, name, qty, unit_price, location, sort_order, image_data) VALUES (?, ?, ?, ?, ?, ?, ?)'
   );
+  const getProdImg = db.prepare('SELECT image_data FROM products WHERE id = ?');
   lines.forEach((it, idx) => {
-    ins.run(saleId, it.name, it.qty, it.unit_price, String(it.location || '').trim(), it.sort_order != null ? it.sort_order : idx);
+    let img = '';
+    if (it.image_data !== undefined) {
+      img = it.image_data;
+    } else if (it.product_id) {
+      const p = getProdImg.get(it.product_id);
+      if (p && p.image_data) img = p.image_data;
+    } else if (it.id && existingImageById.has(it.id)) {
+      img = existingImageById.get(it.id);
+    }
+    ins.run(saleId, it.name, it.qty, it.unit_price, String(it.location || '').trim(), it.sort_order != null ? it.sort_order : idx, img);
   });
 }
 
 function getSaleLineItems(saleId) {
   return db.prepare(
-    'SELECT id, name, qty, unit_price, location, sort_order FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC'
+    `SELECT id, name, qty, unit_price, location, sort_order,
+            CASE WHEN LENGTH(COALESCE(image_data, '')) > 0 THEN 1 ELSE 0 END AS has_image
+     FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC`
   ).all(saleId);
 }
 
@@ -149,7 +179,9 @@ function attachSaleLineItems(sales) {
   }
   const placeholders = ids.map(() => '?').join(',');
   const rows = db.prepare(
-    `SELECT id, sale_id, name, qty, unit_price, location, sort_order FROM sale_items WHERE sale_id IN (${placeholders}) ORDER BY sort_order ASC, id ASC`
+    `SELECT id, sale_id, name, qty, unit_price, location, sort_order,
+            CASE WHEN LENGTH(COALESCE(image_data, '')) > 0 THEN 1 ELSE 0 END AS has_image
+     FROM sale_items WHERE sale_id IN (${placeholders}) ORDER BY sort_order ASC, id ASC`
   ).all(...ids);
   const bySale = new Map();
   for (const r of rows) {
@@ -160,7 +192,8 @@ function attachSaleLineItems(sales) {
       qty: r.qty,
       unit_price: r.unit_price,
       location: r.location || '',
-      sort_order: r.sort_order
+      sort_order: r.sort_order,
+      has_image: r.has_image ? 1 : 0
     });
   }
   const mapped = list.map((s) => ({ ...s, line_items: bySale.get(s.id) || [] }));
@@ -834,12 +867,15 @@ app.use('/api', (req, res, next) => {
 // Save UI preferences (language / theme) directly to SQLite settings so they persist permanently
 app.post('/api/preferences', (req, res) => {
   try {
-    const { app_lang, app_theme } = req.body || {};
+    const { app_lang, app_theme, app_festive } = req.body || {};
     if (app_lang === 'tr' || app_lang === 'en') {
       db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('app_lang', app_lang);
     }
     if (app_theme === 'light' || app_theme === 'dark') {
       db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('app_theme', app_theme);
+    }
+    if (app_festive === 'on' || app_festive === 'off') {
+      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('app_festive', app_festive);
     }
     res.json({ ok: true });
   } catch (err) {
@@ -4441,13 +4477,15 @@ function generateNextSku() {
   return `STK-${String(maxNum + 1).padStart(3, '0')}`;
 }
 
+const STOCK_SELECT_COLS = `id, sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes, active, created_at, updated_at, CASE WHEN LENGTH(COALESCE(image_data, '')) > 0 THEN 1 ELSE 0 END AS has_image`;
+
 app.get('/api/stock', (req, res) => {
   try {
     const search = String(req.query.search || '').trim().toUpperCase();
     const category = String(req.query.category || 'ALL').trim().toUpperCase();
     const stockFilter = String(req.query.stockFilter || 'ALL').trim().toUpperCase();
 
-    const allProducts = db.prepare('SELECT * FROM products WHERE active = 1 ORDER BY name ASC').all();
+    const allProducts = db.prepare(`SELECT ${STOCK_SELECT_COLS} FROM products WHERE active = 1 ORDER BY name ASC`).all();
 
     let totalUnits = 0;
     let lowStockCount = 0;
@@ -4510,6 +4548,7 @@ app.post('/api/stock', (req, res) => {
     const min_stock = Math.max(0, parseInt(req.body.min_stock, 10) || 3);
     const unit = String(req.body.unit || 'Adet').trim() || 'Adet';
     const notes = String(req.body.notes || '').trim();
+    const image_data = sanitizeImageDataUrl(req.body.image_data);
 
     const dup = db.prepare('SELECT id FROM products WHERE UPPER(sku) = ?').get(sku);
     if (dup) return res.status(409).json({ error: `SKU "${sku}" already exists.` });
@@ -4521,11 +4560,11 @@ app.post('/api/stock', (req, res) => {
     } catch (e) {}
 
     const info = db.prepare(`
-      INSERT INTO products (sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes);
+      INSERT INTO products (sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes, image_data)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes, image_data);
 
-    const created = db.prepare('SELECT * FROM products WHERE id = ?').get(info.lastInsertRowid);
+    const created = db.prepare(`SELECT ${STOCK_SELECT_COLS} FROM products WHERE id = ?`).get(info.lastInsertRowid);
     if (stock_qty > 0) {
       db.prepare(`
         INSERT INTO stock_movements (product_id, product_name, movement_type, qty_change, balance_after, ref_no, note)
@@ -4555,6 +4594,7 @@ app.put('/api/stock/:id', (req, res) => {
     const min_stock = req.body.min_stock !== undefined ? Math.max(0, parseInt(req.body.min_stock, 10) || 0) : existing.min_stock;
     const unit = String(req.body.unit || existing.unit || 'Adet').trim();
     const notes = req.body.notes !== undefined ? String(req.body.notes).trim() : existing.notes;
+    const image_data = req.body.image_data !== undefined ? sanitizeImageDataUrl(req.body.image_data) : (existing.image_data || '');
 
     const dup = db.prepare('SELECT id FROM products WHERE UPPER(sku) = ? AND id != ?').get(sku, id);
     if (dup) return res.status(409).json({ error: `SKU "${sku}" already exists.` });
@@ -4562,9 +4602,9 @@ app.put('/api/stock/:id', (req, res) => {
     const diff = stock_qty - (parseInt(existing.stock_qty, 10) || 0);
     db.prepare(`
       UPDATE products
-      SET sku = ?, name = ?, category = ?, cost_price = ?, sale_price = ?, stock_qty = ?, min_stock = ?, unit = ?, notes = ?, updated_at = datetime('now', 'localtime')
+      SET sku = ?, name = ?, category = ?, cost_price = ?, sale_price = ?, stock_qty = ?, min_stock = ?, unit = ?, notes = ?, image_data = ?, updated_at = datetime('now', 'localtime')
       WHERE id = ?
-    `).run(sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes, id);
+    `).run(sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes, image_data, id);
 
     if (diff !== 0) {
       db.prepare(`
@@ -4573,11 +4613,34 @@ app.put('/api/stock/:id', (req, res) => {
       `).run(id, name, diff, stock_qty, sku, 'Manual edit');
     }
 
-    const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+    const updated = db.prepare(`SELECT ${STOCK_SELECT_COLS} FROM products WHERE id = ?`).get(id);
     broadcast('STOCK_UPDATED', updated);
     res.json(updated);
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// Lazy-load product & sale-item images on demand
+app.get('/api/stock/:id/image', (req, res) => {
+  try {
+    const row = db.prepare('SELECT id, image_data FROM products WHERE id = ?').get(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Product not found' });
+    res.set('Cache-Control', 'private, max-age=120');
+    res.json({ ok: true, id: row.id, has_image: Boolean(row.image_data), image_data: row.image_data || '' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/sale-items/:id/image', (req, res) => {
+  try {
+    const row = db.prepare('SELECT id, image_data FROM sale_items WHERE id = ?').get(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Sale item not found' });
+    res.set('Cache-Control', 'private, max-age=120');
+    res.json({ ok: true, id: row.id, has_image: Boolean(row.image_data), image_data: row.image_data || '' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

@@ -224,6 +224,7 @@ function initDatabase() {
       min_stock INTEGER DEFAULT 3,
       unit TEXT DEFAULT 'Adet',
       notes TEXT DEFAULT '',
+      image_data TEXT DEFAULT '',
       active INTEGER DEFAULT 1,
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       updated_at TEXT DEFAULT (datetime('now', 'localtime'))
@@ -375,6 +376,7 @@ function initDatabase() {
       unit_price REAL NOT NULL DEFAULT 0,
       location TEXT DEFAULT '',
       sort_order INTEGER NOT NULL DEFAULT 0,
+      image_data TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
 
@@ -563,6 +565,10 @@ function initDatabase() {
       try { db.exec(`ALTER TABLE staff_monthly_metrics ADD COLUMN ${col} ${def}`); } catch (e) {}
     }
   }
+
+  // Product & sale item lazy-loaded images
+  try { db.exec("ALTER TABLE products ADD COLUMN image_data TEXT DEFAULT ''"); } catch (e) {}
+  try { db.exec("ALTER TABLE sale_items ADD COLUMN image_data TEXT DEFAULT ''"); } catch (e) {}
 
   // Default store settings
   const nameSetting = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');

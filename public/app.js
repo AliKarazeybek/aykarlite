@@ -36,6 +36,7 @@ const translations = {
     lbl_inflow_amount: "Gelen Tutar (₦) *",
     ph_inflow_amount: "Örn: 200000 veya 500000",
     lbl_inflow_source: "Gönderen / Kaynak *",
+    ph_inflow_source: "Örn: Muhasebe / Merkez",
     ph_phone: "Örn: 0800 000 0000",
     ph_call_date: "Örn: GG.AA.YYYY",
     ph_items: "Örn: Ürün A, Ürün B (2 Adet)",
@@ -614,6 +615,11 @@ const translations = {
     settings_theme_desc: "Açık ve koyu tema arasında geçiş yapın.",
     theme_light_btn: "☀️ Gündüz (Açık)",
     theme_dark_btn: "🌙 Gece (Koyu)",
+    settings_festive_title: "🎄 Yılbaşı / Christmas Süslemesi",
+    settings_festive_desc: "Logo Noel şapkası, çam ağacı ve üst yılbaşı ışıklarını açıp kapatın.",
+    festive_on_btn: "🎄 Açık",
+    festive_off_btn: "Kapalı",
+    festive_banner: "🎄 Mutlu Yıllar 2027 ❄️",
     settings_store_title: "Mağaza & Şube Kimliği",
     settings_store_desc: "Sol üstteki logo, pencere başlığı ve Windows görev çubuğu simgesi mağazanızın baş harfine göre anında güncellenir.",
     btn_save_store_settings: "💾 Mağaza Adını Kaydet",
@@ -867,6 +873,7 @@ const translations = {
     lbl_inflow_amount: "Inflow Amount (₦) *",
     ph_inflow_amount: "e.g. 200000 or 500000",
     lbl_inflow_source: "Sender / Source *",
+    ph_inflow_source: "e.g. Accounts / Head Office",
     ph_phone: "e.g. 0800 000 0000",
     ph_call_date: "e.g. DD.MM.YYYY",
     ph_items: "e.g. Product A, Product B (2 Pcs)",
@@ -1445,6 +1452,11 @@ const translations = {
     settings_theme_desc: "Switch between light and dark visual themes.",
     theme_light_btn: "☀️ Light Mode",
     theme_dark_btn: "🌙 Dark Mode",
+    settings_festive_title: "🎄 Christmas / New Year Decor",
+    settings_festive_desc: "Toggle the logo Santa hat, tree and top festive fairy lights.",
+    festive_on_btn: "🎄 On",
+    festive_off_btn: "Off",
+    festive_banner: "🎄 Happy New Year 2027 ❄️",
     settings_store_title: "Store & Branch Identity",
     settings_store_desc: "Top-left logo, window title and taskbar icon update live according to store initials.",
     btn_save_store_settings: "💾 Save Store Settings",
@@ -1717,6 +1729,8 @@ async function loadStoreSettingsFromDB() {
       if ((data.app_theme === 'light' || data.app_theme === 'dark') && data.app_theme !== currentTheme) {
         applyTheme(data.app_theme);
       }
+      const festiveSaved = data.app_festive || localStorage.getItem('aykar_festive') || 'on';
+      applyFestiveTheme(festiveSaved !== 'off');
       applyStoreSettings();
     }
   } catch (e) {
@@ -2322,6 +2336,41 @@ function setAppTheme(theme) {
   showToast(currentLang === 'en' ? (theme === 'dark' ? 'Dark Mode Enabled 🌙' : 'Light Mode Enabled ☀️') : (theme === 'dark' ? 'Gece Modu Aktif 🌙' : 'Gündüz Modu Aktif ☀️'), 'info');
 }
 
+function applyFestiveTheme(enabled) {
+  const isOn = Boolean(enabled);
+  document.body.classList.toggle('festive-christmas', isOn);
+  try { localStorage.setItem('aykar_festive', isOn ? 'on' : 'off'); } catch (_) {}
+  const onBtn = document.getElementById('set-festive-on');
+  const offBtn = document.getElementById('set-festive-off');
+  if (onBtn) onBtn.className = isOn ? 'btn-primary' : 'btn-secondary';
+  if (offBtn) offBtn.className = isOn ? 'btn-secondary' : 'btn-primary';
+}
+
+function setAppFestive(enabled) {
+  const isOn = Boolean(enabled);
+  applyFestiveTheme(isOn);
+  fetch('/api/preferences', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ app_festive: isOn ? 'on' : 'off' })
+  }).catch(() => {});
+  showToast(
+    currentLang === 'en'
+      ? (isOn ? 'Christmas decorations enabled 🎄' : 'Christmas decorations hidden')
+      : (isOn ? 'Yılbaşı süslemesi açıldı 🎄' : 'Yılbaşı süslemesi kapatıldı'),
+    'info'
+  );
+}
+
+(function initFestiveFromStorage() {
+  try {
+    const saved = localStorage.getItem('aykar_festive');
+    applyFestiveTheme(saved !== 'off');
+  } catch (_) {
+    applyFestiveTheme(true);
+  }
+})();
+
 function updatePageTitle() {
   const titles = {
     dashboard: currentLang === 'tr' ? 'Dashboard (Genel Bakış)' : 'Dashboard (Overview & Summary)',
@@ -2693,7 +2742,11 @@ async function updateLanInfo(ip) {
       window.managerPinEnabled = Boolean(info.managerPinEnabled);
       if (typeof renderManagerPinStatusUi === 'function') renderManagerPinStatusUi();
       document.querySelectorAll('.host-only-nav, .host-only-section').forEach(el => {
-        el.style.display = window.isHostPc ? '' : 'none';
+        if (el.classList.contains('view-section')) {
+          if (!window.isHostPc) el.style.display = 'none';
+        } else {
+          el.style.display = window.isHostPc ? '' : 'none';
+        }
       });
       if (info.hostname) hostUrl = `http://${info.hostname.toLowerCase()}.local:${info.port || port}`;
       if (info.localIp) ipFallback = `http://${info.localIp}:${info.port || port}`;
@@ -5186,6 +5239,7 @@ async function openNewSaleModal() {
   const docActions = document.getElementById('modal-sale-doc-actions');
   if (docActions) docActions.style.display = 'none';
   selectedSaleStockItems = [];
+  if (typeof resetPendingSaleEntryImage === 'function') resetPendingSaleEntryImage();
   renderSaleStockChips();
   populateSaleStockDropdown();
   populateSaleItemSuggestions();
@@ -5248,6 +5302,7 @@ function editSale(id) {
   const pickerWrap = document.getElementById('sale-stock-picker-wrap');
   if (pickerWrap) pickerWrap.style.display = 'none';
   selectedSaleStockItems = [];
+  if (typeof resetPendingSaleEntryImage === 'function') resetPendingSaleEntryImage();
   renderSaleStockChips();
   document.getElementById('modal-sale-title').textContent = `${currentLang === 'tr' ? 'Makbuzu Düzenle' : 'Edit Receipt'}: ${sale.receipt_no}`;
   document.getElementById('sale-receipt').value = sale.receipt_no;
@@ -5258,10 +5313,12 @@ function editSale(id) {
   populateSaleItemSuggestions();
   if (Array.isArray(sale.line_items) && sale.line_items.length > 0) {
     saleBuilderItems = sale.line_items.map((it) => ({
+      id: it.id || null,
       name: String(it.name || '').trim(),
       qty: Math.max(1, parseInt(it.qty, 10) || 1),
       price: Math.max(0, parseFloat(it.unit_price) || 0),
       location: String(it.location || '').trim(),
+      has_image: it.has_image ? 1 : 0,
       isGift: false
     })).filter((it) => it.name);
     const nameEl = document.getElementById('sale-entry-name'); if (nameEl) nameEl.value = '';
@@ -5453,12 +5510,18 @@ async function handleSaveSale(e) {
     if (firstInp) firstInp.focus();
     return;
   }
-  const line_items = (saleBuilderItems || []).map((it) => ({
-    name: String(it.name || '').trim(),
-    qty: Math.max(1, parseInt(it.qty, 10) || 1),
-    unit_price: Math.max(0, parseFloat(it.price) || 0),
-    location: String(it.location || '').trim()
-  })).filter((it) => it.name);
+  const line_items = (saleBuilderItems || []).map((it) => {
+    const obj = {
+      id: it.id || undefined,
+      product_id: it.product_id || undefined,
+      name: String(it.name || '').trim(),
+      qty: Math.max(1, parseInt(it.qty, 10) || 1),
+      unit_price: Math.max(0, parseFloat(it.price) || 0),
+      location: String(it.location || '').trim()
+    };
+    if (it.image_data !== undefined) obj.image_data = it.image_data;
+    return obj;
+  }).filter((it) => it.name);
   if (!line_items.length) {
     showToast(currentLang === 'tr' ? 'Lütfen en az bir ürün ekleyip + Ekle butonuna basın.' : 'Please add at least one product item.', 'error');
     return;
@@ -6488,7 +6551,11 @@ async function loadExpenses() {
           item.innerHTML = `
             <div>
               <b style="color:var(--text-main);">${escapeHtml(inf.date)}</b>
-              <span style="color:var(--text-muted); margin-left:4px;">${escapeHtml((inf.source === 'Muhasebe / Merkez' && currentLang === 'en') ? 'Accounts / Head Office' : inf.source)}</span>
+              <span style="color:var(--text-muted); margin-left:4px;">${escapeHtml(
+                (inf.source === 'Muhasebe / Merkez' && currentLang === 'en')
+                  ? 'Accounts / Head Office'
+                  : ((inf.source === 'Accounts / Head Office' && currentLang === 'tr') ? 'Muhasebe / Merkez' : inf.source)
+              )}</span>
             </div>
             <div style="display:flex; align-items:center; gap:6px;">
               <b style="color:#16a34a;">+${formatNaira(inf.amount)}</b>
@@ -6615,6 +6682,8 @@ async function deleteExpense(id) {
 function openBudgetInflowModal() {
   document.getElementById('form-petty-inflow').reset();
   document.getElementById('inflow-date').value = getTodayDateStr();
+  const srcEl = document.getElementById('inflow-source');
+  if (srcEl) srcEl.value = currentLang === 'en' ? 'Accounts / Head Office' : 'Muhasebe / Merkez';
   openModal('modal-petty-inflow');
 }
 
@@ -10767,11 +10836,18 @@ async function loadStock(silent = false) {
         badgeColor = '#d97706'; badgeBg = 'rgba(217, 119, 6, 0.14)'; statusTxt = currentLang === 'tr' ? 'KRİTİK' : 'LOW';
       }
 
+      const imgBadge = p.has_image
+        ? `<button type="button" onclick="viewStockProductImage(${p.id}, '${String(p.name).replace(/'/g, "\\'")}')" title="${currentLang === 'tr' ? 'Fotoğrafı Görüntüle' : 'View Photo'}" style="border:1px solid rgba(37,99,235,0.35); background:rgba(37,99,235,0.1); color:var(--accent-blue); border-radius:6px; padding:2px 6px; font-size:11px; cursor:pointer; flex-shrink:0;">&#128247;</button>`
+        : '';
+
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td style="font-weight:700; color:var(--text-muted); font-size:11.5px;">${idx + 1}</td>
         <td>
-          <div style="font-weight:700; color:var(--text-main); font-size:12.5px;">${escapeHtml(p.name)}</div>
+          <div style="display:flex; align-items:center; gap:7px;">
+            <div style="font-weight:700; color:var(--text-main); font-size:12.5px;">${escapeHtml(p.name)}</div>
+            ${imgBadge}
+          </div>
           <div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">
             <span style="font-weight:700; color:var(--accent-blue);">${escapeHtml(p.sku || '-')}</span>
             ${p.notes ? ` • ${escapeHtml(p.notes)}` : ''}
@@ -10920,6 +10996,7 @@ function addStockItemToSale(presetProductId = null, presetQty = null) {
       sku: prod.sku || '',
       name: prod.name,
       unit_price: parseFloat(prod.sale_price) || 0,
+      has_image: prod.has_image ? 1 : 0,
       qty
     });
   }
@@ -10946,12 +11023,16 @@ function syncSaleFieldsFromStockChips() {
     if (existing) {
       existing.qty = i.qty;
       existing.price = price;
+      existing.product_id = i.id;
+      if (i.has_image) existing.has_image = 1;
       existing.isGift = !(price > 0);
     } else {
       saleBuilderItems.push({
+        product_id: i.id,
         name: i.name,
         qty: i.qty,
         price,
+        has_image: i.has_image ? 1 : 0,
         isGift: !(price > 0)
       });
     }
@@ -10989,11 +11070,12 @@ function openAddStockModal() {
   document.getElementById('stock-prod-unit').value = currentLang === 'tr' ? 'Adet' : 'Pcs';
   const qbox = document.getElementById('quick-stock-cat-box');
   if (qbox) qbox.style.display = 'none';
+  if (typeof resetStockModalImage === 'function') resetStockModalImage('');
   populateCustomOptionDropdowns();
   openModal('modal-stock-product');
 }
 
-function openEditStockModal(id) {
+async function openEditStockModal(id) {
   const p = (cachedStockProducts || []).find(x => x.id === id);
   if (!p) return;
   populateCustomOptionDropdowns();
@@ -11018,7 +11100,11 @@ function openEditStockModal(id) {
   document.getElementById('stock-prod-notes').value = p.notes || '';
   const qbox = document.getElementById('quick-stock-cat-box');
   if (qbox) qbox.style.display = 'none';
+  if (typeof resetStockModalImage === 'function') resetStockModalImage(undefined);
   openModal('modal-stock-product');
+  if (p.has_image && typeof loadStockModalImageOnDemand === 'function') {
+    loadStockModalImageOnDemand(p.id);
+  }
 }
 
 async function handleSaveStockProduct(e) {
@@ -11035,6 +11121,9 @@ async function handleSaveStockProduct(e) {
     unit: document.getElementById('stock-prod-unit').value.trim() || 'Adet',
     notes: document.getElementById('stock-prod-notes').value.trim()
   };
+  if (typeof pendingStockModalImage !== 'undefined' && pendingStockModalImage !== undefined) {
+    payload.image_data = pendingStockModalImage;
+  }
 
   try {
     const res = await fetch(id ? `/api/stock/${id}` : '/api/stock', {
@@ -11047,6 +11136,7 @@ async function handleSaveStockProduct(e) {
       showToast(err.error || 'Error saving product', 'error');
       return;
     }
+    if (id && typeof lazyImageCache !== 'undefined') lazyImageCache.delete(`stock:${id}`);
     closeModal('modal-stock-product');
     showToast(currentLang === 'tr' ? 'Stok kartı kaydedildi!' : 'Stock product saved!', 'success');
     await loadStock();
@@ -11658,14 +11748,24 @@ function commitSaleEntryItem(silent = false) {
   const price = parseMoneyInput(priceEl ? priceEl.value : '');
   const location = locEl ? locEl.value.trim() : '';
   const isGift = !(price > 0);
+  const entryImg = (typeof pendingSaleEntryImage === 'string' && pendingSaleEntryImage) ? pendingSaleEntryImage : undefined;
 
-  saleBuilderItems.push({ name, qty, price: price > 0 ? price : 0, location, isGift });
+  saleBuilderItems.push({
+    name,
+    qty,
+    price: price > 0 ? price : 0,
+    location,
+    isGift,
+    image_data: entryImg,
+    has_image: entryImg ? 1 : 0
+  });
 
   // Clear inputs immediately for the next item
   nameEl.value = '';
   if (qtyEl) qtyEl.value = '1';
   if (priceEl) priceEl.value = '';
   if (locEl) locEl.value = '';
+  if (typeof resetPendingSaleEntryImage === 'function') resetPendingSaleEntryImage();
   if (!silent) nameEl.focus();
 
   renderSaleBuilderList(true);
@@ -11691,6 +11791,13 @@ function renderSaleBuilderList(recalcTotal = false) {
       const locBadge = it.location
         ? `<span style="font-size:10.5px; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.12); padding:1px 6px; border-radius:4px; white-space:nowrap;">${escapeHtml(it.location)}</span>`
         : '';
+      const hasImg = Boolean((it.image_data && it.image_data.length > 0) || (it.image_data === undefined && it.has_image));
+      const photoBtnStyle = hasImg
+        ? 'border:1px solid rgba(22,163,74,0.45); background:rgba(22,163,74,0.12); color:#16a34a; border-radius:6px; font-size:12px; cursor:pointer; padding:2px 6px; line-height:1.2;'
+        : 'border:1px solid var(--border-color); background:transparent; color:var(--text-muted); border-radius:6px; font-size:12px; cursor:pointer; padding:2px 6px; line-height:1.2;';
+      const photoBtnTitle = hasImg
+        ? (currentLang === 'tr' ? 'Resmi Görüntüle / Değiştir' : 'View / Change Photo')
+        : (currentLang === 'tr' ? 'Resim Ekle' : 'Attach Photo');
       return `
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; font-size:12px;">
           <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
@@ -11699,8 +11806,9 @@ function renderSaleBuilderList(recalcTotal = false) {
             <span style="font-weight:700; color:var(--accent-blue); font-size:11px; white-space:nowrap;">×${it.qty}</span>
             ${locBadge}
           </div>
-          <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+          <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
             ${priceDisplay}
+            <button type="button" onclick="handleSaleRowPhotoClick(${idx})" title="${photoBtnTitle}" style="${photoBtnStyle}">&#128247;</button>
             <button type="button" onclick="removeSaleBuilderItem(${idx})" title="×" style="border:none; background:transparent; color:var(--accent-red); font-weight:800; font-size:15px; cursor:pointer; padding:0 4px; line-height:1;">×</button>
           </div>
         </div>
@@ -13929,3 +14037,275 @@ async function handleImportAttendanceFile(inputEl) {
     inputEl.value = '';
   }
 }
+
+// ============================================================
+// LAZY-LOADED PRODUCT & SALE-ITEM IMAGES (DB-STORED, ON-DEMAND)
+// ============================================================
+const lazyImageCache = new Map();
+let pendingStockModalImage = undefined;
+let pendingSaleEntryImage = '';
+let activeSaleImageTargetIdx = -1;
+
+async function compressProductImageFile(file, maxDim = 800, quality = 0.8) {
+  if (!file) return '';
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Image read error'));
+    reader.readAsDataURL(file);
+  });
+  const img = await new Promise((resolve, reject) => {
+    const i = new Image();
+    i.onload = () => resolve(i);
+    i.onerror = () => reject(new Error('Invalid image file'));
+    i.src = dataUrl;
+  });
+  let w = img.naturalWidth || img.width || maxDim;
+  let h = img.naturalHeight || img.height || maxDim;
+  if (w > maxDim || h > maxDim) {
+    if (w >= h) {
+      h = Math.max(1, Math.round((h * maxDim) / w));
+      w = maxDim;
+    } else {
+      w = Math.max(1, Math.round((w * maxDim) / h));
+      h = maxDim;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+async function fetchLazyImage(kind, id) {
+  const key = `${kind}:${id}`;
+  if (lazyImageCache.has(key)) return lazyImageCache.get(key);
+  const url = kind === 'stock' ? `/api/stock/${id}/image` : `/api/sale-items/${id}/image`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('Image could not be loaded');
+  const data = await res.json();
+  const imgData = data.image_data || '';
+  if (imgData) lazyImageCache.set(key, imgData);
+  return imgData;
+}
+
+function renderStockModalImagePreview(src) {
+  const box = document.getElementById('stock-prod-image-preview');
+  const clearBtn = document.getElementById('btn-stock-image-clear');
+  if (!box) return;
+  if (src) {
+    box.innerHTML = `<img src="${src}" alt="Preview" style="width:100%; height:100%; object-fit:cover;">`;
+    if (clearBtn) clearBtn.style.display = 'inline-flex';
+  } else {
+    box.innerHTML = '&#128247;';
+    if (clearBtn) clearBtn.style.display = 'none';
+  }
+}
+
+function resetStockModalImage(initialState) {
+  pendingStockModalImage = initialState;
+  const fileEl = document.getElementById('stock-prod-image-file');
+  if (fileEl) fileEl.value = '';
+  renderStockModalImagePreview('');
+}
+
+async function loadStockModalImageOnDemand(productId) {
+  const box = document.getElementById('stock-prod-image-preview');
+  if (box) box.innerHTML = '<span style="font-size:10px; color:var(--text-muted);">...</span>';
+  try {
+    const imgData = await fetchLazyImage('stock', productId);
+    if (pendingStockModalImage === undefined) {
+      renderStockModalImagePreview(imgData);
+    }
+  } catch (_) {
+    if (pendingStockModalImage === undefined) renderStockModalImagePreview('');
+  }
+}
+
+async function handleStockImageFileChange(e) {
+  const file = e && e.target && e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const compressed = await compressProductImageFile(file);
+    pendingStockModalImage = compressed;
+    renderStockModalImagePreview(compressed);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (e && e.target) e.target.value = '';
+  }
+}
+
+function clearStockModalImage() {
+  pendingStockModalImage = '';
+  renderStockModalImagePreview('');
+}
+
+async function previewCurrentStockModalImage() {
+  const id = document.getElementById('stock-prod-id')?.value;
+  const name = document.getElementById('stock-prod-name')?.value || 'Stock Product';
+  if (pendingStockModalImage) {
+    openImageLightbox({ title: name, directSrc: pendingStockModalImage });
+  } else if (pendingStockModalImage === undefined && id) {
+    viewStockProductImage(parseInt(id, 10), name);
+  }
+}
+
+async function openImageLightbox({ title, directSrc, kind, id, onReplace, onRemove }) {
+  const modal = document.getElementById('modal-image-lightbox');
+  const titleEl = document.getElementById('lightbox-title');
+  const imgEl = document.getElementById('lightbox-img');
+  const loadEl = document.getElementById('lightbox-loading');
+  const emptyEl = document.getElementById('lightbox-empty');
+  const repBtn = document.getElementById('lightbox-btn-replace');
+  const remBtn = document.getElementById('lightbox-btn-remove');
+  if (!modal) return;
+
+  if (titleEl) titleEl.textContent = `📷 ${title || (currentLang === 'tr' ? 'Ürün Fotoğrafı' : 'Product Photo')}`;
+  if (imgEl) { imgEl.style.display = 'none'; imgEl.src = ''; }
+  if (emptyEl) emptyEl.style.display = 'none';
+  if (loadEl) loadEl.style.display = 'block';
+
+  if (repBtn) {
+    repBtn.style.display = typeof onReplace === 'function' ? 'inline-flex' : 'none';
+    repBtn.onclick = typeof onReplace === 'function' ? () => { closeModal('modal-image-lightbox'); onReplace(); } : null;
+  }
+  if (remBtn) {
+    remBtn.style.display = typeof onRemove === 'function' ? 'inline-flex' : 'none';
+    remBtn.onclick = typeof onRemove === 'function' ? () => { closeModal('modal-image-lightbox'); onRemove(); } : null;
+  }
+
+  openModal('modal-image-lightbox');
+
+  try {
+    const src = directSrc || (kind && id ? await fetchLazyImage(kind, id) : '');
+    if (loadEl) loadEl.style.display = 'none';
+    if (src && imgEl) {
+      imgEl.src = src;
+      imgEl.style.display = 'block';
+    } else if (emptyEl) {
+      emptyEl.style.display = 'block';
+    }
+  } catch (_) {
+    if (loadEl) loadEl.style.display = 'none';
+    if (emptyEl) emptyEl.style.display = 'block';
+  }
+}
+
+function viewStockProductImage(productId, name) {
+  openImageLightbox({ title: name, kind: 'stock', id: productId });
+}
+
+function updateSaleEntryPhotoBtn() {
+  const btn = document.getElementById('btn-sale-entry-photo');
+  if (!btn) return;
+  if (pendingSaleEntryImage) {
+    btn.style.borderColor = 'rgba(22, 163, 74, 0.55)';
+    btn.style.background = 'rgba(22, 163, 74, 0.14)';
+    btn.style.color = '#16a34a';
+    btn.title = currentLang === 'tr' ? 'Resim eklendi (Değiştirmek için tıklayın)' : 'Photo attached (Click to change)';
+  } else {
+    btn.style.borderColor = '';
+    btn.style.background = '';
+    btn.style.color = '';
+    btn.title = currentLang === 'tr' ? 'Bu satıra resim ekle (veya Ctrl+V)' : 'Attach photo to this item (or Ctrl+V)';
+  }
+}
+
+function resetPendingSaleEntryImage() {
+  pendingSaleEntryImage = '';
+  updateSaleEntryPhotoBtn();
+}
+
+function pickSaleEntryImage() {
+  activeSaleImageTargetIdx = -1;
+  const inp = document.getElementById('sale-item-image-file');
+  if (inp) inp.click();
+}
+
+function pickSaleRowImage(idx) {
+  activeSaleImageTargetIdx = idx;
+  const inp = document.getElementById('sale-item-image-file');
+  if (inp) inp.click();
+}
+
+async function handleSaleItemImageFileChange(e) {
+  const file = e && e.target && e.target.files && e.target.files[0];
+  if (!file) return;
+  try {
+    const compressed = await compressProductImageFile(file);
+    if (activeSaleImageTargetIdx < 0) {
+      pendingSaleEntryImage = compressed;
+      updateSaleEntryPhotoBtn();
+      showToast(currentLang === 'tr' ? '📷 Resim satıra eklendi (+ Ekle ile kaydedin)' : '📷 Photo attached (click + Add)', 'success');
+    } else if (saleBuilderItems[activeSaleImageTargetIdx]) {
+      const it = saleBuilderItems[activeSaleImageTargetIdx];
+      it.image_data = compressed;
+      it.has_image = 1;
+      renderSaleBuilderList(false);
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (e && e.target) e.target.value = '';
+  }
+}
+
+function handleSaleRowPhotoClick(idx) {
+  const it = saleBuilderItems && saleBuilderItems[idx];
+  if (!it) return;
+  const hasImg = Boolean((it.image_data && it.image_data.length > 0) || (it.image_data === undefined && it.has_image));
+  if (!hasImg) {
+    pickSaleRowImage(idx);
+    return;
+  }
+  const kind = it.id ? 'saleItem' : (it.product_id ? 'stock' : null);
+  const targetId = it.id || it.product_id || null;
+  openImageLightbox({
+    title: it.name,
+    directSrc: it.image_data || '',
+    kind,
+    id: targetId,
+    onReplace: () => pickSaleRowImage(idx),
+    onRemove: () => {
+      it.image_data = '';
+      it.has_image = 0;
+      renderSaleBuilderList(false);
+    }
+  });
+}
+
+document.addEventListener('paste', async (e) => {
+  const items = e.clipboardData && e.clipboardData.items;
+  if (!items) return;
+  let imgFile = null;
+  for (const item of items) {
+    if (item.type && item.type.startsWith('image/')) {
+      imgFile = item.getAsFile();
+      break;
+    }
+  }
+  if (!imgFile) return;
+
+  const stockModal = document.getElementById('modal-stock-product');
+  const saleModal = document.getElementById('modal-sale');
+  if (stockModal && stockModal.classList.contains('active')) {
+    e.preventDefault();
+    try {
+      const compressed = await compressProductImageFile(imgFile);
+      pendingStockModalImage = compressed;
+      renderStockModalImagePreview(compressed);
+      showToast(currentLang === 'tr' ? '📷 Resim panodan eklendi' : '📷 Photo pasted from clipboard', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  } else if (saleModal && saleModal.classList.contains('active')) {
+    e.preventDefault();
+    try {
+      const compressed = await compressProductImageFile(imgFile);
+      pendingSaleEntryImage = compressed;
+      updateSaleEntryPhotoBtn();
+      showToast(currentLang === 'tr' ? '📷 Resim yeni ürün satırına eklendi' : '📷 Photo pasted for new item row', 'success');
+    } catch (err) { showToast(err.message, 'error'); }
+  }
+});
