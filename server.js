@@ -303,6 +303,85 @@ app.use('/api', (req, res, next) => {
   } catch (_) {}
   next();
 });
+app.get('/api/brand/mobile-icon.png', (req, res) => {
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'store_logo'").get();
+    if (row && row.value) {
+      const m = String(row.value).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (m) {
+        res.setHeader('Content-Type', m[1]);
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.send(Buffer.from(m[2], 'base64'));
+      }
+    }
+  } catch (_) {}
+  const fallback = path.join(__dirname, 'public', 'icon-256.png');
+  if (fs.existsSync(fallback)) return res.sendFile(fallback);
+  res.status(404).end();
+});
+
+app.get('/manifest.json', (req, res) => {
+  let storeName = 'AykarLite';
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
+    if (row && row.value && String(row.value).trim()) {
+      storeName = String(row.value).trim();
+    }
+  } catch (_) {}
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.json({
+    name: storeName,
+    short_name: storeName.slice(0, 24),
+    start_url: '/',
+    display: 'standalone',
+    background_color: '#0f172a',
+    theme_color: '#0f172a',
+    icons: [
+      {
+        src: '/api/brand/mobile-icon.png',
+        sizes: '256x256',
+        type: 'image/png',
+        purpose: 'any maskable'
+      }
+    ]
+  });
+});
+
+app.get(['/', '/index.html'], (req, res) => {
+  const indexPath = path.join(__dirname, 'public', 'index.html');
+  let html = fs.readFileSync(indexPath, 'utf8');
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
+    const storeName = (row && row.value ? String(row.value).trim() : '') || '';
+    if (storeName) {
+      const esc = storeName.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      html = html
+        .replace('<meta name="apple-mobile-web-app-title" content="AykarLite">', `<meta name="apple-mobile-web-app-title" content="${esc}">`)
+        .replace('<title>AykarLite - Powered by Aykarprime</title>', `<title>${esc}</title>`);
+    }
+  } catch (_) {}
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.send(html);
+});
+
+// Blocked Remote IP Guard (Main Terminal PC 127.0.0.1 / ::1 can never be blocked)
+app.use((req, res, next) => {
+  try {
+    const rawIp = String((req.socket && req.socket.remoteAddress) || req.ip || '').replace(/^::ffff:/, '');
+    const isLocal = !rawIp || rawIp === '127.0.0.1' || rawIp === '::1';
+    if (!isLocal && typeof isClientIpBlocked === 'function' && isClientIpBlocked(rawIp)) {
+      if (req.path.startsWith('/api')) {
+        return res.status(403).json({ error: 'Access blocked by administrator', blocked: true });
+      }
+      res.status(403).setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Access Blocked</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1120;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center;"><div style="max-width:420px;background:#111827;border:1px solid #334155;border-radius:14px;padding:28px 24px;box-shadow:0 20px 50px rgba(0,0,0,0.5);"><div style="font-size:40px;margin-bottom:10px;">⛔</div><h2 style="margin:0 0 8px;font-size:18px;color:#f87171;">Erişim Yönetici Tarafından Durduruldu</h2><p style="margin:0 0 18px;font-size:13px;color:#94a3b8;line-height:1.5;">Access to AykarLite from this device (${rawIp}) has been paused by the administrator.<br>Engel kaldırıldığında yeniden bağlanabilirsiniz.</p><button onclick="location.reload()" style="background:#2563eb;color:#fff;border:none;border-radius:8px;padding:9px 18px;font-weight:700;cursor:pointer;font-size:13px;">Yeniden Dene / Retry</button></div></body></html>`);
+    }
+  } catch (_) {}
+  next();
+});
+
 app.use(express.static(path.join(__dirname, 'public'), {
   setHeaders: (res, filePath) => {
     if (filePath.endsWith('.html')) {
@@ -349,7 +428,57 @@ function broadcast(type, payload) {
   });
 }
 
+function getClientDeviceNames() {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('client_device_names');
+    if (row && row.value) {
+      const obj = JSON.parse(row.value);
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) return obj;
+    }
+  } catch (_) {}
+  return {};
+}
+
+function setClientDeviceName(ip, name) {
+  const cleanIp = String(ip || '').trim();
+  if (!cleanIp) return;
+  const map = getClientDeviceNames();
+  const cleanName = String(name || '').trim().slice(0, 40);
+  if (cleanName) map[cleanIp] = cleanName;
+  else delete map[cleanIp];
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('client_device_names', JSON.stringify(map));
+}
+
+function getBlockedClientIps() {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('blocked_client_ips');
+    if (row && row.value) {
+      const arr = JSON.parse(row.value);
+      if (Array.isArray(arr)) return arr.map(x => String(x || '').trim()).filter(Boolean);
+    }
+  } catch (_) {}
+  return [];
+}
+
+function isClientIpBlocked(ip) {
+  const cleanIp = String(ip || '').replace(/^::ffff:/, '').trim();
+  if (!cleanIp || cleanIp === '127.0.0.1' || cleanIp === '::1') return false;
+  return getBlockedClientIps().includes(cleanIp);
+}
+
+function setBlockedClientIp(ip, blocked) {
+  const cleanIp = String(ip || '').replace(/^::ffff:/, '').trim();
+  if (!cleanIp || cleanIp === '127.0.0.1' || cleanIp === '::1') return false;
+  const set = new Set(getBlockedClientIps());
+  if (blocked) set.add(cleanIp);
+  else set.delete(cleanIp);
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('blocked_client_ips', JSON.stringify(Array.from(set)));
+  return true;
+}
+
 function getRemoteClientsSnapshot() {
+  const namesMap = getClientDeviceNames();
+  const blockedIps = getBlockedClientIps();
   const byIp = new Map();
   wss.clients.forEach(client => {
     if (client.readyState !== WebSocket.OPEN) return;
@@ -360,15 +489,58 @@ function getRemoteClientsSnapshot() {
         ip: meta.ip,
         device: meta.device || 'Laptop',
         deviceKind: meta.deviceKind || 'laptop',
+        customName: namesMap[meta.ip] || '',
+        currentView: meta.currentView || '',
+        currentViewLabel: meta.currentViewLabel || '',
         connectedAt: meta.connectedAt,
         tabs: 1
       });
     } else {
-      byIp.get(meta.ip).tabs += 1;
+      const entry = byIp.get(meta.ip);
+      entry.tabs += 1;
+      if (meta.currentView) {
+        entry.currentView = meta.currentView;
+        entry.currentViewLabel = meta.currentViewLabel || entry.currentViewLabel;
+      }
     }
   });
   const clients = Array.from(byIp.values());
-  return { count: clients.length, clients };
+  const blocked = blockedIps.map(ip => ({ ip, customName: namesMap[ip] || '' }));
+  return { count: clients.length, clients, blocked };
+}
+
+function sendToClientIp(targetIp, payloadObj) {
+  const cleanIp = String(targetIp || '').trim();
+  if (!cleanIp) return 0;
+  const raw = JSON.stringify(payloadObj);
+  let sent = 0;
+  wss.clients.forEach(client => {
+    if (client.readyState === WebSocket.OPEN && client._clientMeta && !client._clientMeta.isLocal && client._clientMeta.ip === cleanIp) {
+      try {
+        client.send(raw);
+        sent += 1;
+      } catch (_) {}
+    }
+  });
+  return sent;
+}
+
+function disconnectClientIp(targetIp) {
+  const cleanIp = String(targetIp || '').trim();
+  if (!cleanIp) return 0;
+  let closed = 0;
+  wss.clients.forEach(client => {
+    if (client._clientMeta && !client._clientMeta.isLocal && client._clientMeta.ip === cleanIp) {
+      try {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(JSON.stringify({ type: 'CLIENT_BLOCKED', message: 'Access blocked by administrator' }));
+        }
+        setTimeout(() => { try { client.close(4003, 'Blocked by administrator'); } catch (_) {} }, 120);
+        closed += 1;
+      } catch (_) {}
+    }
+  });
+  return closed;
 }
 
 function broadcastRemoteClients() {
@@ -394,12 +566,19 @@ function detectClientDevice(uaRaw) {
 wss.on('connection', (ws, req) => {
   const rawIp = String((req && req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
   const isLocal = !rawIp || rawIp === '127.0.0.1' || rawIp === '::1';
+  if (!isLocal && isClientIpBlocked(rawIp)) {
+    try { ws.send(JSON.stringify({ type: 'CLIENT_BLOCKED', message: 'Access blocked by administrator' })); } catch (_) {}
+    try { ws.close(4003, 'Blocked by administrator'); } catch (_) {}
+    return;
+  }
   const ua = String((req && req.headers && req.headers['user-agent']) || '');
   const detected = detectClientDevice(ua);
   ws._clientMeta = {
     ip: rawIp || 'unknown',
     device: detected.label,
     deviceKind: detected.kind,
+    currentView: 'dashboard',
+    currentViewLabel: 'Dashboard',
     isLocal,
     connectedAt: new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
   };
@@ -410,6 +589,45 @@ wss.on('connection', (ws, req) => {
     remoteClients: getRemoteClientsSnapshot()
   }));
   if (!isLocal) broadcastRemoteClients();
+  ws.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(String(raw || ''));
+      if (!msg || !ws._clientMeta || ws._clientMeta.isLocal) return;
+      if (msg.type === 'CLIENT_HELLO') {
+        const touch = Number(msg.touch) || 0;
+        const sw = Number(msg.screenWidth) || 0;
+        let changed = false;
+        let nextKind = ws._clientMeta.deviceKind;
+        let nextLabel = ws._clientMeta.device;
+        if (touch > 0 && sw > 0 && sw <= 520) {
+          nextKind = 'phone';
+          nextLabel = 'Phone';
+        } else if (touch > 0 && sw > 520 && sw <= 1100 && nextKind === 'laptop') {
+          nextKind = 'tablet';
+          nextLabel = 'Tablet';
+        }
+        if (nextKind !== ws._clientMeta.deviceKind) {
+          ws._clientMeta.deviceKind = nextKind;
+          ws._clientMeta.device = nextLabel;
+          changed = true;
+        }
+        if (msg.view && String(msg.view) !== ws._clientMeta.currentView) {
+          ws._clientMeta.currentView = String(msg.view).slice(0, 48);
+          ws._clientMeta.currentViewLabel = String(msg.viewLabel || msg.view).slice(0, 64);
+          changed = true;
+        }
+        if (changed) broadcastRemoteClients();
+      } else if (msg.type === 'CLIENT_VIEW') {
+        const nextView = String(msg.view || '').slice(0, 48);
+        const nextLabel = String(msg.viewLabel || nextView).slice(0, 64);
+        if (nextView && (nextView !== ws._clientMeta.currentView || nextLabel !== ws._clientMeta.currentViewLabel)) {
+          ws._clientMeta.currentView = nextView;
+          ws._clientMeta.currentViewLabel = nextLabel;
+          broadcastRemoteClients();
+        }
+      }
+    } catch (_) {}
+  });
   ws.on('close', () => {
     if (!isLocal) setTimeout(broadcastRemoteClients, 150);
   });
@@ -623,51 +841,117 @@ function getAuditModuleAndSummary(req) {
   return { module, summary: parts.join(' • ').slice(0, 220) };
 }
 
+function formatAuditMoney(val) {
+  if (val === null || val === undefined || val === '') return '-';
+  const s = String(val).trim();
+  if (s.startsWith('₦')) return s;
+  const n = Number(s);
+  if (!Number.isFinite(n)) return s;
+  return `₦${Math.round(n).toLocaleString('en-US')}`;
+}
+
+function formatAuditItemsList(lineItemsArr, fallbackText) {
+  if (Array.isArray(lineItemsArr) && lineItemsArr.length > 0) {
+    return lineItemsArr.map((it) => {
+      const name = String(it.name || '').trim();
+      if (!name) return '';
+      const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+      const unitPrice = parseFloat(it.unit_price ?? it.price) || 0;
+      const loc = String(it.location || '').trim();
+      const qtyTag = qty > 1 ? ` ×${qty}` : '';
+      const locTag = loc ? ` [${loc}]` : '';
+      const priceTag = unitPrice > 0 ? ` — ₦${Math.round(unitPrice * qty).toLocaleString('en-US')}` : '';
+      return `• ${name}${qtyTag}${locTag}${priceTag}`;
+    }).filter(Boolean).join('\n');
+  }
+  const raw = String(fallbackText || '').trim();
+  if (!raw) return '';
+  return raw.split(/\s*,\s*/).map((part) => {
+    let text = part.trim();
+    if (!text) return '';
+    const m = text.match(/@\s*([\d.,]+)/);
+    let priceTag = '';
+    if (m) {
+      const num = parseInt(String(m[1]).replace(/[^\d]/g, ''), 10) || 0;
+      if (num > 0) priceTag = ` — ₦${num.toLocaleString('en-US')}`;
+      text = text.replace(/@\s*[\d.,]+/g, '').trim();
+    }
+    return `• ${text}${priceTag}`;
+  }).filter(Boolean).join('\n');
+}
+
 function buildAuditDetailsJson(req, module, action) {
   try {
     const b = req.body || {};
     const before = req._auditBefore || null;
-    const skipKeys = new Set(['avatar', 'store_logo_image', 'doc_logo_image', 'photos', 'line_items', 'stock_items']);
+    const skipKeys = new Set(['id', 'created_at', 'updated_at', 'avatar', 'store_logo_image', 'doc_logo_image', 'photos', 'photos_json', 'items_json', 'image_data', 'line_items', 'stock_items', 'items']);
+    const moneyKeys = new Set(['total_amount', 'paid_amount', 'balance', 'amount', 'baffi_price', 'customer_price', 'cost_price', 'sale_price']);
     const labelMap = {
       name: 'Name', customer_name: 'Customer Name', receipt_no: 'Receipt No', date: 'Date',
       phone: 'Phone', role: 'Role', status: 'Status', total_amount: 'Total Amount',
       paid_amount: 'Paid Amount', balance: 'Balance', payment_method: 'Payment Channel',
+      payment_type: 'Payment Type', category: 'Category', staff: 'Staff',
       sales_staff: 'Sales Rep', notes: 'Notes', items: 'Items', description: 'Description',
       amount: 'Amount', active: 'Active', pin: 'PIN', staffName: 'Staff', startDate: 'Start Date',
-      endDate: 'End Date', note: 'Note'
+      endDate: 'End Date', note: 'Note', delivery_date: 'Delivery Date', team: 'Delivery Team',
+      in_charge: 'In-Charge', feedback: 'Feedback', customer_feedback: 'Customer Feedback',
+      visiting_to: 'Visit Type', baffi_price: 'Baffi Price', customer_price: 'Customer Price',
+      call_date: 'Call Date', complaint: 'Complaint', resolution_note: 'Resolution Note',
+      resolved_date: 'Resolved Date', sku: 'SKU', cost_price: 'Cost Price', sale_price: 'Sale Price',
+      stock_qty: 'Stock Qty', min_stock: 'Min Stock', unit: 'Unit', title: 'Title',
+      due_date: 'Due Date', priority: 'Priority', assigned_to: 'Assigned To', is_completed: 'Completed',
+      payment_date: 'Payment Date', hik_employee_no: 'Device ID', off_day: 'Off Day'
+    };
+    const fmtVal = (k, v) => {
+      if (v === null || v === undefined || String(v).trim() === '') return '-';
+      if (moneyKeys.has(k)) return formatAuditMoney(v);
+      return String(v).trim();
     };
     const changes = [];
     if (action === 'UPDATE' && before) {
       for (const k of Object.keys(before)) {
         if (k === 'id' || b[k] === undefined) continue;
         if (skipKeys.has(k)) {
-          if (String(b[k] || '') !== String(before[k] || '')) {
-            changes.push({ field: labelMap[k] || k, from: '(previous)', to: '(updated)' });
+          if (k === 'avatar' || k === 'pin') {
+            if (String(b[k] || '') !== String(before[k] || '')) {
+              changes.push({ field: labelMap[k] || k, from: '(previous)', to: '(updated)' });
+            }
           }
           continue;
         }
         const oldVal = before[k] == null ? '' : String(before[k]).trim();
         const newVal = b[k] == null ? '' : String(b[k]).trim();
-        if (oldVal !== newVal) {
-          changes.push({ field: labelMap[k] || k, from: oldVal || '-', to: newVal || '-' });
+        const isSameNum = moneyKeys.has(k) && Number(oldVal || 0) === Number(newVal || 0);
+        if (oldVal !== newVal && !isSameNum) {
+          changes.push({ field: labelMap[k] || k, from: fmtVal(k, oldVal), to: fmtVal(k, newVal) });
         }
       }
-      // Also capture extra edited keys in body not in before snapshot
-      for (const k of ['phone', 'notes', 'payment_method', 'sales_staff', 'items']) {
-        if (before[k] === undefined && b[k] !== undefined && String(b[k]).trim() !== '') {
-          changes.push({ field: labelMap[k] || k, from: '-', to: String(b[k]).trim() });
+      // Compare line items (name, qty, price, location) cleanly line-by-line
+      if (before.items !== undefined || Array.isArray(req._auditBeforeLineItems) || Array.isArray(b.line_items) || b.items !== undefined) {
+        const beforeItemsFmt = formatAuditItemsList(req._auditBeforeLineItems, before.items);
+        const afterItemsFmt = formatAuditItemsList(b.line_items, b.items);
+        if (beforeItemsFmt !== afterItemsFmt && (beforeItemsFmt || afterItemsFmt)) {
+          changes.push({ field: 'Items', from: beforeItemsFmt || '-', to: afterItemsFmt || '-' });
         }
       }
     } else if (action === 'CREATE') {
       for (const k of Object.keys(b)) {
         if (skipKeys.has(k) || b[k] === undefined || b[k] === null || String(b[k]).trim() === '') continue;
         if (typeof b[k] === 'object') continue;
-        changes.push({ field: labelMap[k] || k, from: '-', to: String(b[k]).trim() });
+        changes.push({ field: labelMap[k] || k, from: '-', to: fmtVal(k, b[k]) });
+      }
+      const createdItemsFmt = formatAuditItemsList(b.line_items, b.items);
+      if (createdItemsFmt) {
+        changes.push({ field: 'Items', from: '-', to: createdItemsFmt });
       }
     } else if (action === 'DELETE' && before) {
       for (const k of Object.keys(before)) {
         if (k === 'id' || skipKeys.has(k) || before[k] === null || before[k] === '') continue;
-        changes.push({ field: labelMap[k] || k, from: String(before[k]), to: '(deleted)' });
+        changes.push({ field: labelMap[k] || k, from: fmtVal(k, before[k]), to: '(deleted)' });
+      }
+      const delItemsFmt = formatAuditItemsList(req._auditBeforeLineItems, before.items);
+      if (delItemsFmt) {
+        changes.push({ field: 'Items', from: delItemsFmt, to: '(deleted)' });
       }
     }
     return JSON.stringify({ module, action, changes: changes.slice(0, 20) });
@@ -715,8 +999,19 @@ function recordAuditEvent(req) {
     }
 
     const action = req.method === 'POST' ? 'CREATE' : (req.method === 'DELETE' ? 'DELETE' : 'UPDATE');
-    const { module, summary } = getAuditModuleAndSummary(req);
+    let { module, summary } = getAuditModuleAndSummary(req);
     const detailsJson = buildAuditDetailsJson(req, module, action);
+    if (action === 'UPDATE' && detailsJson) {
+      try {
+        const parsed = JSON.parse(detailsJson);
+        if (parsed && Array.isArray(parsed.changes) && parsed.changes.length > 0) {
+          const changedNames = parsed.changes.map(c => c.field).filter(Boolean).slice(0, 4).join(', ');
+          if (changedNames && !summary.includes(`(${changedNames})`)) {
+            summary = `${summary} (${changedNames})`.slice(0, 220);
+          }
+        }
+      } catch (_) {}
+    }
     const ip = String(req.ip || (req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
 
     db.prepare(`
@@ -739,21 +1034,63 @@ function recordAuditEvent(req) {
 
 // Host-PC-Only Guard + Per-Staff / Shared PIN One-Time Override + Auto Audit Logger + Silent Local Downloads
 app.use('/api', (req, res, next) => {
-  // Capture before-state for human-readable Audit Log diffs (Staff, Sales, Payments, Expenses)
+  // Capture full before-state for human-readable Audit Log diffs across ALL modules
   try {
     if (['PUT', 'PATCH', 'DELETE', 'POST'].includes(req.method)) {
       const mStaff = req.path.match(/^\/staff\/(\d+)$/i);
       const mSale = req.path.match(/^\/sales\/(\d+)(?:\/payments)?$/i);
+      const mPay = req.path.match(/^\/(?:sale-payments|payments)\/(\d+)$/i);
       const mExp = req.path.match(/^\/(?:expenses|petty-cash)\/(\d+)$/i);
+      const mInflow = req.path.match(/^\/petty-cash-inflows\/(\d+)$/i);
+      const mDeliv = req.path.match(/^\/deliveries\/(\d+)$/i);
+      const mOffer = req.path.match(/^\/offers\/(\d+)$/i);
+      const mComp = req.path.match(/^\/complaints\/(\d+)$/i);
+      const mProd = req.path.match(/^\/products\/(\d+)$/i);
+      const mTask = req.path.match(/^\/tasks\/(\d+)$/i);
+      const mPr = req.path.match(/^\/(?:pr-logs|pr)\/(\d+)$/i);
+      const mCf = req.path.match(/^\/customer-followups\/(\d+)$/i);
       const mRes = req.path.match(/^\/reservations\/(\d+)$/i);
+      const mPf = req.path.match(/^\/production-forms\/(\d+)$/i);
+      const mIr = req.path.match(/^\/item-requests\/(\d+)$/i);
+      const mBank = req.path.match(/^\/banks\/(\d+)$/i);
       if (mStaff) {
-        req._auditBefore = db.prepare('SELECT id, name, role, active, pin, avatar FROM staff WHERE id = ?').get(parseInt(mStaff[1], 10));
+        req._auditBefore = db.prepare('SELECT * FROM staff WHERE id = ?').get(parseInt(mStaff[1], 10));
       } else if (mSale) {
-        req._auditBefore = db.prepare('SELECT id, receipt_no, customer_name, total_amount, paid_amount, status FROM sales WHERE id = ?').get(parseInt(mSale[1], 10));
+        const saleId = parseInt(mSale[1], 10);
+        req._auditBefore = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+        try {
+          req._auditBeforeLineItems = db.prepare('SELECT name, qty, unit_price, location FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC').all(saleId);
+        } catch (_) {
+          req._auditBeforeLineItems = [];
+        }
+      } else if (mPay) {
+        req._auditBefore = db.prepare('SELECT * FROM sale_payments WHERE id = ?').get(parseInt(mPay[1], 10));
       } else if (mExp) {
-        req._auditBefore = db.prepare('SELECT id, type, description, amount FROM expenses WHERE id = ?').get(parseInt(mExp[1], 10));
+        req._auditBefore = db.prepare('SELECT * FROM expenses WHERE id = ?').get(parseInt(mExp[1], 10));
+      } else if (mInflow) {
+        req._auditBefore = db.prepare('SELECT * FROM petty_cash_inflows WHERE id = ?').get(parseInt(mInflow[1], 10));
+      } else if (mDeliv) {
+        req._auditBefore = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(parseInt(mDeliv[1], 10));
+      } else if (mOffer) {
+        req._auditBefore = db.prepare('SELECT * FROM offers WHERE id = ?').get(parseInt(mOffer[1], 10));
+      } else if (mComp) {
+        req._auditBefore = db.prepare('SELECT * FROM complaints WHERE id = ?').get(parseInt(mComp[1], 10));
+      } else if (mProd) {
+        req._auditBefore = db.prepare('SELECT * FROM products WHERE id = ?').get(parseInt(mProd[1], 10));
+      } else if (mTask) {
+        req._auditBefore = db.prepare('SELECT * FROM tasks WHERE id = ?').get(parseInt(mTask[1], 10));
+      } else if (mPr) {
+        req._auditBefore = db.prepare('SELECT * FROM pr_logs WHERE id = ?').get(parseInt(mPr[1], 10));
+      } else if (mCf) {
+        req._auditBefore = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(parseInt(mCf[1], 10));
       } else if (mRes) {
-        req._auditBefore = db.prepare('SELECT id, receipt_no, customer_name FROM warehouse_reservations WHERE id = ?').get(parseInt(mRes[1], 10));
+        req._auditBefore = db.prepare('SELECT * FROM warehouse_reservations WHERE id = ?').get(parseInt(mRes[1], 10));
+      } else if (mPf) {
+        req._auditBefore = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(parseInt(mPf[1], 10));
+      } else if (mIr) {
+        req._auditBefore = db.prepare('SELECT * FROM item_requests WHERE id = ?').get(parseInt(mIr[1], 10));
+      } else if (mBank) {
+        req._auditBefore = db.prepare('SELECT * FROM bank_accounts WHERE id = ?').get(parseInt(mBank[1], 10));
       }
     }
   } catch (_) {}
@@ -767,8 +1104,9 @@ app.use('/api', (req, res, next) => {
   // App-wide delete + Cancel/Hide: if Manager PIN is configured, require it even on the
   // Main Terminal PC so only Müdür / Yardımcı (PIN holders) can erase data.
   const isCancelToggle = req.method === 'PATCH' && /\/sales\/[^/]+\/cancel-toggle$/i.test(req.path);
+  const isInflowEdit = req.method === 'PUT' && /^\/petty-cash-inflows\/\d+$/i.test(req.path);
   const isAnyDelete = req.method === 'DELETE';
-  if ((isCancelToggle || isAnyDelete) && hasAnyOverridePin()) {
+  if ((isCancelToggle || isInflowEdit || isAnyDelete) && hasAnyOverridePin()) {
     const suppliedPin = String(req.headers['x-manager-pin'] || '').trim();
     const actor = suppliedPin ? resolvePinActor(suppliedPin) : null;
     if (!actor) {
@@ -883,9 +1221,56 @@ app.post('/api/preferences', (req, res) => {
   }
 });
 
-// Connected Remote PCs Status (Host PC only)
+// Connected Remote PCs Status & Remote Controls (Host PC only for mutations)
 app.get('/api/system/clients', (req, res) => {
   res.json(getRemoteClientsSnapshot());
+});
+
+app.post('/api/system/clients/rename', (req, res) => {
+  if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+  const { ip, name } = req.body || {};
+  if (!ip) return res.status(400).json({ error: 'IP required' });
+  setClientDeviceName(ip, name);
+  broadcastRemoteClients();
+  res.json({ success: true, snapshot: getRemoteClientsSnapshot() });
+});
+
+app.post('/api/system/clients/reload', (req, res) => {
+  if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+  const { ip } = req.body || {};
+  if (!ip) return res.status(400).json({ error: 'IP required' });
+  const sent = sendToClientIp(ip, { type: 'FORCE_RELOAD' });
+  res.json({ success: true, sent });
+});
+
+app.post('/api/system/clients/message', (req, res) => {
+  if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+  const { ip, message } = req.body || {};
+  const cleanMsg = String(message || '').trim().slice(0, 400);
+  if (!ip || !cleanMsg) return res.status(400).json({ error: 'IP and message required' });
+  const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const sent = sendToClientIp(ip, { type: 'ADMIN_MESSAGE', message: cleanMsg, from: 'Admin', time });
+  res.json({ success: true, sent });
+});
+
+app.post('/api/system/clients/block', (req, res) => {
+  if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+  const { ip } = req.body || {};
+  if (!ip) return res.status(400).json({ error: 'IP required' });
+  const ok = setBlockedClientIp(ip, true);
+  if (!ok) return res.status(400).json({ error: 'Main Terminal PC cannot be blocked' });
+  const closed = disconnectClientIp(ip);
+  setTimeout(broadcastRemoteClients, 200);
+  res.json({ success: true, closed, snapshot: getRemoteClientsSnapshot() });
+});
+
+app.post('/api/system/clients/unblock', (req, res) => {
+  if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+  const { ip } = req.body || {};
+  if (!ip) return res.status(400).json({ error: 'IP required' });
+  setBlockedClientIp(ip, false);
+  broadcastRemoteClients();
+  res.json({ success: true, snapshot: getRemoteClientsSnapshot() });
 });
 
 // System Info
@@ -2133,6 +2518,31 @@ app.post('/api/petty-cash-inflows', (req, res) => {
   }
 });
 
+app.put('/api/petty-cash-inflows/:id', (req, res) => {
+  try {
+    const id = req.params.id;
+    const existing = db.prepare('SELECT * FROM petty_cash_inflows WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Cash inflow not found' });
+    const { date, amount, source, notes } = req.body;
+    const amt = parseFloat(amount) || 0;
+    const targetDate = String(date || existing.date || getTodayStr()).trim();
+    const cleanSource = String(source || existing.source || 'Muhasebe / Merkez').trim();
+    const cleanNotes = String(notes !== undefined ? notes : (existing.notes || '')).trim();
+    db.prepare(`
+      UPDATE petty_cash_inflows
+      SET date = ?, amount = ?, source = ?, notes = ?
+      WHERE id = ?
+    `).run(targetDate, amt, cleanSource, cleanNotes, id);
+    const updated = db.prepare('SELECT * FROM petty_cash_inflows WHERE id = ?').get(id);
+    updateDailyClosingForDate(targetDate);
+    if (existing.date && existing.date !== targetDate) updateDailyClosingForDate(existing.date);
+    broadcast('PETTY_CASH_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.delete('/api/petty-cash-inflows/:id', (req, res) => {
   try {
     const id = req.params.id;
@@ -2202,6 +2612,53 @@ app.post('/api/offers', (req, res) => {
     const created = db.prepare('SELECT * FROM offers ORDER BY id DESC LIMIT 1').get();
     broadcast('OFFER_CREATED', created);
     res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/offers/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM offers WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Quote not found' });
+    const { offer_no, date, customer_name, phone, sales_staff, visiting_to, items, baffi_price, customer_price, call_date, status, notes } = req.body || {};
+    db.prepare(`
+      UPDATE offers SET
+        offer_no = ?, date = ?, customer_name = ?, phone = ?, sales_staff = ?, visiting_to = ?,
+        items = ?, baffi_price = ?, customer_price = ?, call_date = ?, status = ?, notes = ?
+      WHERE id = ?
+    `).run(
+      offer_no !== undefined ? String(offer_no || '').trim() : existing.offer_no,
+      date !== undefined ? String(date || '').trim() : existing.date,
+      customer_name !== undefined ? String(customer_name || '').trim() : existing.customer_name,
+      phone !== undefined ? String(phone || '').trim() : existing.phone,
+      sales_staff !== undefined ? String(sales_staff || '').trim() : existing.sales_staff,
+      visiting_to !== undefined ? String(visiting_to || '').trim() : existing.visiting_to,
+      items !== undefined ? String(items || '').trim() : existing.items,
+      baffi_price !== undefined ? (parseFloat(baffi_price) || 0) : existing.baffi_price,
+      customer_price !== undefined ? (parseFloat(customer_price) || 0) : existing.customer_price,
+      call_date !== undefined ? String(call_date || '').trim() : existing.call_date,
+      status !== undefined ? String(status || '').trim() : existing.status,
+      notes !== undefined ? String(notes || '').trim() : existing.notes,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM offers WHERE id = ?').get(id);
+    broadcast('OFFER_UPDATED', updated);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/offers/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM offers WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'Quote not found' });
+    db.prepare('DELETE FROM offers WHERE id = ?').run(id);
+    broadcast('OFFER_DELETED', { id });
+    res.json({ success: true });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -4479,58 +4936,433 @@ function generateNextSku() {
 
 const STOCK_SELECT_COLS = `id, sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes, active, created_at, updated_at, CASE WHEN LENGTH(COALESCE(image_data, '')) > 0 THEN 1 ELSE 0 END AS has_image`;
 
+function getFilteredStockData(query = {}) {
+  const search = String(query.search || '').trim().toUpperCase();
+  const category = String(query.category || 'ALL').trim().toUpperCase();
+  const stockFilter = String(query.stockFilter || 'ALL').trim().toUpperCase();
+  const startDate = String(query.startDate || '').trim();
+  const endDate = String(query.endDate || '').trim();
+
+  const allProducts = db.prepare(`SELECT ${STOCK_SELECT_COLS} FROM products WHERE active = 1 ORDER BY name ASC`).all();
+
+  let totalUnits = 0;
+  let lowStockCount = 0;
+  let outOfStockCount = 0;
+  let totalStockValue = 0;
+  let totalCostValue = 0;
+
+  allProducts.forEach(p => {
+    const qty = parseInt(p.stock_qty, 10) || 0;
+    const min = parseInt(p.min_stock, 10) || 0;
+    const sp = parseFloat(p.sale_price) || 0;
+    const cp = parseFloat(p.cost_price) || 0;
+    totalUnits += qty;
+    totalStockValue += qty * sp;
+    totalCostValue += qty * cp;
+    if (qty <= 0) outOfStockCount++;
+    else if (qty <= min) lowStockCount++;
+  });
+
+  const filtered = allProducts.filter(p => {
+    if (category !== 'ALL' && String(p.category || '').toUpperCase() !== category) return false;
+    const qty = parseInt(p.stock_qty, 10) || 0;
+    const min = parseInt(p.min_stock, 10) || 0;
+    if (stockFilter === 'IN_STOCK' && qty <= 0) return false;
+    if (stockFilter === 'LOW' && !(qty > 0 && qty <= min)) return false;
+    if (stockFilter === 'OUT' && qty > 0) return false;
+    if (startDate || endDate) {
+      const rowDate = String(p.created_at || p.updated_at || '').slice(0, 10);
+      if (startDate && (!rowDate || rowDate < startDate)) return false;
+      if (endDate && (!rowDate || rowDate > endDate)) return false;
+    }
+    if (search) {
+      const hay = `${p.sku || ''} ${p.name || ''} ${p.category || ''} ${p.notes || ''}`.toUpperCase();
+      if (!hay.includes(search)) return false;
+    }
+    return true;
+  });
+
+  return {
+    products: filtered,
+    allProducts,
+    summary: {
+      totalProducts: allProducts.length,
+      totalUnits,
+      lowStockCount,
+      outOfStockCount,
+      totalStockValue,
+      totalCostValue
+    }
+  };
+}
+
 app.get('/api/stock', (req, res) => {
   try {
-    const search = String(req.query.search || '').trim().toUpperCase();
-    const category = String(req.query.category || 'ALL').trim().toUpperCase();
-    const stockFilter = String(req.query.stockFilter || 'ALL').trim().toUpperCase();
+    res.json(getFilteredStockData(req.query));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
-    const allProducts = db.prepare(`SELECT ${STOCK_SELECT_COLS} FROM products WHERE active = 1 ORDER BY name ASC`).all();
+app.get('/api/stock/excel', async (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const isTemplate = req.query.template === '1';
+    const data = isTemplate ? { products: [] } : getFilteredStockData(req.query);
+    const storeRow = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
+    const storeName = (storeRow && storeRow.value ? String(storeRow.value).trim() : '') || 'AykarLite';
 
-    let totalUnits = 0;
-    let lowStockCount = 0;
-    let outOfStockCount = 0;
-    let totalStockValue = 0;
-    let totalCostValue = 0;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(isTr ? 'STOK LISTESI' : 'INVENTORY & STOCK', { views: [{ state: 'frozen', ySplit: 3 }] });
+    ws.columns = [
+      { width: 14 }, { width: 32 }, { width: 18 }, { width: 16 },
+      { width: 16 }, { width: 12 }, { width: 12 }, { width: 10 },
+      { width: 18 }, { width: 28 }
+    ];
 
-    allProducts.forEach(p => {
-      const qty = parseInt(p.stock_qty, 10) || 0;
-      const min = parseInt(p.min_stock, 10) || 0;
-      const sp = parseFloat(p.sale_price) || 0;
-      const cp = parseFloat(p.cost_price) || 0;
-      totalUnits += qty;
-      totalStockValue += qty * sp;
-      totalCostValue += qty * cp;
-      if (qty <= 0) outOfStockCount++;
-      else if (qty <= min) lowStockCount++;
+    ws.mergeCells('A1:J1');
+    const c1 = ws.getCell('A1');
+    c1.value = isTemplate
+      ? (isTr ? 'TOPLU STOK YÜKLEME ŞABLONU' : 'BULK INVENTORY IMPORT TEMPLATE')
+      : `${storeName.toUpperCase()} — ${isTr ? 'STOK & ENVANTER LİSTESİ' : 'INVENTORY & STOCK REPORT'}`;
+    c1.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+    c1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    c1.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    ws.getRow(1).height = 28;
+
+    ws.mergeCells('A2:J2');
+    const c2 = ws.getCell('A2');
+    c2.value = isTemplate
+      ? (isTr ? 'Örnek satırı düzenleyip yeni ürünlerinizi alt satırlara ekleyin ve "Excel / CSV Yükle" ile yükleyin.' : 'Edit or add your products below and upload using "Import Excel / CSV".')
+      : `${isTr ? 'Toplam Ürün' : 'Total Items'}: ${data.products.length}   |   ${isTr ? 'Tarih' : 'Date'}: ${getTodayStr()}`;
+    c2.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF334155' } };
+    c2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    ws.getRow(2).height = 20;
+
+    const headers = isTr
+      ? ['SKU', 'ÜRÜN ADI', 'KATEGORİ', 'ALIŞ FİYATI', 'SATIŞ FİYATI', 'STOK ADEDİ', 'KRİTİK STOK', 'BİRİM', 'STOK DEĞERİ', 'NOTLAR']
+      : ['SKU', 'PRODUCT NAME', 'CATEGORY', 'COST PRICE', 'SALE PRICE', 'STOCK QTY', 'MIN STOCK', 'UNIT', 'STOCK VALUE', 'NOTES'];
+    const hRow = ws.getRow(3);
+    headers.forEach((h, i) => {
+      const cell = hRow.getCell(i + 1);
+      cell.value = h;
+      cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+      cell.alignment = { vertical: 'middle', horizontal: (i >= 3 && i <= 8) ? 'center' : 'left' };
     });
+    hRow.height = 24;
 
-    const filtered = allProducts.filter(p => {
-      if (category !== 'ALL' && String(p.category || '').toUpperCase() !== category) return false;
+    if (isTemplate) {
+      ws.addRow(['STK-001', 'Sample Sofa Set', 'SOFA SET', 500000, 750000, 5, 2, isTr ? 'Adet' : 'Pcs', 3750000, 'Showroom']);
+    } else {
+      let totVal = 0;
+      let totQty = 0;
+      data.products.forEach((p, idx) => {
+        const qty = parseInt(p.stock_qty, 10) || 0;
+        const val = qty * (parseFloat(p.sale_price) || 0);
+        totQty += qty;
+        totVal += val;
+        const r = ws.addRow([
+          p.sku || '', p.name || '', p.category || '',
+          Number(p.cost_price) || 0, Number(p.sale_price) || 0,
+          qty, parseInt(p.min_stock, 10) || 0, p.unit || '', val, p.notes || ''
+        ]);
+        r.getCell(4).numFmt = '#,##0';
+        r.getCell(5).numFmt = '#,##0';
+        r.getCell(9).numFmt = '#,##0';
+        if (idx % 2 === 1) {
+          r.eachCell((cell) => {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          });
+        }
+      });
+      const totRow = ws.addRow(['', '', isTr ? 'TOPLAM' : 'TOTAL', '', '', totQty, '', '', totVal, '']);
+      totRow.font = { name: 'Calibri', size: 11, bold: true };
+      totRow.getCell(9).numFmt = '#,##0';
+    }
+
+    const fileName = buildExportFileName([
+      storeName,
+      isTemplate ? (isTr ? 'Stok Sablon' : 'Stock Import Template') : (isTr ? 'Stok Listesi' : 'Inventory Stock'),
+      isTemplate ? '' : getTodayStr()
+    ], 'xlsx');
+
+    const buf = await wb.xlsx.writeBuffer();
+    if (req.query.saveLocal === '1') {
+      const downloadsDir = path.join(os.homedir(), 'Downloads');
+      if (!fs.existsSync(downloadsDir)) fs.mkdirSync(downloadsDir, { recursive: true });
+      fs.writeFileSync(path.join(downloadsDir, fileName), Buffer.from(buf));
+      return res.json({ success: true, fileName });
+    }
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.send(Buffer.from(buf));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/stock/pdf', (req, res) => {
+  try {
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const data = getFilteredStockData(req.query);
+    const storeRow = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
+    const storeName = (storeRow && storeRow.value ? String(storeRow.value).trim() : '') || 'AykarLite';
+    const fmt = (n) => `₦ ${Math.round(Number(n) || 0).toLocaleString('de-DE')}`;
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const totalVal = data.products.reduce((s, p) => s + (parseInt(p.stock_qty, 10) || 0) * (parseFloat(p.sale_price) || 0), 0);
+
+    const rowsHtml = data.products.map((p, idx) => {
       const qty = parseInt(p.stock_qty, 10) || 0;
-      const min = parseInt(p.min_stock, 10) || 0;
-      if (stockFilter === 'IN_STOCK' && qty <= 0) return false;
-      if (stockFilter === 'LOW' && !(qty > 0 && qty <= min)) return false;
-      if (stockFilter === 'OUT' && qty > 0) return false;
-      if (search) {
-        const hay = `${p.sku || ''} ${p.name || ''} ${p.category || ''} ${p.notes || ''}`.toUpperCase();
-        if (!hay.includes(search)) return false;
+      const val = qty * (parseFloat(p.sale_price) || 0);
+      return `<tr>
+        <td style="text-align:center;">${idx + 1}</td>
+        <td><b>${esc(p.sku)}</b></td>
+        <td>${esc(p.name)}</td>
+        <td>${esc(p.category)}</td>
+        <td style="text-align:right;">${fmt(p.cost_price)}</td>
+        <td style="text-align:right;">${fmt(p.sale_price)}</td>
+        <td style="text-align:center;"><b>${qty} ${esc(p.unit)}</b></td>
+        <td style="text-align:right;"><b>${fmt(val)}</b></td>
+      </tr>`;
+    }).join('');
+
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+      body{font-family:Segoe UI,Arial,sans-serif;font-size:11px;color:#0f172a;margin:20px;}
+      h2{margin:0 0 4px 0;font-size:16px;} .sub{color:#475569;margin-bottom:12px;font-size:11px;}
+      table{width:100%;border-collapse:collapse;} th,td{border:1px solid #cbd5e1;padding:6px 8px;}
+      th{background:#1e3a8a;color:#fff;font-size:10px;text-transform:uppercase;}
+      tr:nth-child(even) td{background:#f8fafc;}
+    </style></head><body>
+      <h2>${esc(storeName)} — ${isTr ? 'Stok & Envanter Raporu' : 'Inventory & Stock Report'}</h2>
+      <div class="sub">${isTr ? 'Tarih' : 'Date'}: ${getTodayStr()} &nbsp;|&nbsp; ${isTr ? 'Ürün Sayısı' : 'Items'}: ${data.products.length} &nbsp;|&nbsp; ${isTr ? 'Toplam Stok Değeri' : 'Total Stock Value'}: <b>${fmt(totalVal)}</b></div>
+      <table><thead><tr>
+        <th>#</th><th>SKU</th><th>${isTr ? 'Ürün Adı' : 'Product Name'}</th><th>${isTr ? 'Kategori' : 'Category'}</th>
+        <th>${isTr ? 'Alış' : 'Cost'}</th><th>${isTr ? 'Satış' : 'Sale'}</th><th>${isTr ? 'Adet' : 'Qty'}</th><th>${isTr ? 'Değer' : 'Value'}</th>
+      </tr></thead><tbody>${rowsHtml}</tbody></table>
+    </body></html>`;
+
+    const fileName = buildExportFileName([storeName, isTr ? 'Stok Raporu' : 'Inventory Stock', getTodayStr()], 'pdf');
+    const { pdfPath } = pdfClipboardService.renderHtmlToPdfFile(html, fileName);
+    res.download(pdfPath, fileName);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+async function parseStockSpreadsheetBuffer(fileBase64, fileName) {
+  const buf = Buffer.from(fileBase64, 'base64');
+  const lower = String(fileName || '').toLowerCase();
+  let headers = [];
+  const rows = [];
+
+  if (lower.endsWith('.csv')) {
+    const text = buf.toString('utf8').replace(/^\uFEFF/, '');
+    const lines = text.split(/\r?\n/).filter(l => l.trim());
+    if (lines.length < 2) throw new Error('CSV file has no data rows.');
+    const sep = lines[0].includes(';') && !lines[0].includes(',') ? ';' : ',';
+    const splitLine = (ln) => ln.split(sep).map(c => c.replace(/^"|"$/g, '').trim());
+    headers = splitLine(lines[0]).map((h, idx) => h || `Column_${idx + 1}`);
+    for (let i = 1; i < lines.length; i++) {
+      const cols = splitLine(lines[i]);
+      const obj = {};
+      let hasVal = false;
+      headers.forEach((h, idx) => {
+        const v = cols[idx] || '';
+        if (v) hasVal = true;
+        obj[h] = v;
+      });
+      if (hasVal) rows.push(obj);
+    }
+  } else {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const ws = wb.worksheets[0];
+    if (!ws) throw new Error('Excel worksheet not found.');
+    let headerRowIdx = 1;
+    for (let r = 1; r <= Math.min(10, ws.rowCount); r++) {
+      const vals = ws.getRow(r).values.map(v => String(v || '').toUpperCase());
+      if (vals.some(v => v.includes('PRODUCT') || v.includes('ÜRÜN') || v.includes('NAME') || v.includes('SKU') || v.includes('ITEM') || v.includes('MODEL') || v.includes('PRICE') || v.includes('FİYAT'))) {
+        headerRowIdx = r;
+        break;
       }
-      return true;
+    }
+    const colToHeader = {};
+    ws.getRow(headerRowIdx).eachCell({ includeEmpty: true }, (cell, col) => {
+      const h = String(cell.value || '').trim() || `Column_${col}`;
+      colToHeader[col] = h;
+      headers.push(h);
     });
+    for (let r = headerRowIdx + 1; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const obj = {};
+      let hasVal = false;
+      headers.forEach((h) => { obj[h] = ''; });
+      row.eachCell({ includeEmpty: true }, (cell, col) => {
+        const key = colToHeader[col];
+        if (!key) return;
+        const v = cell.value && typeof cell.value === 'object' && cell.value.result !== undefined ? cell.value.result : cell.value;
+        const str = (v === null || v === undefined) ? '' : String(v).trim();
+        if (str) hasVal = true;
+        obj[key] = str;
+      });
+      if (hasVal) rows.push(obj);
+    }
+  }
+  return { headers: [...new Set(headers.filter(Boolean))], rows };
+}
 
+function smartGuessStockMapping(headers, rows) {
+  const sample = rows.slice(0, 20);
+  const fields = ['name', 'sku', 'category', 'cost_price', 'sale_price', 'stock_qty', 'min_stock', 'unit', 'notes'];
+  const headerSynonyms = {
+    name: ['PRODUCT NAME', 'ÜRÜN ADI', 'URUN ADI', 'PRODUCT', 'ITEM NAME', 'ITEM', 'MODEL', 'DESCRIPTION', 'TITLE', 'NAME', 'AD', 'MALZEME'],
+    sku: ['SKU', 'STOCK CODE', 'STOK KODU', 'PRODUCT CODE', 'CODE', 'KOD', 'BARKOD', 'BARCODE', 'REF', 'ARTICLE'],
+    category: ['CATEGORY', 'KATEGORİ', 'KATEGORI', 'GROUP', 'GRUP', 'TYPE', 'TÜR', 'DEPARTMENT', 'DEPT'],
+    cost_price: ['COST PRICE', 'COST', 'ALIŞ', 'ALIS', 'MALİYET', 'MALIYET', 'PURCHASE', 'WHOLESALE', 'BUY'],
+    sale_price: ['SALE PRICE', 'SELLING PRICE', 'PRICE', 'SATIŞ', 'SATIS', 'FİYAT', 'FIYAT', 'RATE', 'RETAIL', 'AMOUNT', 'UNIT PRICE'],
+    stock_qty: ['STOCK QTY', 'QTY', 'QUANTITY', 'STOK ADED', 'STOK', 'ADET', 'MİKTAR', 'MIKTAR', 'BALANCE', 'COUNT', 'ON HAND', 'AVAILABLE'],
+    min_stock: ['MIN STOCK', 'MIN', 'KRİTİK', 'KRITIK', 'REORDER', 'ALERT'],
+    unit: ['UNIT', 'BİRİM', 'BIRIM', 'UOM', 'MEASURE'],
+    notes: ['NOTES', 'NOTE', 'NOTLAR', 'NOT', 'REMARK', 'COMMENT', 'AÇIKLAMA', 'ACIKLAMA', 'LOCATION', 'SHELF']
+  };
+
+  const scores = [];
+  for (const h of headers) {
+    const hu = h.toUpperCase();
+    const vals = sample.map(r => String(r[h] || '').trim()).filter(Boolean);
+    const numVals = vals.map(v => parseFloat(v.replace(/[^\d.,-]/g, '').replace(/\./g, '').replace(',', '.'))).filter(n => !isNaN(n));
+    const isNumericCol = vals.length > 0 && numVals.length / vals.length >= 0.7;
+    const avgNum = numVals.length ? numVals.reduce((a, b) => a + b, 0) / numVals.length : 0;
+    const uniqRatio = vals.length ? (new Set(vals.map(v => v.toUpperCase())).size / vals.length) : 0;
+    const avgLen = vals.length ? vals.reduce((a, b) => a + b.length, 0) / vals.length : 0;
+
+    for (const f of fields) {
+      let score = 0;
+      const syns = headerSynonyms[f] || [];
+      for (const s of syns) {
+        if (hu === s) { score += 100; break; }
+        if (hu.includes(s)) { score += 60; break; }
+      }
+      // Content-based scoring when headers are unfamiliar
+      if (f === 'name' && !isNumericCol && avgLen >= 5 && uniqRatio >= 0.6) score += 25;
+      if (f === 'sku' && vals.length > 0 && vals.every(v => /^[A-Z0-9\-_\/]{2,20}$/i.test(v)) && uniqRatio >= 0.7) score += 20;
+      if (f === 'category' && !isNumericCol && uniqRatio <= 0.55 && avgLen <= 24) score += 20;
+      if (f === 'unit' && !isNumericCol && vals.some(v => /^(pcs|pc|adet|set|box|kutu|kg|m|pair|unit)$/i.test(v))) score += 40;
+      if (f === 'stock_qty' && isNumericCol && numVals.every(n => Number.isInteger(n) && n >= 0 && n <= 5000)) score += 18;
+      if ((f === 'sale_price' || f === 'cost_price') && isNumericCol && avgNum >= 100) score += 18;
+      if (score > 0) scores.push({ field: f, header: h, score, avgNum, isNumericCol });
+    }
+  }
+
+  scores.sort((a, b) => b.score - a.score);
+  const mapping = {};
+  const usedHeaders = new Set();
+  for (const s of scores) {
+    if (mapping[s.field] || usedHeaders.has(s.header)) continue;
+    mapping[s.field] = s.header;
+    usedHeaders.add(s.header);
+  }
+
+  // If both cost_price and sale_price are numeric, ensure higher average goes to sale_price unless header explicitly says cost/sale
+  if (mapping.cost_price && mapping.sale_price) {
+    const cInfo = scores.find(s => s.field === 'cost_price' && s.header === mapping.cost_price);
+    const sInfo = scores.find(s => s.field === 'sale_price' && s.header === mapping.sale_price);
+    if (cInfo && sInfo && cInfo.score < 60 && sInfo.score < 60 && cInfo.avgNum > sInfo.avgNum) {
+      const tmp = mapping.cost_price;
+      mapping.cost_price = mapping.sale_price;
+      mapping.sale_price = tmp;
+    }
+  }
+  return mapping;
+}
+
+app.post('/api/stock/import-preview', async (req, res) => {
+  try {
+    const fileBase64 = req.body && req.body.fileBase64 ? String(req.body.fileBase64) : '';
+    const fileName = String((req.body && req.body.fileName) || '').trim();
+    if (!fileBase64) return res.status(400).json({ error: 'No file data provided.' });
+    const { headers, rows } = await parseStockSpreadsheetBuffer(fileBase64, fileName);
+    const mapping = smartGuessStockMapping(headers, rows);
     res.json({
-      products: filtered,
-      allProducts,
-      summary: {
-        totalProducts: allProducts.length,
-        totalUnits,
-        lowStockCount,
-        outOfStockCount,
-        totalStockValue,
-        totalCostValue
-      }
+      ok: true,
+      headers,
+      mapping,
+      sampleRows: rows.slice(0, 4),
+      totalRows: rows.length
     });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/stock/import', async (req, res) => {
+  try {
+    const fileBase64 = req.body && req.body.fileBase64 ? String(req.body.fileBase64) : '';
+    const fileName = String((req.body && req.body.fileName) || '').toLowerCase();
+    if (!fileBase64) return res.status(400).json({ error: 'No file data provided.' });
+
+    const { headers, rows: parsedRows } = await parseStockSpreadsheetBuffer(fileBase64, fileName);
+    const mapping = (req.body && req.body.mapping && typeof req.body.mapping === 'object')
+      ? req.body.mapping
+      : smartGuessStockMapping(headers, parsedRows);
+
+    const getCol = (row, field) => {
+      const h = mapping[field];
+      return (h && row[h] !== undefined) ? String(row[h]).trim() : '';
+    };
+    const parseNum = (v) => {
+      const clean = String(v || '').replace(/[^\d.,-]/g, '').replace(/\./g, '').replace(',', '.');
+      return parseFloat(clean) || 0;
+    };
+
+    let added = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    for (const row of parsedRows) {
+      const name = getCol(row, 'name');
+      if (!name || name.toUpperCase() === 'TOTAL' || name.toUpperCase() === 'TOPLAM') {
+        skipped++;
+        continue;
+      }
+      const rawSku = getCol(row, 'sku').toUpperCase();
+      const category = (getCol(row, 'category') || 'OTHERS').toUpperCase();
+      const costPrice = parseNum(getCol(row, 'cost_price'));
+      const salePrice = parseNum(getCol(row, 'sale_price'));
+      const stockQty = Math.max(0, Math.round(parseNum(getCol(row, 'stock_qty'))));
+      const minStock = Math.max(0, Math.round(parseNum(getCol(row, 'min_stock')) || 3));
+      const unit = getCol(row, 'unit') || 'Pcs';
+      const notes = getCol(row, 'notes');
+
+      if (category) {
+        db.prepare("INSERT OR IGNORE INTO custom_options (kind, name) VALUES ('product_category', ?)").run(category);
+      }
+
+      const existing = rawSku
+        ? db.prepare('SELECT id FROM products WHERE UPPER(sku) = ? AND active = 1').get(rawSku)
+        : db.prepare('SELECT id FROM products WHERE UPPER(name) = ? AND active = 1').get(name.toUpperCase());
+
+      if (existing) {
+        db.prepare(`
+          UPDATE products SET name = ?, category = ?, cost_price = ?, sale_price = ?, stock_qty = ?, min_stock = ?, unit = ?, notes = ?, updated_at = datetime('now')
+          WHERE id = ?
+        `).run(name, category, costPrice, salePrice, stockQty, minStock, unit, notes, existing.id);
+        updated++;
+      } else {
+        const sku = rawSku || generateNextSku();
+        db.prepare(`
+          INSERT INTO products (sku, name, category, cost_price, sale_price, stock_qty, min_stock, unit, notes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(sku, name, category, costPrice, salePrice, stockQty, minStock, unit, notes);
+        added++;
+      }
+    }
+
+    broadcast('STOCK_UPDATED', { imported: added + updated });
+    res.json({ ok: true, added, updated, skipped });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -4630,6 +5462,20 @@ app.get('/api/stock/:id/image', (req, res) => {
     res.json({ ok: true, id: row.id, has_image: Boolean(row.image_data), image_data: row.image_data || '' });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/stock/:id/image-raw', (req, res) => {
+  try {
+    const row = db.prepare('SELECT image_data FROM products WHERE id = ?').get(req.params.id);
+    if (!row || !row.image_data) return res.status(404).end();
+    const m = String(row.image_data).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!m) return res.status(404).end();
+    res.set('Content-Type', m[1]);
+    res.set('Cache-Control', 'private, max-age=300');
+    res.send(Buffer.from(m[2], 'base64'));
+  } catch (err) {
+    res.status(500).end();
   }
 });
 
@@ -4990,10 +5836,12 @@ app.post('/api/system/apply-update', async (req, res) => {
     // 3. Download and extract update ZIP
     fs.mkdirSync(extractDir, { recursive: true });
     await httpsDownloadFile(updateAsset.browser_download_url, zipFile);
+    const escZip = zipFile.replace(/'/g, "''");
+    const escExt = extractDir.replace(/'/g, "''");
     execFileSync('powershell.exe', [
       '-NoProfile',
       '-Command',
-      `Expand-Archive -Path '${zipFile.replace(/'/g, "''")}' -DestinationPath '${extractDir.replace(/'/g, "''")}' -Force`
+      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escZip}', '${escExt}')`
     ], { stdio: 'ignore', timeout: 60000 });
 
     // Support both flat update ZIP (server.js at root) and full setup ZIP (app/server.js)

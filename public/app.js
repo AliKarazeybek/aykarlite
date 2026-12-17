@@ -191,6 +191,10 @@ const translations = {
     stock_lbl_min: "Kritik Stok Uyarı",
     stock_lbl_unit: "Birim",
     stock_ph_notes: "Renk, boyut, depo raf bilgisi...",
+    stock_lbl_image: "Ürün Fotoğrafı (Opsiyonel — İhtiyaç Anında Yüklenir)",
+    btn_pick_image: "Resim Seç",
+    btn_remove_image: "Kaldır",
+    stock_image_hint: "Otomatik küçültülüp DB'ye kaydedilir. Ctrl+V ile de yapıştırabilirsiniz.",
     stock_adj_type: "İşlem Türü",
     stock_adj_in: "+ Stok Girişi (Ekle)",
     stock_adj_out: "- Stok Çıkışı (Düş)",
@@ -747,6 +751,9 @@ const translations = {
     lbl_store_price: "Mağaza Liste Fiyatı (₦) *",
     dash_upcoming_deliv: "🚚 Yaklaşan & Bekleyen Teslimatlar",
     btn_all_deliveries: "Tüm Teslimatlar →",
+    btn_all: "Tümü",
+    btn_import_excel_csv: "Excel / CSV Yükle",
+    btn_template: "Şablon",
     col_order_date: "Sipariş Trh",
     col_ordered_items: "Sipariş Edilen Ürünler",
     col_term_1m: "Vade (1 Ay)",
@@ -1028,6 +1035,10 @@ const translations = {
     stock_lbl_min: "Low Stock Alert",
     stock_lbl_unit: "Unit",
     stock_ph_notes: "Color, size, warehouse shelf notes...",
+    stock_lbl_image: "Product Photo (Optional — Load on Demand)",
+    btn_pick_image: "Select Image",
+    btn_remove_image: "Remove",
+    stock_image_hint: "Automatically resized and saved to DB. You can also paste with Ctrl+V.",
     stock_adj_type: "Movement Type",
     stock_adj_in: "+ Stock In (Add)",
     stock_adj_out: "- Stock Out (Deduct)",
@@ -1584,6 +1595,9 @@ const translations = {
     lbl_store_price: "Store List Price (₦) *",
     dash_upcoming_deliv: "🚚 Upcoming & Pending Deliveries",
     btn_all_deliveries: "All Deliveries →",
+    btn_all: "All",
+    btn_import_excel_csv: "Import Excel / CSV",
+    btn_template: "Template",
     col_order_date: "Order Date",
     col_ordered_items: "Ordered Items",
     col_term_1m: "Due (1 Month)",
@@ -2640,11 +2654,35 @@ function initWebSocket() {
 
   ws = new WebSocket(wsUrl);
 
+  ws.onopen = () => {
+    try {
+      const sw = Math.min(window.screen ? window.screen.width : 0, window.screen ? window.screen.height : 0) || window.innerWidth || 0;
+      const touch = navigator.maxTouchPoints || ('ontouchstart' in window ? 1 : 0);
+      const curV = typeof currentView === 'string' && currentView ? currentView : 'dashboard';
+      const curLbl = typeof getReadableViewLabel === 'function' ? getReadableViewLabel(curV) : curV;
+      ws.send(JSON.stringify({ type: 'CLIENT_HELLO', screenWidth: sw, touch, view: curV, viewLabel: curLbl }));
+    } catch (_) {}
+  };
+
   ws.onmessage = (event) => {
     try {
       const msg = JSON.parse(event.data);
       if (msg.type === 'FORCE_RELOAD') {
         window.location.reload();
+        return;
+      }
+      if (msg.type === 'ADMIN_MESSAGE') {
+        if (typeof showAdminBroadcastModal === 'function') {
+          showAdminBroadcastModal(msg.message || '', msg.from || 'Admin', msg.time || '');
+        } else {
+          showToast(msg.message || '', 'info');
+        }
+        return;
+      }
+      if (msg.type === 'CLIENT_BLOCKED') {
+        if (typeof showClientBlockedScreen === 'function') {
+          showClientBlockedScreen();
+        }
         return;
       }
       if (msg.type === 'CONNECTED') {
@@ -2835,60 +2873,355 @@ function remoteDeviceSvg(kind) {
   return `<svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="2" y1="14" x2="22" y2="14"/></svg>`;
 }
 
+function getReadableViewLabel(viewId) {
+  const map = {
+    'dashboard': 'Dashboard',
+    'sales': 'Sales & Receipts',
+    'customers': 'Customers',
+    'offers': 'Quotes & Follow-up',
+    'pr': 'PR & Outreach',
+    'customer-followups': 'Daily Follow-up',
+    'deliveries': 'Deliveries',
+    'delivery-balance': 'Delivery & Balance',
+    'reservations': 'Item Reservation',
+    'production-forms': 'Production Form',
+    'item-requests': 'Item Request',
+    'complaints': 'Complaints',
+    'tasks': 'Tasks',
+    'stock': 'Inventory & Stock',
+    'daily-report': 'Daily Report',
+    'expenses': 'Expenses & Budget',
+    'staff': 'Staff KPIs',
+    'product-eval': 'Product Eval',
+    'attendance': 'Attendance',
+    'settings-general': 'General Settings',
+    'settings-staff': 'Staff Directory',
+    'settings-banks': 'Bank & Payments',
+    'settings-docs': 'Invoice & Waybill',
+    'settings-system': 'System & Backup',
+    'settings-audit': 'Audit Log'
+  };
+  return map[viewId] || String(viewId || 'Dashboard');
+}
+
+function sendClientViewUpdate(viewId) {
+  try {
+    if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        type: 'CLIENT_VIEW',
+        view: viewId || 'dashboard',
+        viewLabel: getReadableViewLabel(viewId)
+      }));
+    }
+  } catch (_) {}
+}
+
+function showAdminBroadcastModal(message, from, time) {
+  const isTr = currentLang === 'tr';
+  let overlay = document.getElementById('modal-admin-broadcast');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'modal-admin-broadcast';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10090';
+    overlay.innerHTML = `
+      <div class="modal-box" style="max-width:440px; width:92vw; border:1.5px solid #2563eb;">
+        <div class="modal-header" style="background:rgba(37,99,235,0.12);">
+          <div class="modal-title" style="display:flex; align-items:center; gap:8px;">
+            <span>💬</span>
+            <span id="admin-bc-title"></span>
+          </div>
+          <button type="button" class="modal-close" onclick="closeModal('modal-admin-broadcast')">&times;</button>
+        </div>
+        <div class="modal-body" style="padding:18px 20px;">
+          <div id="admin-bc-msg" style="font-size:14.5px; font-weight:700; color:var(--text-main); line-height:1.55; white-space:pre-wrap; word-break:break-word;"></div>
+          <div id="admin-bc-meta" style="margin-top:12px; font-size:11px; color:var(--text-muted);"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-primary" onclick="closeModal('modal-admin-broadcast')">${isTr ? 'Tamam' : 'OK'}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+  }
+  const titleEl = document.getElementById('admin-bc-title');
+  const msgEl = document.getElementById('admin-bc-msg');
+  const metaEl = document.getElementById('admin-bc-meta');
+  if (titleEl) titleEl.textContent = isTr ? 'Yönetici Mesajı' : 'Message from Admin';
+  if (msgEl) msgEl.textContent = String(message || '');
+  if (metaEl) metaEl.textContent = `${from || 'Admin'}${time ? ' · ' + time : ''}`;
+  openModal('modal-admin-broadcast');
+}
+
+function showClientBlockedScreen() {
+  if (document.getElementById('client-blocked-overlay')) return;
+  const isTr = currentLang === 'tr';
+  const div = document.createElement('div');
+  div.id = 'client-blocked-overlay';
+  div.style.cssText = 'position:fixed; inset:0; z-index:99999; background:rgba(11,17,32,0.96); display:flex; align-items:center; justify-content:center; padding:24px; text-align:center;';
+  div.innerHTML = `
+    <div style="max-width:420px; background:#111827; border:1px solid #334155; border-radius:14px; padding:28px 24px; box-shadow:0 20px 50px rgba(0,0,0,0.6);">
+      <div style="font-size:40px; margin-bottom:10px;">⛔</div>
+      <h2 style="margin:0 0 8px; font-size:18px; color:#f87171;">${isTr ? 'Erişim Yönetici Tarafından Durduruldu' : 'Access Paused by Administrator'}</h2>
+      <p style="margin:0 0 18px; font-size:13px; color:#94a3b8; line-height:1.5;">${isTr ? 'Bu cihazın AykarLite bağlantısı yönetici tarafından kesildi. Engel kaldırıldığında tekrar bağlanabilirsiniz.' : 'This device has been disconnected by the administrator. Click retry once unblocked.'}</p>
+      <button type="button" onclick="window.location.reload()" class="btn-primary" style="padding:9px 20px; font-weight:700;">${isTr ? 'Yeniden Dene' : 'Retry'}</button>
+    </div>`;
+  document.body.appendChild(div);
+}
+
 function renderRemoteClientsStatus(snapshot) {
-  const data = snapshot || { count: 0, clients: [] };
+  const data = snapshot || { count: 0, clients: [], blocked: [] };
   window._lastRemoteClients = data;
   const btn = document.getElementById('header-remote-pc-btn');
   const iconsEl = document.getElementById('header-remote-pc-icons');
   const titleEl = document.getElementById('remote-pc-pop-title');
   const listEl = document.getElementById('remote-pc-pop-list');
   const clients = Array.isArray(data.clients) ? data.clients : [];
+  const blocked = Array.isArray(data.blocked) ? data.blocked : [];
   const count = Number(data.count) || clients.length || 0;
+  const isTr = currentLang === 'tr';
 
   if (btn) {
     btn.classList.toggle('is-online', count > 0);
     btn.title = count > 0
-      ? (currentLang === 'tr' ? `${count} cihaz bağlı — tıkla detay` : `${count} device(s) online — click for details`)
-      : (currentLang === 'tr' ? 'Bağlı uzak cihaz yok' : 'No remote device connected');
+      ? (isTr ? `${count} cihaz bağlı — kontrol için tıkla` : `${count} device(s) online — click to manage`)
+      : (isTr ? 'Bağlı uzak cihaz yok' : 'No remote device connected');
   }
   if (iconsEl) {
     if (clients.length === 0) {
-      const emptyTxt = currentLang === 'tr' ? 'Cihaz yok' : 'No device';
+      const emptyTxt = isTr ? 'Cihaz yok' : 'No device';
       iconsEl.innerHTML = `<span class="sidebar-remote-empty">${emptyTxt}</span>`;
     } else {
       iconsEl.innerHTML = clients.map(c => {
         const kind = remoteDeviceKind(c);
-        const label = remoteDeviceLabel(kind);
-        const tip = `${label} · ${c.ip || ''}${c.connectedAt ? ' · ' + c.connectedAt : ''}`.trim();
+        const label = c.customName || remoteDeviceLabel(kind);
+        const viewTxt = c.currentViewLabel ? ` · ${c.currentViewLabel}` : '';
+        const tip = `${label} · ${c.ip || ''}${viewTxt}`.trim();
         return `<span class="sidebar-remote-device-icon" data-kind="${kind}" title="${escapeHtml(tip)}">${remoteDeviceSvg(kind)}</span>`;
       }).join('');
     }
   }
   if (titleEl) {
-    titleEl.textContent = currentLang === 'tr'
+    titleEl.textContent = isTr
       ? `Mağaza Ağı (${count} Bağlı)`
       : `Store Network (${count} Online)`;
   }
   if (listEl) {
+    let html = '';
     if (clients.length === 0) {
-      listEl.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); padding:4px 0;">${currentLang === 'tr' ? 'Şu an bağlı uzak cihaz yok.' : 'No remote device connected right now.'}</div>`;
+      html += `<div style="font-size:11px; color:var(--text-muted); padding:4px 0;">${isTr ? 'Şu an bağlı uzak cihaz yok.' : 'No remote device connected.'}</div>`;
     } else {
-      listEl.innerHTML = clients.map(c => {
+      const clickTip = isTr ? 'Kontrol etmek için tıklayın' : 'Click to control device';
+      html += clients.map(c => {
         const kind = remoteDeviceKind(c);
-        const label = remoteDeviceLabel(kind);
+        const label = c.customName || remoteDeviceLabel(kind);
+        const viewLabel = c.currentViewLabel || '';
+        const safeIp = escapeHtml(c.ip || '');
         return `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:5px 7px; border-radius:6px; background:var(--bg-main); font-size:11.5px;">
-          <div style="display:flex; align-items:center; gap:7px; min-width:0;">
-            <span style="display:inline-flex; color:#10b981; flex-shrink:0; width:16px; height:16px;">${remoteDeviceSvg(kind)}</span>
-            <div style="min-width:0;">
-              <div style="font-weight:800; color:var(--text-main);">${escapeHtml(label)}</div>
-              <div style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(c.ip || '-')}</div>
+        <div onclick="openRemoteClientControlModal('${safeIp}')" title="${clickTip}" style="display:flex; flex-direction:column; gap:3px; padding:6px 7px; border-radius:6px; background:var(--bg-main); border:1px solid var(--border-color); font-size:11px; cursor:pointer; transition:border-color 0.15s;" onmouseover="this.style.borderColor='#3b82f6'" onmouseout="this.style.borderColor='var(--border-color)'">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:5px;">
+            <div style="display:flex; align-items:center; gap:5px; min-width:0; flex:1;">
+              <span style="display:inline-flex; color:#10b981; flex-shrink:0; width:14px; height:14px;">${remoteDeviceSvg(kind)}</span>
+              <div style="font-weight:800; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(label)}</div>
             </div>
+            <span style="font-size:9.5px; color:var(--text-muted); white-space:nowrap; flex-shrink:0;">${escapeHtml(c.connectedAt || '')}</span>
           </div>
-          <span style="font-size:10.5px; color:var(--text-muted); white-space:nowrap;">${escapeHtml(c.connectedAt || '')}</span>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:4px; padding-left:19px;">
+            <span style="font-size:9.5px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${safeIp}</span>
+          </div>
+          ${viewLabel ? `<div style="padding-left:19px; font-size:9.5px; color:#38bdf8; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">👀 ${escapeHtml(viewLabel)}</div>` : ''}
         </div>`;
       }).join('');
     }
+    if (blocked.length > 0) {
+      html += `<div style="margin-top:6px; padding-top:6px; border-top:1px dashed var(--border-color);">
+        <div style="font-size:9.5px; font-weight:800; color:#f87171; text-transform:uppercase; margin-bottom:4px;">⛔ ${isTr ? 'Engelli' : 'Blocked'} (${blocked.length})</div>
+        ${blocked.map(b => {
+          const safeIp = escapeHtml(b.ip || '');
+          const lbl = b.customName ? `${escapeHtml(b.customName)} (${safeIp})` : safeIp;
+          return `<div style="display:flex; align-items:center; justify-content:space-between; gap:4px; padding:4px 6px; border-radius:5px; background:rgba(239,68,68,0.08); margin-bottom:3px; font-size:10px;">
+            <span style="color:var(--text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${lbl}">${lbl}</span>
+            <button type="button" onclick="event.stopPropagation(); remoteClientUnblock('${safeIp}')" style="border:none; background:#16a34a; color:#fff; border-radius:4px; padding:2px 6px; font-size:9.5px; font-weight:700; cursor:pointer; flex-shrink:0;">🔓</button>
+          </div>`;
+        }).join('')}
+      </div>`;
+    }
+    listEl.innerHTML = html;
+  }
+  // Live-update open control modal if currently viewing a device
+  if (window._activeRemoteControlIp) {
+    const activeClient = clients.find(c => c.ip === window._activeRemoteControlIp);
+    const liveViewEl = document.getElementById('rcm-live-view');
+    if (liveViewEl) {
+      liveViewEl.textContent = activeClient
+        ? `👀 ${activeClient.currentViewLabel || 'Dashboard'}`
+        : (isTr ? 'Bağlantı koptu' : 'Disconnected');
+    }
+  }
+}
+
+function openRemoteClientControlModal(ip) {
+  const pop = document.getElementById('header-remote-pc-popover');
+  if (pop) pop.style.display = 'none';
+  const data = window._lastRemoteClients || { clients: [] };
+  const client = (data.clients || []).find(c => c.ip === ip);
+  if (!client) return;
+  const isTr = currentLang === 'tr';
+  window._activeRemoteControlIp = ip;
+
+  let overlay = document.getElementById('modal-remote-client-control');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'modal-remote-client-control';
+    overlay.className = 'modal-overlay';
+    overlay.style.zIndex = '10065';
+    overlay.onclick = (ev) => {
+      if (ev.target === overlay) {
+        window._activeRemoteControlIp = null;
+        closeModal('modal-remote-client-control');
+      }
+    };
+    overlay.innerHTML = `
+      <div class="modal-box" style="max-width: 460px; width: 92vw;">
+        <div class="modal-header">
+          <div class="modal-title" id="rcm-title"></div>
+          <button type="button" class="modal-close" onclick="window._activeRemoteControlIp=null; closeModal('modal-remote-client-control')">&times;</button>
+        </div>
+        <div class="modal-body" id="rcm-body" style="display:flex; flex-direction:column; gap:12px;"></div>
+      </div>`;
+    document.body.appendChild(overlay);
+  }
+
+  const kind = remoteDeviceKind(client);
+  const displayName = client.customName || remoteDeviceLabel(kind);
+  const titleEl = document.getElementById('rcm-title');
+  const bodyEl = document.getElementById('rcm-body');
+  if (titleEl) titleEl.textContent = `${displayName} · ${ip}`;
+  const isHost = window.isHostPc !== false;
+  const safeIp = escapeHtml(ip);
+  if (bodyEl) {
+    bodyEl.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; border-radius:8px; background:var(--bg-main); border:1px solid var(--border-color); font-size:12px;">
+        <div>
+          <div style="font-weight:800; color:var(--text-main);">${escapeHtml(displayName)} <span style="font-weight:600; color:var(--text-muted);">(${escapeHtml(remoteDeviceLabel(kind))})</span></div>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">IP: <b>${safeIp}</b> · ${isTr ? 'Bağlandı' : 'Connected'}: ${escapeHtml(client.connectedAt || '-')}</div>
+        </div>
+        <div id="rcm-live-view" style="font-size:11.5px; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.12); padding:4px 9px; border-radius:6px; white-space:nowrap;">👀 ${escapeHtml(client.currentViewLabel || 'Dashboard')}</div>
+      </div>
+      ${isHost ? `
+      <div style="display:flex; flex-direction:column; gap:5px;">
+        <label style="font-size:11.5px; font-weight:700; color:var(--text-muted);">🏷️ ${isTr ? 'Cihaz Adı (Kalıcı Etiket)' : 'Device Name (Saved Label)'}</label>
+        <div style="display:flex; gap:6px;">
+          <input type="text" id="rcm-name-input" class="form-input" value="${escapeHtml(client.customName || '')}" placeholder="${isTr ? 'Örn: Satış Masası PC, Mirabel Telefon' : 'e.g. Sales Desk PC, Mirabel Phone'}" style="flex:1; font-size:12px; padding:7px 10px;" onkeydown="if(event.key==='Enter'){event.preventDefault();remoteClientSaveName('${safeIp}');}">
+          <button type="button" class="btn-primary" style="padding:7px 14px; font-size:12px; font-weight:700;" onclick="remoteClientSaveName('${safeIp}')">${isTr ? 'Kaydet' : 'Save'}</button>
+        </div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:5px;">
+        <label style="font-size:11.5px; font-weight:700; color:var(--text-muted);">💬 ${isTr ? 'Ekrana Anlık Mesaj Gönder' : 'Send Instant Message to Screen'}</label>
+        <div style="display:flex; gap:6px;">
+          <input type="text" id="rcm-msg-input" class="form-input" placeholder="${isTr ? 'Örn: T/0566 fişini kontrol eder misin?' : 'e.g. Please check receipt T/0566'}" style="flex:1; font-size:12px; padding:7px 10px;" onkeydown="if(event.key==='Enter'){event.preventDefault();remoteClientSendMessage('${safeIp}');}">
+          <button type="button" class="btn-primary" style="padding:7px 14px; font-size:12px; font-weight:700; background:#2563eb; border-color:#2563eb;" onclick="remoteClientSendMessage('${safeIp}')">${isTr ? 'Gönder' : 'Send'}</button>
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; padding-top:6px; border-top:1px solid var(--border-color);">
+        <button type="button" class="btn-secondary" style="padding:8px 10px; font-size:12px; font-weight:700; color:#38bdf8; border-color:rgba(56,189,248,0.4);" onclick="remoteClientReload('${safeIp}')">🔄 ${isTr ? 'Ekranı Yenile' : 'Reload Screen'}</button>
+        <button type="button" class="btn-secondary" style="padding:8px 10px; font-size:12px; font-weight:700; color:#f87171; border-color:rgba(248,113,113,0.45);" onclick="remoteClientBlock('${safeIp}')">⛔ ${isTr ? 'Bağlantıyı Kes / Engelle' : 'Block & Disconnect'}</button>
+      </div>` : `<div style="font-size:11.5px; color:var(--text-muted); text-align:center; padding:6px;">${isTr ? 'Cihaz kontrol işlemleri yalnızca Ana Terminal PC üzerinden yapılabilir.' : 'Remote device controls are available on the Main Terminal PC only.'}</div>`}
+    `;
+  }
+  openModal('modal-remote-client-control');
+}
+
+async function remoteClientSaveName(ip) {
+  const inp = document.getElementById('rcm-name-input');
+  const name = inp ? inp.value.trim() : '';
+  try {
+    const res = await fetch('/api/system/clients/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip, name })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Error');
+    if (d.snapshot) renderRemoteClientsStatus(d.snapshot);
+    const titleEl = document.getElementById('rcm-title');
+    if (titleEl) titleEl.textContent = `${name || 'Device'} · ${ip}`;
+    showToast(currentLang === 'tr' ? 'Cihaz adı kaydedildi' : 'Device name saved', 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function remoteClientSendMessage(ip) {
+  const inp = document.getElementById('rcm-msg-input');
+  const message = inp ? inp.value.trim() : '';
+  if (!message) return;
+  try {
+    const res = await fetch('/api/system/clients/message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip, message })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Error');
+    if (inp) inp.value = '';
+    showToast(currentLang === 'tr' ? `Mesaj gönderildi (${ip})` : `Message sent to ${ip}`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function remoteClientReload(ip) {
+  try {
+    const res = await fetch('/api/system/clients/reload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Error');
+    showToast(currentLang === 'tr' ? `Yenileme komutu gönderildi (${ip})` : `Reload sent to ${ip}`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function remoteClientBlock(ip) {
+  const isTr = currentLang === 'tr';
+  const ok = await showAppConfirm(
+    isTr ? `${ip} cihazının bağlantısını kesip engellemek istiyor musunuz? (İstediğiniz zaman Store Network menüsünden engeli kaldırabilirsiniz.)` : `Disconnect and block ${ip}? (You can unblock it anytime from Store Network.)`,
+    'delete'
+  );
+  if (!ok) return;
+  try {
+    const res = await fetch('/api/system/clients/block', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Error');
+    window._activeRemoteControlIp = null;
+    closeModal('modal-remote-client-control');
+    if (d.snapshot) renderRemoteClientsStatus(d.snapshot);
+    showToast(isTr ? `${ip} engellendi` : `${ip} blocked`, 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function remoteClientUnblock(ip) {
+  try {
+    const res = await fetch('/api/system/clients/unblock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Error');
+    if (d.snapshot) renderRemoteClientsStatus(d.snapshot);
+    showToast(currentLang === 'tr' ? `${ip} engeli kaldırıldı` : `${ip} unblocked`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
@@ -2897,20 +3230,28 @@ function positionRemotePcPopover() {
   const btn = document.getElementById('header-remote-pc-btn');
   if (!pop || !btn) return;
   const rect = btn.getBoundingClientRect();
+  const sidebar = btn.closest('aside, nav, .sidebar');
+  const sbRect = sidebar ? sidebar.getBoundingClientRect() : null;
   const gap = 8;
-  const width = Math.min(220, window.innerWidth - 16);
+  // Keep popover strictly inside the sidebar width (aligned with the button)
+  let left = rect.left;
+  let width = Math.round(rect.width);
+  if (sbRect && sbRect.width > 120) {
+    left = Math.max(sbRect.left + 8, rect.left);
+    const maxW = Math.floor(sbRect.right - left - 8);
+    if (maxW >= 120) width = Math.min(width, maxW);
+  }
+  width = Math.max(130, Math.min(width, window.innerWidth - 16));
   pop.style.width = `${width}px`;
+  pop.style.boxSizing = 'border-box';
   pop.style.visibility = 'hidden';
   pop.style.display = 'block';
   const popH = pop.offsetHeight || 120;
-  let left = rect.left;
   if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
   if (left < 8) left = 8;
-  // Prefer above the button; if not enough room, open to the right of sidebar
   let top = rect.top - popH - gap;
   if (top < 8) {
     top = Math.max(8, rect.bottom + gap);
-    left = Math.min(window.innerWidth - width - 8, Math.max(8, rect.right + gap));
   }
   pop.style.left = `${Math.round(left)}px`;
   pop.style.top = `${Math.round(top)}px`;
@@ -3193,6 +3534,7 @@ function switchView(view) {
     });
   }
   currentView = view;
+  if (typeof sendClientViewUpdate === 'function') sendClientViewUpdate(view);
   document.querySelectorAll('.view-section').forEach(s => s.style.display = 'none');
   const target = document.getElementById(`view-${view}`);
   if (target) target.style.display = 'block';
@@ -3757,7 +4099,7 @@ async function runWithDownloadProgress(workFn, opts) {
     }
     finishDownloadProgress({
       success: !(result && result.success === false),
-      title: options.doneTitle,
+      title: (result && result.title) || options.doneTitle,
       message: (result && result.message) || options.doneMessage,
       autoCloseMs: options.autoCloseMs
     });
@@ -4617,10 +4959,10 @@ async function loadDailyReport() {
             tr.title = currentLang === 'tr' ? 'Kasa Girişlerini görmek için tıklayın' : 'Click to view Cash Inflows';
             tr.onclick = () => switchView('expenses');
             tr.innerHTML = `
-              <td style="text-align:center; font-weight:700;">${idx + 1}</td>
-              <td style="font-weight:700;">${escapeHtml(c.customer_name)} <span style="color:#059669; font-size:11px;">(${escapeHtml(c.receipt_no)})</span></td>
-              <td style="text-align:right; font-weight:800; color:#059669;">${formatNaira(c.cash_inflow_amount)} <span style="font-size:10px; font-weight:600; color:var(--text-muted);">(${currentLang === 'tr' ? 'Nakit Giriş' : 'Cash'})</span></td>
-              <td style="text-align:right; font-weight:700; font-size:11.5px; color:#059669; white-space:nowrap;">CASH</td>
+              <td style="text-align:center; font-weight:700; width:28px; padding-left:8px; padding-right:4px;">${idx + 1}</td>
+              <td style="font-weight:700; padding-left:6px; padding-right:8px;">${escapeHtml(c.customer_name)} <span style="color:#059669; font-size:11px; white-space:nowrap;">(${escapeHtml(c.receipt_no)})</span></td>
+              <td style="text-align:right; font-weight:800; color:#059669; padding-left:6px; padding-right:8px; white-space:nowrap;">${formatNaira(c.cash_inflow_amount)} <span style="font-size:10px; font-weight:600; color:var(--text-muted);">(${currentLang === 'tr' ? 'Nakit Giriş' : 'Cash'})</span></td>
+              <td style="text-align:right; font-weight:700; font-size:11.5px; color:#059669; white-space:nowrap; padding-left:6px; padding-right:10px;">CASH</td>
             `;
           } else {
             tr.title = currentLang === 'tr' ? 'Tahsilatı düzenlemek için tıklayın' : 'Click to edit collection';
@@ -4645,10 +4987,10 @@ async function loadDailyReport() {
                 };">(${escapeHtml(cTagMatch[3].toUpperCase())})</span>`
               : escapeHtml(rawCName);
             tr.innerHTML = `
-              <td style="text-align:center; font-weight:700;">${idx + 1}</td>
-              <td style="font-weight:700;">${cNameHtml} <span style="color:var(--accent-gold); font-size:11px;">(${escapeHtml(c.receipt_no)})</span> <span style="font-size:10px; opacity:0.5;">✏️</span></td>
-              <td style="text-align:right; font-weight:800; color:#16a34a;">${formatNaira(c.paid_amount)}</td>
-              <td style="text-align:right; font-weight:700; font-size:11.5px; color:var(--accent-blue); white-space:nowrap;">${escapeHtml(c.payment_method || '-')}</td>
+              <td style="text-align:center; font-weight:700; width:28px; padding-left:8px; padding-right:4px;">${idx + 1}</td>
+              <td style="font-weight:700; padding-left:6px; padding-right:8px;">${cNameHtml} <span style="white-space:nowrap;"><span style="color:var(--accent-gold); font-size:11px;">(${escapeHtml(c.receipt_no)})</span> <span style="font-size:10px; opacity:0.5;">✏️</span></span></td>
+              <td style="text-align:right; font-weight:800; color:#16a34a; padding-left:6px; padding-right:8px; white-space:nowrap;">${formatNaira(c.paid_amount)}</td>
+              <td style="text-align:right; font-weight:700; font-size:11.5px; color:var(--accent-blue); white-space:nowrap; padding-left:6px; padding-right:10px;">${escapeHtml(c.payment_method || '-')}</td>
             `;
           }
           incomeTbody.appendChild(tr);
@@ -4834,7 +5176,6 @@ async function deleteDailyProduct(id) {
 async function tryRemoteLocalClipboardOrDownload(data, useAnchorDownload = false) {
   if (!data || !data.downloadUrl) return data;
   if (data.copiedToClipboard) {
-    window.location.href = data.downloadUrl;
     return data;
   }
   try {
@@ -4885,6 +5226,7 @@ function formatCopyPdfResult(data) {
   if (data && data.copiedToClipboard) {
     return {
       success: true,
+      title: isTr ? 'Kopyalandı' : 'Copied',
       message: isTr
         ? `PDF panoya kopyalandı (${data.fileName}) — WhatsApp'ta Ctrl+V`
         : `PDF copied to clipboard (${data.fileName}) — Ctrl+V in WhatsApp`
@@ -4892,9 +5234,10 @@ function formatCopyPdfResult(data) {
   }
   return {
     success: true,
+    title: isTr ? 'İndirildi' : 'Downloaded',
     message: isTr
-      ? `PDF indirildi (${data.fileName}) — Diğer PC'de tarayıcı panoya dosya kopyalayamaz, İndirilenler'den WhatsApp'a ekleyebilirsiniz.`
-      : `PDF downloaded (${data.fileName}) — Remote browsers cannot copy files to clipboard; attach from Downloads in WhatsApp.`
+      ? `PDF indirildi (${data.fileName}) — İndirilenler'den WhatsApp'a ekleyebilirsiniz.`
+      : `PDF downloaded (${data.fileName}) — Attach from Downloads in WhatsApp.`
   };
 }
 
@@ -6460,9 +6803,46 @@ async function loadExpenses() {
     const editBtnText = currentLang === 'tr' ? 'Düzenle' : 'Edit';
     const delText = currentLang === 'tr' ? 'Sil' : 'Delete';
 
-    if (allExpenses.length === 0) {
+    window.allPettyInflows = Array.isArray(data.inflows) ? data.inflows : [];
+    const todayDmy = getTodayDateStr();
+    const curMonthSuffix = todayDmy.slice(3); // MM.YYYY
+    const searchLower = String(params.get('search') || '').trim().toLowerCase();
+    const filteredInflows = window.allPettyInflows.filter(inf => {
+      const d = String(inf.date || '');
+      if (period === 'today' && d !== todayDmy) return false;
+      if (period === 'month' && !d.endsWith(curMonthSuffix)) return false;
+      if (searchLower) {
+        const hay = `${d} ${inf.source || ''} ${inf.notes || ''} ${inf.amount || ''}`.toLowerCase();
+        if (!hay.includes(searchLower)) return false;
+      }
+      return true;
+    });
+
+    if (allExpenses.length === 0 && filteredInflows.length === 0) {
       tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:20px;">${currentLang === 'tr' ? 'Seçili filtreye veya arama kriterine uygun masraf kaydı bulunamadı.' : 'No expense records found matching the filter.'}</td></tr>`;
     } else {
+      filteredInflows.forEach(inf => {
+        const tr = document.createElement('tr');
+        tr.style.background = 'rgba(22, 163, 74, 0.06)';
+        const srcDisp = (inf.source === 'Muhasebe / Merkez' && currentLang === 'en')
+          ? 'Accounts / Head Office'
+          : ((inf.source === 'Accounts / Head Office' && currentLang === 'tr') ? 'Muhasebe / Merkez' : (inf.source || ''));
+        const descMain = inf.notes ? `${escapeHtml(inf.notes)} <span style="color:#16a34a; font-size:11px;">(${escapeHtml(srcDisp)})</span>` : escapeHtml(srcDisp);
+        tr.innerHTML = `
+          <td style="font-weight:600; color:var(--text-muted);">${escapeHtml(inf.date)}</td>
+          <td style="font-weight:700; color:var(--text-main);">${descMain}</td>
+          <td style="font-size:11.5px; font-weight:700; color:#16a34a;">${currentLang === 'tr' ? 'KASA GİRİŞİ' : 'CASH INFLOW'}</td>
+          <td style="font-weight:800; color:#16a34a; text-align:right;">+${formatNaira(inf.amount)}</td>
+          <td style="font-size:12px; color:var(--text-muted);">${escapeHtml(srcDisp || '-')}</td>
+          <td style="text-align:center;">
+            <div style="display:flex; gap:6px; justify-content:center;">
+              <button class="btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="openEditPettyInflowModal(${inf.id})" title="${editBtnText}">${editBtnText}</button>
+              <button class="btn-secondary" style="padding:3px 7px; font-size:11px; color:#dc2626; border-color:rgba(220,38,38,0.3);" onclick="deletePettyInflow(${inf.id})" title="${delText}">${delText}</button>
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
       allExpenses.forEach(e => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -6547,19 +6927,20 @@ async function loadExpenses() {
       } else {
         data.inflows.slice(0, 5).forEach(inf => {
           const item = document.createElement('div');
-          item.style.cssText = 'display:flex; justify-content:space-between; align-items:center; background:var(--bg-main); padding:6px 8px; border-radius:6px; font-size:11px; border:1px solid var(--border-color);';
+          item.style.cssText = 'display:flex; justify-content:space-between; align-items:center; gap:6px; background:var(--bg-main); padding:6px 8px; border-radius:6px; font-size:11px; border:1px solid var(--border-color);';
+          const srcTxt = (inf.source === 'Muhasebe / Merkez' && currentLang === 'en')
+            ? 'Accounts / Head Office'
+            : ((inf.source === 'Accounts / Head Office' && currentLang === 'tr') ? 'Muhasebe / Merkez' : (inf.source || ''));
+          const noteSub = inf.notes ? ` · ${escapeHtml(inf.notes)}` : '';
           item.innerHTML = `
-            <div>
+            <div style="min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
               <b style="color:var(--text-main);">${escapeHtml(inf.date)}</b>
-              <span style="color:var(--text-muted); margin-left:4px;">${escapeHtml(
-                (inf.source === 'Muhasebe / Merkez' && currentLang === 'en')
-                  ? 'Accounts / Head Office'
-                  : ((inf.source === 'Accounts / Head Office' && currentLang === 'tr') ? 'Muhasebe / Merkez' : inf.source)
-              )}</span>
+              <span style="color:var(--text-muted); margin-left:4px;">${escapeHtml(srcTxt)}${noteSub}</span>
             </div>
-            <div style="display:flex; align-items:center; gap:6px;">
+            <div style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
               <b style="color:#16a34a;">+${formatNaira(inf.amount)}</b>
-              <button onclick="deletePettyInflow(${inf.id})" title="Sil" style="background:none; border:none; color:#dc2626; cursor:pointer; font-size:12px; padding:0 2px;">&times;</button>
+              <button onclick="openEditPettyInflowModal(${inf.id})" title="${currentLang === 'tr' ? 'Düzenle' : 'Edit'}" style="background:none; border:none; color:#38bdf8; cursor:pointer; font-size:11px; padding:0 2px;">✏️</button>
+              <button onclick="deletePettyInflow(${inf.id})" title="${currentLang === 'tr' ? 'Sil' : 'Delete'}" style="background:none; border:none; color:#dc2626; cursor:pointer; font-size:12px; padding:0 2px;">&times;</button>
             </div>
           `;
           inflowsList.appendChild(item);
@@ -6681,14 +7062,34 @@ async function deleteExpense(id) {
 // Accounting Budget Inflows Modal & Handlers
 function openBudgetInflowModal() {
   document.getElementById('form-petty-inflow').reset();
+  const idEl = document.getElementById('inflow-id');
+  if (idEl) idEl.value = '';
   document.getElementById('inflow-date').value = getTodayDateStr();
   const srcEl = document.getElementById('inflow-source');
   if (srcEl) srcEl.value = currentLang === 'en' ? 'Accounts / Head Office' : 'Muhasebe / Merkez';
+  const titleEl = document.getElementById('modal-inflow-title');
+  if (titleEl) titleEl.textContent = currentLang === 'tr' ? '💵 Muhasebe Bütçe / Kasa Avansı Girişi' : '💵 Add Accounting Cash Inflow';
+  openModal('modal-petty-inflow');
+}
+
+function openEditPettyInflowModal(id) {
+  const inf = (window.allPettyInflows || []).find(i => i.id === id);
+  if (!inf) return;
+  const idEl = document.getElementById('inflow-id');
+  if (idEl) idEl.value = String(inf.id);
+  document.getElementById('inflow-date').value = inf.date || getTodayDateStr();
+  document.getElementById('inflow-amount').value = formatMoneyInput(inf.amount || 0);
+  document.getElementById('inflow-source').value = inf.source || '';
+  document.getElementById('inflow-notes').value = inf.notes || '';
+  const titleEl = document.getElementById('modal-inflow-title');
+  if (titleEl) titleEl.textContent = currentLang === 'tr' ? '✏️ Kasa Girişini Düzenle (PIN Korumalı)' : '✏️ Edit Cash Inflow (PIN Protected)';
   openModal('modal-petty-inflow');
 }
 
 async function handleSavePettyInflow(e) {
   e.preventDefault();
+  const idVal = document.getElementById('inflow-id')?.value?.trim() || '';
+  const isEdit = Boolean(idVal);
   const payload = {
     date: document.getElementById('inflow-date').value.trim(),
     amount: parseMoneyInput(document.getElementById('inflow-amount').value),
@@ -6697,20 +7098,28 @@ async function handleSavePettyInflow(e) {
   };
 
   try {
-    const res = await fetch('/api/petty-cash-inflows', {
-      method: 'POST',
+    const res = await fetch(isEdit ? `/api/petty-cash-inflows/${idVal}` : '/api/petty-cash-inflows', {
+      method: isEdit ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    if (!res.ok) throw new Error('Kaydedilemedi');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || (currentLang === 'tr' ? 'Kaydedilemedi' : 'Save failed'));
+    }
 
     closeModal('modal-petty-inflow');
-    showToast('Muhasebe bütçe/avans girişi kaydedildi! Kasa bakiyesi güncellendi.', 'success');
+    showToast(
+      isEdit
+        ? (currentLang === 'tr' ? 'Kasa girişi güncellendi!' : 'Cash inflow updated!')
+        : (currentLang === 'tr' ? 'Muhasebe bütçe/avans girişi kaydedildi! Kasa bakiyesi güncellendi.' : 'Cash inflow saved! Cash float updated.'),
+      'success'
+    );
     loadExpenses();
     loadDashboard();
     if (currentView === 'daily-report') loadDailyReport();
   } catch (err) {
-    showToast('Hata: ' + err.message, 'error');
+    showToast((currentLang === 'tr' ? 'Hata: ' : 'Error: ') + err.message, 'error');
   }
 }
 
@@ -6930,14 +7339,21 @@ async function loadOffers() {
 
       const statusColor = isSold ? '#10b981' : getStatusTextColor(o.status);
       const statusText = isSold ? (currentLang === 'tr' ? '✓ SATILDI' : '✓ SOLD') : formatStatus(o.status);
-      const statusDisplay = `<span style="font-weight:700; color:${statusColor}; font-size:12px;">${statusText}</span>`;
+      const statusDisplay = `<span style="font-weight:700; color:${statusColor}; font-size:12px; white-space:nowrap;">${statusText}</span>`;
 
-      const actionHtml = isSold
-        ? `<button class="btn-secondary" style="padding:4px 8px; font-size:11px; display:inline-flex; align-items:center; gap:4px;" onclick="viewSaleByReceipt('${o.offer_no}')">
+      const mainActionBtn = isSold
+        ? `<button class="btn-secondary" style="padding:4px 9px; font-size:11px; white-space:nowrap; display:inline-flex; align-items:center; gap:4px;" onclick="viewSaleByReceipt('${o.offer_no}')">
              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
              ${currentLang === 'tr' ? 'Makbuzu Gör' : 'View Sale'}
            </button>`
-        : `<button class="btn-primary" style="padding:4px 8px; font-size:11px;" onclick="convertOfferToSale(${o.id})">${convertBtnText}</button>`;
+        : `<button class="btn-primary" style="padding:4px 10px; font-size:11px; font-weight:700; background:#16a34a; border-color:#16a34a; color:#fff; white-space:nowrap;" onclick="convertOfferToSale(${o.id})">${convertBtnText}</button>`;
+
+      const actionHtml = `
+        <div style="display:inline-flex; align-items:center; gap:5px; white-space:nowrap;">
+          ${mainActionBtn}
+          <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="openEditOfferModal(${o.id})" title="${currentLang === 'tr' ? 'Düzenle' : 'Edit'}">✏️</button>
+          <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px; color:var(--accent-red); border-color:rgba(239,68,68,0.3);" onclick="deleteOffer(${o.id})" title="${currentLang === 'tr' ? 'Sil' : 'Delete'}">🗑️</button>
+        </div>`;
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
@@ -6953,7 +7369,7 @@ async function loadOffers() {
         <td class="money-cell" style="font-weight:700;">${formatNaira(o.baffi_price)}</td>
         <td class="money-cell" style="font-weight:700; color:var(--accent-gold);">${formatNaira(o.customer_price)}</td>
         <td style="color:var(--accent-blue); font-weight:600;">${o.call_date || '-'}</td>
-        <td>${statusDisplay}</td>
+        <td style="white-space:nowrap;">${statusDisplay}</td>
         <td>${actionHtml}</td>
       `;
       tbody.appendChild(tr);
@@ -6979,6 +7395,114 @@ if (document.getElementById('offers-date-start')) {
 }
 if (document.getElementById('offers-date-end')) {
   document.getElementById('offers-date-end').addEventListener('change', loadOffers);
+}
+
+let offerBuilderItems = [];
+
+function renderOfferItemRowsFromString(itemsStr) {
+  offerBuilderItems = parseProSaleItemString(itemsStr);
+  renderOfferBuilderList(false);
+}
+
+function commitOfferEntryItem(silent = false) {
+  const nameEl = document.getElementById('offer-entry-name');
+  const qtyEl = document.getElementById('offer-entry-qty');
+  const priceEl = document.getElementById('offer-entry-price');
+  const locEl = document.getElementById('offer-entry-location');
+  if (!nameEl) return;
+
+  const name = nameEl.value.trim();
+  if (!name) {
+    if (!silent) {
+      showToast(currentLang === 'tr' ? 'Lütfen ürün adı yazın.' : 'Please enter an item name.', 'error');
+      nameEl.focus();
+    }
+    return;
+  }
+  const qty = Math.max(1, parseInt(qtyEl ? qtyEl.value : '1', 10) || 1);
+  const price = parseMoneyInput(priceEl ? priceEl.value : '');
+  const location = locEl ? locEl.value.trim() : '';
+  const isGift = !(price > 0);
+
+  offerBuilderItems.push({
+    name,
+    qty,
+    price: price > 0 ? price : 0,
+    location,
+    isGift
+  });
+
+  nameEl.value = '';
+  if (qtyEl) qtyEl.value = '1';
+  if (priceEl) priceEl.value = '';
+  if (locEl) locEl.value = '';
+  if (!silent) nameEl.focus();
+
+  renderOfferBuilderList(true);
+}
+
+function removeOfferBuilderItem(idx) {
+  offerBuilderItems.splice(idx, 1);
+  renderOfferBuilderList(true);
+}
+
+function renderOfferBuilderList(recalcTotal = false) {
+  const wrap = document.getElementById('offer-item-rows');
+  if (wrap) {
+    if (offerBuilderItems.length === 0) {
+      wrap.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); text-align:center; padding:8px 4px; border-top:1px dashed var(--border-color);">${currentLang === 'tr' ? 'Henüz ürün eklenmedi. Yukarıdan yazıp + Ekle butonuna basın.' : 'No items added yet. Enter an item above and click + Add.'}</div>`;
+    } else {
+      wrap.innerHTML = offerBuilderItems.map((it, idx) => {
+        const lineTotal = (it.price || 0) * (it.qty || 1);
+        const priceDisplay = it.price > 0
+          ? `<span style="font-weight:700; color:var(--text-main); white-space:nowrap;">${formatNaira(lineTotal)}</span>`
+          : `<span style="color:var(--text-muted); font-size:11px; white-space:nowrap;">—</span>`;
+        const locBadge = it.location
+          ? `<span style="font-size:10.5px; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.12); padding:1px 6px; border-radius:4px; white-space:nowrap;">${escapeHtml(it.location)}</span>`
+          : '';
+        return `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; font-size:12px;">
+            <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
+              <span style="font-weight:800; color:var(--text-muted); font-size:11px;">${idx + 1}.</span>
+              <span style="font-weight:700; color:var(--text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(it.name)}</span>
+              <span style="font-weight:700; color:var(--accent-blue); font-size:11px; white-space:nowrap;">×${it.qty}</span>
+              ${locBadge}
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+              ${priceDisplay}
+              <button type="button" onclick="removeOfferBuilderItem(${idx})" title="×" style="border:none; background:transparent; color:var(--accent-red); font-weight:800; font-size:15px; cursor:pointer; padding:0 4px; line-height:1;">×</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  const parts = [];
+  let sum = 0;
+  offerBuilderItems.forEach(it => {
+    const lineStr = it.qty > 1 ? `${it.qty}x ${it.name}` : it.name;
+    const locTag = it.location ? ` [${it.location}]` : '';
+    if (it.price > 0) {
+      sum += it.price * it.qty;
+      parts.push(`${lineStr}${locTag} @ ${Math.round(it.price).toLocaleString('de-DE')}`);
+    } else {
+      parts.push(`${lineStr}${locTag}`);
+    }
+  });
+  const hiddenEl = document.getElementById('offer-items');
+  if (hiddenEl) hiddenEl.value = parts.join(', ');
+  if (recalcTotal && sum > 0) {
+    const priceEl = document.getElementById('offer-baffi-price');
+    if (priceEl) priceEl.value = formatMoneyInput(Math.round(sum));
+  }
+}
+
+function selectSelectValueCaseInsensitive(sel, targetVal) {
+  if (!sel || !targetVal) return;
+  const u = String(targetVal).trim().toUpperCase();
+  const match = Array.from(sel.options).find(opt => String(opt.value || '').trim().toUpperCase() === u);
+  if (match) sel.value = match.value;
 }
 
 function openNewOfferModal() {
@@ -7015,12 +7539,75 @@ function openNewOfferModal() {
     }
   }
   document.getElementById('offer-status').value = 'GÖRÜŞÜLÜYOR';
+  populateSaleItemSuggestions();
+  renderOfferItemRowsFromString('');
 
   openModal('modal-offer');
 }
 
+function openEditOfferModal(id) {
+  const o = (allOffers || []).find(item => item.id === id);
+  if (!o) return;
+  const form = document.getElementById('form-offer');
+  if (form) form.reset();
+
+  document.getElementById('offer-id').value = String(o.id);
+  document.getElementById('modal-offer-title').textContent = currentLang === 'tr' ? 'Teklif & Müşteri Takibini Düzenle' : 'Edit Quote & Follow-up';
+  document.getElementById('offer-no').value = o.offer_no || '';
+  document.getElementById('offer-date').value = o.date || '';
+  document.getElementById('offer-customer').value = o.customer_name || '';
+  document.getElementById('offer-phone').value = o.phone || '';
+  const staffSel = document.getElementById('offer-staff');
+  if (staffSel) {
+    staffSel.value = o.sales_staff || '';
+    if (!staffSel.value && o.sales_staff) selectSelectValueCaseInsensitive(staffSel, o.sales_staff);
+  }
+  populateSaleItemSuggestions();
+  renderOfferItemRowsFromString(o.items || '');
+  document.getElementById('offer-baffi-price').value = formatMoneyInput(o.baffi_price || 0);
+  document.getElementById('offer-customer-price').value = formatMoneyInput(o.customer_price || 0);
+  document.getElementById('offer-call-date').value = o.call_date || '';
+  document.getElementById('offer-status').value = o.status || 'GÖRÜŞÜLÜYOR';
+  document.getElementById('offer-notes').value = o.notes || '';
+
+  openModal('modal-offer');
+}
+
+async function deleteOffer(id) {
+  const o = (allOffers || []).find(item => item.id === id);
+  const label = o ? `${o.offer_no} (${o.customer_name})` : `#${id}`;
+  const ok = await showAppConfirm(
+    currentLang === 'tr'
+      ? `${label} teklif kaydını silmek istediğinize emin misiniz?`
+      : `Are you sure you want to delete quote ${label}?`,
+    { danger: true }
+  );
+  if (!ok) return;
+  try {
+    const res = await fetch(`/api/offers/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      showToast(currentLang === 'tr' ? 'Teklif silindi.' : 'Quote deleted.', 'success');
+      loadOffers();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      await showAppAlert(err.error || 'Delete failed', 'warning');
+    }
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 async function handleSaveOffer(e) {
   e.preventDefault();
+  if (document.getElementById('offer-entry-name')?.value.trim()) {
+    commitOfferEntryItem(true);
+  }
+  const itemsVal = document.getElementById('offer-items').value.trim();
+  if (!itemsVal) {
+    showToast(currentLang === 'tr' ? 'Lütfen en az 1 ürün ekleyin.' : 'Please add at least 1 item.', 'warning');
+    document.getElementById('offer-entry-name')?.focus();
+    return;
+  }
   const id = document.getElementById('offer-id').value;
   const payload = {
     offer_no: document.getElementById('offer-no').value,
@@ -7038,8 +7625,8 @@ async function handleSaveOffer(e) {
   };
 
   try {
-    const res = await fetch('/api/offers', {
-      method: 'POST',
+    const res = await fetch(id ? `/api/offers/${id}` : '/api/offers', {
+      method: id ? 'PUT' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
@@ -7068,7 +7655,11 @@ function convertOfferToSale(id) {
   renderSaleItemRowsFromString(o.items || '');
   document.getElementById('sale-total').value = formatMoneyInput(o.baffi_price);
   document.getElementById('sale-paid').value = formatMoneyInput(o.baffi_price);
-  document.getElementById('sale-staff').value = o.sales_staff;
+  const saleStaffSel = document.getElementById('sale-staff');
+  if (saleStaffSel) {
+    saleStaffSel.value = o.sales_staff || '';
+    if (!saleStaffSel.value && o.sales_staff) selectSelectValueCaseInsensitive(saleStaffSel, o.sales_staff);
+  }
   calcSaleBalance();
 }
 
@@ -8409,6 +9000,37 @@ async function loadAuditLogs() {
   }
 }
 
+function formatAuditDetailValue(field, rawVal) {
+  const s = rawVal == null ? '-' : String(rawVal).trim();
+  if (!s || s === '-' || s === '(deleted)' || s === '(previous)' || s === '(updated)') {
+    return escapeHtml(s || '-');
+  }
+  const f = String(field || '').toLowerCase();
+  // Format Items line-by-line with Naira prices (supports both new multi-line logs and older "@ 5000000" logs)
+  if (f === 'items' || f === 'ürünler') {
+    const lines = s.includes('\n')
+      ? s.split('\n').map(l => l.trim()).filter(Boolean)
+      : s.split(/\s*,\s*/).map((part) => {
+          let text = part.trim();
+          if (!text) return '';
+          const m = text.match(/@\s*([\d.,]+)/);
+          let priceTag = '';
+          if (m) {
+            const num = parseInt(String(m[1]).replace(/[^\d]/g, ''), 10) || 0;
+            if (num > 0) priceTag = ` — ₦${num.toLocaleString('en-US')}`;
+            text = text.replace(/@\s*[\d.,]+/g, '').trim();
+          }
+          return `• ${text}${priceTag}`;
+        }).filter(Boolean);
+    return `<div style="display:flex; flex-direction:column; gap:4px; line-height:1.45;">${lines.map(l => `<div>${escapeHtml(l)}</div>`).join('')}</div>`;
+  }
+  // Format raw numeric money fields cleanly
+  if ((f.includes('amount') || f.includes('balance') || f.includes('price') || f.includes('tutar') || f.includes('bakiye')) && /^-?\d+(\.\d+)?$/.test(s)) {
+    return escapeHtml(`₦${Math.round(Number(s)).toLocaleString('en-US')}`);
+  }
+  return escapeHtml(s);
+}
+
 function openAuditDetailModal(idx) {
   const row = (window._auditLogsCache || [])[idx];
   if (!row) return;
@@ -8421,12 +9043,12 @@ function openAuditDetailModal(idx) {
     overlay.style.zIndex = '10055';
     overlay.onclick = (ev) => { if (ev.target === overlay) closeModal('modal-audit-detail'); };
     overlay.innerHTML = `
-      <div class="modal-box" style="max-width: 640px; width: 92vw;">
+      <div class="modal-box" style="max-width: 780px; width: 94vw;">
         <div class="modal-header">
           <div class="modal-title" id="audit-det-title"></div>
           <button type="button" class="modal-close" onclick="closeModal('modal-audit-detail')">&times;</button>
         </div>
-        <div class="modal-body" id="audit-det-body" style="max-height: 68vh; overflow-y: auto;"></div>
+        <div class="modal-body" id="audit-det-body" style="max-height: 70vh; overflow-y: auto;"></div>
         <div class="modal-footer">
           <button type="button" class="btn-primary" onclick="closeModal('modal-audit-detail')">${isTr ? 'Kapat' : 'Close'}</button>
         </div>
@@ -8451,19 +9073,19 @@ function openAuditDetailModal(idx) {
     const tableHtml = changes.length
       ? `<table class="data-table" style="font-size:12px;">
           <thead><tr>
-            <th>${isTr ? 'ALAN' : 'FIELD'}</th>
-            <th>${isTr ? 'ÖNCESİ' : 'BEFORE'}</th>
-            <th>${isTr ? 'SONRASI' : 'AFTER'}</th>
+            <th style="width:18%;">${isTr ? 'ALAN' : 'FIELD'}</th>
+            <th style="width:41%;">${isTr ? 'ÖNCESİ' : 'BEFORE'}</th>
+            <th style="width:41%;">${isTr ? 'SONRASI' : 'AFTER'}</th>
           </tr></thead>
           <tbody>${changes.map(c => `
             <tr>
-              <td style="font-weight:700;">${escapeHtml(c.field || '')}</td>
-              <td style="color:#dc2626; word-break:break-word;">${escapeHtml(c.from ?? '-')}</td>
-              <td style="color:#10b981; font-weight:700; word-break:break-word;">${escapeHtml(c.to ?? '-')}</td>
+              <td style="font-weight:700; vertical-align:top;">${escapeHtml(c.field || '')}</td>
+              <td style="color:#f87171; word-break:break-word; vertical-align:top;">${formatAuditDetailValue(c.field, c.from)}</td>
+              <td style="color:#10b981; font-weight:700; word-break:break-word; vertical-align:top;">${formatAuditDetailValue(c.field, c.to)}</td>
             </tr>`).join('')}
           </tbody>
         </table>`
-      : `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:12px;">${isTr ? 'Bu eski kayıt için alan bazlı öncesi/sonrası detayı bulunmuyor.' : 'No field-level before/after diff recorded for this older entry.'}</div>`;
+      : `<div style="font-size:12px; color:var(--text-muted); text-align:center; padding:12px;">${isTr ? 'Bu kayıt için değişen alan bulunmuyor.' : 'No field-level changes recorded for this entry.'}</div>`;
     bodyEl.innerHTML = metaHtml + tableHtml;
   }
   openModal('modal-audit-detail');
@@ -10773,18 +11395,221 @@ async function deleteBankAccount(id, name) {
 let cachedStockProducts = [];
 let selectedSaleStockItems = [];
 
+function getStockFilterQuery() {
+  const searchEl = document.getElementById('stock-search');
+  const catEl = document.getElementById('stock-category-filter');
+  const stEl = document.getElementById('stock-status-filter');
+  const sDateEl = document.getElementById('stock-start-date');
+  const eDateEl = document.getElementById('stock-end-date');
+
+  const qs = new URLSearchParams();
+  if (searchEl && searchEl.value.trim()) qs.set('search', searchEl.value.trim());
+  if (catEl && catEl.value && catEl.value !== 'ALL') qs.set('category', catEl.value);
+  if (stEl && stEl.value && stEl.value !== 'ALL') qs.set('stockFilter', stEl.value);
+  if (sDateEl && sDateEl.value) qs.set('startDate', sDateEl.value);
+  if (eDateEl && eDateEl.value) qs.set('endDate', eDateEl.value);
+  qs.set('lang', currentLang === 'tr' ? 'tr' : 'en');
+  return qs;
+}
+
+function clearStockDates() {
+  const s = document.getElementById('stock-start-date');
+  const e = document.getElementById('stock-end-date');
+  if (s) s.value = '';
+  if (e) e.value = '';
+  loadStock();
+}
+
+function downloadStockExcel() {
+  triggerExcelDownload(`/api/stock/excel?${getStockFilterQuery().toString()}`);
+}
+
+function downloadStockTemplate() {
+  triggerExcelDownload(`/api/stock/excel?template=1&lang=${currentLang === 'tr' ? 'tr' : 'en'}`);
+}
+
+async function downloadStockPdf() {
+  const isTr = currentLang === 'tr';
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(isTr ? 'PDF hazırlanıyor...' : 'Preparing PDF...');
+      const url = `/api/stock/pdf?${getStockFilterQuery().toString()}`;
+      setProgress(65);
+      window.location.href = url;
+      await new Promise((r) => setTimeout(r, 600));
+      setProgress(100);
+      return { success: true, message: isTr ? 'Stok PDF indirildi.' : 'Stock PDF downloaded.' };
+    }, { title: isTr ? 'PDF indiriliyor' : 'Downloading PDF', doneTitle: isTr ? 'İndirildi' : 'Downloaded' });
+  } catch (_) {}
+}
+
+let pendingStockImportPayload = null;
+
+function openStockImportMappingModal(fileName, fileBase64, preview) {
+  const isTr = currentLang === 'tr';
+  pendingStockImportPayload = {
+    fileName,
+    fileBase64,
+    headers: preview.headers || [],
+    sampleRows: preview.sampleRows || []
+  };
+
+  const titleEl = document.getElementById('stock-import-map-title');
+  const sumEl = document.getElementById('stock-import-map-summary');
+  const colTarget = document.getElementById('imp-col-target');
+  const colSource = document.getElementById('imp-col-source');
+  const colSample = document.getElementById('imp-col-sample');
+  const confirmBtn = document.getElementById('btn-confirm-stock-import');
+  const tbody = document.getElementById('stock-import-map-tbody');
+  if (!tbody) return;
+
+  if (titleEl) titleEl.textContent = isTr ? '🧠 Akıllı Sütun Eşleştirme' : '🧠 Smart Column Mapping';
+  if (colTarget) colTarget.textContent = isTr ? 'AykarLite Alanı' : 'AykarLite Field';
+  if (colSource) colSource.textContent = isTr ? 'Dosyadaki Sütun' : 'File Column';
+  if (colSample) colSample.textContent = isTr ? 'Örnek Veri' : 'Sample Data';
+  if (confirmBtn) confirmBtn.textContent = isTr ? '✅ Onayla ve İçe Aktar' : '✅ Confirm & Import';
+  if (sumEl) {
+    sumEl.innerHTML = isTr
+      ? `<b>${escapeHtml(fileName)}</b> incelendi — <b>${preview.totalRows || 0}</b> satır bulundu. Sistem uyumlu sütunları otomatik seçti; gerekirse aşağıdan değiştirebilirsiniz.`
+      : `Inspected <b>${escapeHtml(fileName)}</b> — found <b>${preview.totalRows || 0}</b> rows. Matching columns were auto-detected; adjust any field below if needed.`;
+  }
+
+  const fields = [
+    { key: 'name', label: isTr ? 'Ürün Adı *' : 'Product Name *' },
+    { key: 'sku', label: 'SKU' },
+    { key: 'category', label: isTr ? 'Kategori' : 'Category' },
+    { key: 'cost_price', label: isTr ? 'Alış / Maliyet Fiyatı' : 'Cost Price' },
+    { key: 'sale_price', label: isTr ? 'Satış Fiyatı' : 'Sale Price' },
+    { key: 'stock_qty', label: isTr ? 'Stok Adedi' : 'Stock Qty' },
+    { key: 'min_stock', label: isTr ? 'Kritik Stok' : 'Min Stock' },
+    { key: 'unit', label: isTr ? 'Birim' : 'Unit' },
+    { key: 'notes', label: isTr ? 'Notlar' : 'Notes' }
+  ];
+
+  const headers = preview.headers || [];
+  const mapping = preview.mapping || {};
+  const skipLabel = isTr ? '— Atla / Kullanma —' : '— Skip / Ignore —';
+
+  const getSampleText = (colName) => {
+    if (!colName) return '<span style="color:var(--text-muted);">-</span>';
+    const vals = (preview.sampleRows || [])
+      .map(r => String(r[colName] || '').trim())
+      .filter(Boolean)
+      .slice(0, 2);
+    return vals.length ? escapeHtml(vals.join(' • ')) : '<span style="color:var(--text-muted);">-</span>';
+  };
+
+  tbody.innerHTML = fields.map(f => {
+    const selected = mapping[f.key] || '';
+    const optsHtml = `<option value="">${skipLabel}</option>` + headers.map(h =>
+      `<option value="${escapeHtml(h)}" ${h === selected ? 'selected' : ''}>${escapeHtml(h)}</option>`
+    ).join('');
+    return `
+      <tr>
+        <td style="font-weight:700; font-size:12.5px;">${escapeHtml(f.label)}</td>
+        <td>
+          <select class="form-select stock-map-select" data-field="${f.key}" style="padding:5px 8px; font-size:12px;" onchange="updateStockMapSample(this)">
+            ${optsHtml}
+          </select>
+        </td>
+        <td class="stock-map-sample" data-sample-for="${f.key}" style="font-size:11.5px; color:var(--text-muted); max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+          ${getSampleText(selected)}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  openModal('modal-stock-import-map');
+}
+
+function updateStockMapSample(sel) {
+  const field = sel.dataset.field;
+  const colName = sel.value;
+  const cell = document.querySelector(`.stock-map-sample[data-sample-for="${field}"]`);
+  if (!cell || !pendingStockImportPayload) return;
+  if (!colName) {
+    cell.innerHTML = '<span style="color:var(--text-muted);">-</span>';
+    return;
+  }
+  const vals = (pendingStockImportPayload.sampleRows || [])
+    .map(r => String(r[colName] || '').trim())
+    .filter(Boolean)
+    .slice(0, 2);
+  cell.innerHTML = vals.length ? escapeHtml(vals.join(' • ')) : '<span style="color:var(--text-muted);">-</span>';
+}
+
+async function confirmStockImportMapping() {
+  if (!pendingStockImportPayload) return;
+  const isTr = currentLang === 'tr';
+  const mapping = {};
+  document.querySelectorAll('.stock-map-select').forEach(sel => {
+    if (sel.value) mapping[sel.dataset.field] = sel.value;
+  });
+  if (!mapping.name) {
+    showToast(isTr ? 'Lütfen en azından Ürün Adı sütununu eşleştirin.' : 'Please map at least the Product Name column.', 'warning');
+    return;
+  }
+
+  const btn = document.getElementById('btn-confirm-stock-import');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/stock/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: pendingStockImportPayload.fileName,
+        fileBase64: pendingStockImportPayload.fileBase64,
+        mapping
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Import failed');
+    closeModal('modal-stock-import-map');
+    pendingStockImportPayload = null;
+    showToast(
+      isTr
+        ? `Yüklendi: ${data.added} yeni, ${data.updated} güncellendi`
+        : `Imported: ${data.added} added, ${data.updated} updated`,
+      'success'
+    );
+    await loadStock();
+    await loadCustomOptions();
+  } catch (err) {
+    showToast((isTr ? 'Yükleme hatası: ' : 'Import error: ') + err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleStockImportFile(event) {
+  const file = event && event.target && event.target.files && event.target.files[0];
+  if (!file) return;
+  const isTr = currentLang === 'tr';
+  try {
+    const buf = await file.arrayBuffer();
+    let binary = '';
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const fileBase64 = btoa(binary);
+
+    const res = await fetch('/api/stock/import-preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: file.name, fileBase64 })
+    });
+    const preview = await res.json().catch(() => ({}));
+    if (!res.ok || !preview.ok) throw new Error(preview.error || 'Preview failed');
+    openStockImportMappingModal(file.name, fileBase64, preview);
+  } catch (err) {
+    showToast((isTr ? 'Yükleme hatası: ' : 'Import error: ') + err.message, 'error');
+  } finally {
+    if (event && event.target) event.target.value = '';
+  }
+}
+
 async function loadStock(silent = false) {
   try {
-    const searchEl = document.getElementById('stock-search');
-    const catEl = document.getElementById('stock-category-filter');
-    const stEl = document.getElementById('stock-status-filter');
-
-    const qs = new URLSearchParams();
-    if (!silent) {
-      if (searchEl && searchEl.value.trim()) qs.set('search', searchEl.value.trim());
-      if (catEl && catEl.value && catEl.value !== 'ALL') qs.set('category', catEl.value);
-      if (stEl && stEl.value && stEl.value !== 'ALL') qs.set('stockFilter', stEl.value);
-    }
+    const qs = silent ? new URLSearchParams() : getStockFilterQuery();
 
     const res = await fetch(`/api/stock?${qs.toString()}`);
     if (!res.ok) return;
@@ -10836,35 +11661,33 @@ async function loadStock(silent = false) {
         badgeColor = '#d97706'; badgeBg = 'rgba(217, 119, 6, 0.14)'; statusTxt = currentLang === 'tr' ? 'KRİTİK' : 'LOW';
       }
 
-      const imgBadge = p.has_image
-        ? `<button type="button" onclick="viewStockProductImage(${p.id}, '${String(p.name).replace(/'/g, "\\'")}')" title="${currentLang === 'tr' ? 'Fotoğrafı Görüntüle' : 'View Photo'}" style="border:1px solid rgba(37,99,235,0.35); background:rgba(37,99,235,0.1); color:var(--accent-blue); border-radius:6px; padding:2px 6px; font-size:11px; cursor:pointer; flex-shrink:0;">&#128247;</button>`
+      const imgThumb = p.has_image
+        ? `<img src="/api/stock/${p.id}/image-raw?v=${encodeURIComponent(p.updated_at || '')}" alt="${escapeHtml(p.name)}" onclick="viewStockProductImage(${p.id}, '${String(p.name).replace(/'/g, "\\'")}')" title="${currentLang === 'tr' ? 'Büyütmek için tıklayın' : 'Click to enlarge'}" style="width:36px; height:36px; object-fit:cover; border-radius:6px; cursor:pointer; flex-shrink:0; border:1px solid var(--border-color);">`
         : '';
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td style="font-weight:700; color:var(--text-muted); font-size:11.5px;">${idx + 1}</td>
         <td>
-          <div style="display:flex; align-items:center; gap:7px;">
-            <div style="font-weight:700; color:var(--text-main); font-size:12.5px;">${escapeHtml(p.name)}</div>
-            ${imgBadge}
-          </div>
-          <div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">
-            <span style="font-weight:700; color:var(--accent-blue);">${escapeHtml(p.sku || '-')}</span>
-            ${p.notes ? ` • ${escapeHtml(p.notes)}` : ''}
+          <div style="display:flex; align-items:center; gap:9px;">
+            ${imgThumb}
+            <div style="min-width:0;">
+              <div style="font-weight:700; color:var(--text-main); font-size:12.5px;">${escapeHtml(p.name)}</div>
+              <div style="font-size:10.5px; color:var(--text-muted); margin-top:2px;">
+                <span style="font-weight:700; color:var(--accent-blue);">${escapeHtml(p.sku || '-')}</span>
+                ${p.notes ? ` • ${escapeHtml(p.notes)}` : ''}
+              </div>
+            </div>
           </div>
         </td>
-        <td><span style="font-size:11px; font-weight:700; padding:2px 8px; border-radius:6px; background:var(--bg-main); border:1px solid var(--border-color); color:var(--text-main);">${escapeHtml(p.category || 'OTHER')}</span></td>
+        <td><span style="font-size:12px; font-weight:700; color:var(--text-main);">${escapeHtml(p.category || 'OTHER')}</span></td>
         <td style="text-align:right; white-space:nowrap;">
           <div style="font-weight:800; color:var(--text-main); font-size:12.5px;">${formatNaira(p.sale_price || 0)}</div>
           <div style="font-size:10.5px; color:var(--text-muted);">${currentLang === 'tr' ? 'Alış:' : 'Cost:'} ${formatNaira(p.cost_price || 0)}</div>
         </td>
         <td style="text-align:center; white-space:nowrap;">
-          <div style="display:inline-flex; align-items:center; gap:6px;">
-            <button type="button" onclick="quickAdjustStock(${p.id}, -1)" title="-1" style="width:22px; height:22px; border-radius:5px; border:1px solid var(--border-color); background:var(--bg-card); cursor:pointer; font-weight:800; color:var(--text-main);">-</button>
-            <span style="min-width:58px; display:inline-block; padding:3px 8px; border-radius:8px; background:${badgeBg}; color:${badgeColor}; font-weight:800; font-size:12px;">${qty} ${escapeHtml(p.unit || '')}</span>
-            <button type="button" onclick="quickAdjustStock(${p.id}, 1)" title="+1" style="width:22px; height:22px; border-radius:5px; border:1px solid var(--border-color); background:var(--bg-card); cursor:pointer; font-weight:800; color:var(--text-main);">+</button>
-          </div>
-          <div style="font-size:9.5px; font-weight:800; color:${badgeColor}; margin-top:2px;">${statusTxt}</div>
+          <div style="font-weight:800; font-size:12.5px; color:${badgeColor};">${qty} ${escapeHtml(p.unit || '')}</div>
+          <div style="font-size:10px; font-weight:700; color:${badgeColor}; margin-top:2px;">${statusTxt}</div>
         </td>
         <td style="text-align:right; font-weight:800; color:#7c3aed; white-space:nowrap;">${formatNaira(val)}</td>
         <td style="text-align:right; white-space:nowrap;">
@@ -10937,15 +11760,44 @@ function renderSaleStockResults() {
   box.style.display = 'block';
 }
 
+let pendingSaleStockProduct = null;
+
 function selectSaleStockSearchItem(productId) {
-  const qtyEl = document.getElementById('sale-stock-qty');
-  const qty = Math.max(1, parseInt(qtyEl ? qtyEl.value : '1', 10) || 1);
-  addStockItemToSale(productId, qty);
+  const pid = parseInt(productId, 10) || 0;
+  const prod = (cachedStockProducts || []).find(p => p.id === pid);
+  if (!prod) return;
+
+  const stockQtyEl = document.getElementById('sale-stock-qty');
+  const qty = Math.max(1, parseInt(stockQtyEl ? stockQtyEl.value : '1', 10) || 1);
+
+  const nameEl = document.getElementById('sale-entry-name');
+  const qtyEl = document.getElementById('sale-entry-qty');
+  const priceEl = document.getElementById('sale-entry-price');
+
+  if (nameEl) nameEl.value = prod.name || '';
+  if (qtyEl) qtyEl.value = String(qty);
+  if (priceEl) {
+    const p = Math.round(parseFloat(prod.sale_price) || 0);
+    priceEl.value = p > 0 ? String(p) : '';
+    formatSaleEntryPrice(priceEl);
+  }
+  pendingSaleStockProduct = {
+    id: prod.id,
+    sku: prod.sku || '',
+    name: prod.name || '',
+    has_image: prod.has_image ? 1 : 0
+  };
+
   const inp = document.getElementById('sale-stock-search');
   const box = document.getElementById('sale-stock-results');
   if (inp) inp.value = '';
-  if (qtyEl) qtyEl.value = 1;
+  if (stockQtyEl) stockQtyEl.value = 1;
   if (box) box.style.display = 'none';
+
+  if (priceEl) {
+    priceEl.focus();
+    priceEl.select();
+  }
 }
 
 function addTopMatchingStockItem() {
@@ -11057,7 +11909,7 @@ function renderSaleStockChips() {
 
 async function quickSellFromStock(productId) {
   await openNewSaleModal();
-  addStockItemToSale(productId, 1);
+  selectSaleStockSearchItem(productId);
 }
 
 function openAddStockModal() {
@@ -11316,7 +12168,16 @@ async function checkAppUpdates(manual = false) {
             : `New update available: AykarLite v${data.latestVersion}`;
         }
         if (bannerNotes) {
-          const shortNote = (data.releaseNotes || '').split(/\r?\n/)[0].slice(0, 110);
+          const lines = (data.releaseNotes || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+          const langPrefix = currentLang === 'tr' ? 'TR:' : 'EN:';
+          const matchedLine = lines.find(l => l.toUpperCase().startsWith(langPrefix));
+          let shortNote = matchedLine
+            ? matchedLine.slice(langPrefix.length).trim()
+            : (lines[0] || '');
+          if (currentLang === 'en' && !matchedLine && /[ğüşöçıİĞÜŞÖÇ]/.test(shortNote)) {
+            shortNote = 'New improvements and bug fixes ready to install.';
+          }
+          shortNote = shortNote.slice(0, 110);
           bannerNotes.textContent = shortNote ? `— ${shortNote}` : '';
         }
         banner.style.display = 'flex';
@@ -11682,19 +12543,75 @@ function populateSaleItemSuggestions() {
   (typeof allProducts !== 'undefined' && Array.isArray(allProducts) ? allProducts : []).forEach(p => {
     if (p && p.name) record(p.name, 1000);
   });
+  (typeof cachedStockProducts !== 'undefined' && Array.isArray(cachedStockProducts) ? cachedStockProducts : []).forEach(p => {
+    if (p && p.name) record(p.name, 1000);
+  });
   (typeof allSales !== 'undefined' && Array.isArray(allSales) ? allSales : []).forEach(s => {
     if (!s || !s.items) return;
     String(s.items).split(',').forEach(raw => record(raw, 1));
   });
   const list = Array.from(bestByKey.values())
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-    .slice(0, 150)
+    .slice(0, 600)
     .map(v => `<option value="${escapeHtml(v.label)}"></option>`)
     .join('');
   dl.innerHTML = list;
 }
 
 let saleBuilderItems = [];
+let editingSaleBuilderIdx = -1;
+
+function updateSaleEntryCommitButton() {
+  const btn = document.getElementById('sale-entry-commit-btn');
+  if (!btn) return;
+  if (editingSaleBuilderIdx >= 0 && editingSaleBuilderIdx < saleBuilderItems.length) {
+    btn.textContent = currentLang === 'tr' ? '✓ Güncelle' : '✓ Update';
+    btn.style.background = '#2563eb';
+    btn.style.borderColor = '#2563eb';
+  } else {
+    btn.textContent = currentLang === 'tr' ? '+ Ekle' : '+ Add';
+    btn.style.background = '#16a34a';
+    btn.style.borderColor = '#16a34a';
+  }
+}
+
+function editSaleBuilderItem(idx) {
+  const it = saleBuilderItems[idx];
+  if (!it) return;
+  editingSaleBuilderIdx = idx;
+  const nameEl = document.getElementById('sale-entry-name');
+  const qtyEl = document.getElementById('sale-entry-qty');
+  const priceEl = document.getElementById('sale-entry-price');
+  const locEl = document.getElementById('sale-entry-location');
+  if (nameEl) nameEl.value = it.name || '';
+  if (qtyEl) qtyEl.value = String(Math.max(1, parseInt(it.qty, 10) || 1));
+  if (priceEl) {
+    const p = Number(it.price) || 0;
+    priceEl.value = p > 0 ? formatMoneyInput(p) : '';
+  }
+  if (locEl) locEl.value = it.location || '';
+  updateSaleEntryCommitButton();
+  renderSaleBuilderList(false);
+  if (nameEl) {
+    nameEl.focus();
+    try { nameEl.setSelectionRange(nameEl.value.length, nameEl.value.length); } catch (_) {}
+  }
+}
+
+function cancelSaleBuilderEdit() {
+  if (editingSaleBuilderIdx < 0) return;
+  editingSaleBuilderIdx = -1;
+  const nameEl = document.getElementById('sale-entry-name');
+  const qtyEl = document.getElementById('sale-entry-qty');
+  const priceEl = document.getElementById('sale-entry-price');
+  const locEl = document.getElementById('sale-entry-location');
+  if (nameEl) nameEl.value = '';
+  if (qtyEl) qtyEl.value = '1';
+  if (priceEl) priceEl.value = '';
+  if (locEl) locEl.value = '';
+  updateSaleEntryCommitButton();
+  renderSaleBuilderList(false);
+}
 
 function formatSaleEntryPrice(inp) {
   const digits = String(inp.value || '').replace(/[^\d]/g, '');
@@ -11749,16 +12666,65 @@ function commitSaleEntryItem(silent = false) {
   const location = locEl ? locEl.value.trim() : '';
   const isGift = !(price > 0);
   const entryImg = (typeof pendingSaleEntryImage === 'string' && pendingSaleEntryImage) ? pendingSaleEntryImage : undefined;
+  const stockMeta = pendingSaleStockProduct;
+  pendingSaleStockProduct = null;
 
-  saleBuilderItems.push({
-    name,
-    qty,
-    price: price > 0 ? price : 0,
-    location,
-    isGift,
-    image_data: entryImg,
-    has_image: entryImg ? 1 : 0
-  });
+  if (editingSaleBuilderIdx >= 0 && editingSaleBuilderIdx < saleBuilderItems.length) {
+    const prev = saleBuilderItems[editingSaleBuilderIdx] || {};
+    const updatedItem = {
+      ...prev,
+      name,
+      qty,
+      price: price > 0 ? price : 0,
+      location,
+      isGift
+    };
+    if (entryImg) {
+      updatedItem.image_data = entryImg;
+      updatedItem.has_image = 1;
+    }
+    saleBuilderItems[editingSaleBuilderIdx] = updatedItem;
+    if (updatedItem.product_id && Array.isArray(selectedSaleStockItems)) {
+      const existingStock = selectedSaleStockItems.find(i => i.id === updatedItem.product_id);
+      if (existingStock) {
+        existingStock.name = name;
+        existingStock.qty = qty;
+        existingStock.unit_price = updatedItem.price;
+        renderSaleStockChips();
+      }
+    }
+    editingSaleBuilderIdx = -1;
+  } else {
+    const newItem = {
+      name,
+      qty,
+      price: price > 0 ? price : 0,
+      location,
+      isGift,
+      image_data: entryImg,
+      has_image: entryImg ? 1 : (stockMeta && stockMeta.has_image ? 1 : 0)
+    };
+    if (stockMeta && stockMeta.id) {
+      newItem.product_id = stockMeta.id;
+      const existingStock = selectedSaleStockItems.find(i => i.id === stockMeta.id);
+      if (existingStock) {
+        existingStock.qty += qty;
+        existingStock.unit_price = newItem.price;
+      } else {
+        selectedSaleStockItems.push({
+          id: stockMeta.id,
+          sku: stockMeta.sku || '',
+          name,
+          unit_price: newItem.price,
+          has_image: newItem.has_image,
+          qty
+        });
+      }
+      renderSaleStockChips();
+    }
+
+    saleBuilderItems.push(newItem);
+  }
 
   // Clear inputs immediately for the next item
   nameEl.value = '';
@@ -11766,13 +12732,29 @@ function commitSaleEntryItem(silent = false) {
   if (priceEl) priceEl.value = '';
   if (locEl) locEl.value = '';
   if (typeof resetPendingSaleEntryImage === 'function') resetPendingSaleEntryImage();
+  updateSaleEntryCommitButton();
   if (!silent) nameEl.focus();
 
   renderSaleBuilderList(true);
 }
 
 function removeSaleBuilderItem(idx) {
+  const removed = saleBuilderItems[idx];
   saleBuilderItems.splice(idx, 1);
+  if (editingSaleBuilderIdx === idx) {
+    editingSaleBuilderIdx = -1;
+    const nameEl = document.getElementById('sale-entry-name'); if (nameEl) nameEl.value = '';
+    const qtyEl = document.getElementById('sale-entry-qty'); if (qtyEl) qtyEl.value = '1';
+    const priceEl = document.getElementById('sale-entry-price'); if (priceEl) priceEl.value = '';
+    const locEl = document.getElementById('sale-entry-location'); if (locEl) locEl.value = '';
+    updateSaleEntryCommitButton();
+  } else if (editingSaleBuilderIdx > idx) {
+    editingSaleBuilderIdx -= 1;
+  }
+  if (removed && removed.product_id) {
+    selectedSaleStockItems = selectedSaleStockItems.filter(i => i.id !== removed.product_id);
+    renderSaleStockChips();
+  }
   renderSaleBuilderList(true);
 }
 
@@ -11783,7 +12765,9 @@ function renderSaleBuilderList(recalcTotal = false) {
   if (saleBuilderItems.length === 0) {
     wrap.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); text-align:center; padding:8px 4px; border-top:1px dashed var(--border-color);">${currentLang === 'tr' ? 'Henüz ürün eklenmedi. Yukarıdan yazıp + Ekle butonuna basın.' : 'No items added yet. Enter an item above and click + Add.'}</div>`;
   } else {
+    const editHint = currentLang === 'tr' ? 'Düzenlemek için satıra tıklayın' : 'Click row to edit';
     wrap.innerHTML = saleBuilderItems.map((it, idx) => {
+      const isEditing = idx === editingSaleBuilderIdx;
       const lineTotal = (it.price || 0) * (it.qty || 1);
       const priceDisplay = it.price > 0
         ? `<span style="font-weight:700; color:var(--text-main); white-space:nowrap;">${formatNaira(lineTotal)}</span>`
@@ -11791,25 +12775,19 @@ function renderSaleBuilderList(recalcTotal = false) {
       const locBadge = it.location
         ? `<span style="font-size:10.5px; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.12); padding:1px 6px; border-radius:4px; white-space:nowrap;">${escapeHtml(it.location)}</span>`
         : '';
-      const hasImg = Boolean((it.image_data && it.image_data.length > 0) || (it.image_data === undefined && it.has_image));
-      const photoBtnStyle = hasImg
-        ? 'border:1px solid rgba(22,163,74,0.45); background:rgba(22,163,74,0.12); color:#16a34a; border-radius:6px; font-size:12px; cursor:pointer; padding:2px 6px; line-height:1.2;'
-        : 'border:1px solid var(--border-color); background:transparent; color:var(--text-muted); border-radius:6px; font-size:12px; cursor:pointer; padding:2px 6px; line-height:1.2;';
-      const photoBtnTitle = hasImg
-        ? (currentLang === 'tr' ? 'Resmi Görüntüle / Değiştir' : 'View / Change Photo')
-        : (currentLang === 'tr' ? 'Resim Ekle' : 'Attach Photo');
+      const rowBg = isEditing ? 'rgba(37, 99, 235, 0.14)' : 'var(--bg-card)';
+      const rowBorder = isEditing ? 'var(--accent-blue)' : 'var(--border-color)';
       return `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; font-size:12px;">
+        <div onclick="editSaleBuilderItem(${idx})" title="${editHint}" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:${rowBg}; border:1px solid ${rowBorder}; border-radius:6px; font-size:12px; cursor:pointer; transition:border-color 0.15s, background 0.15s;">
           <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-            <span style="font-weight:800; color:var(--text-muted); font-size:11px;">${idx + 1}.</span>
+            <span style="font-weight:800; color:${isEditing ? 'var(--accent-blue)' : 'var(--text-muted)'}; font-size:11px;">${idx + 1}.</span>
             <span style="font-weight:700; color:var(--text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(it.name)}</span>
             <span style="font-weight:700; color:var(--accent-blue); font-size:11px; white-space:nowrap;">×${it.qty}</span>
             ${locBadge}
           </div>
           <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
             ${priceDisplay}
-            <button type="button" onclick="handleSaleRowPhotoClick(${idx})" title="${photoBtnTitle}" style="${photoBtnStyle}">&#128247;</button>
-            <button type="button" onclick="removeSaleBuilderItem(${idx})" title="×" style="border:none; background:transparent; color:var(--accent-red); font-weight:800; font-size:15px; cursor:pointer; padding:0 4px; line-height:1;">×</button>
+            <button type="button" onclick="event.stopPropagation(); removeSaleBuilderItem(${idx})" title="×" style="border:none; background:transparent; color:var(--accent-red); font-weight:800; font-size:15px; cursor:pointer; padding:0 4px; line-height:1;">×</button>
           </div>
         </div>
       `;
@@ -11821,11 +12799,13 @@ function renderSaleBuilderList(recalcTotal = false) {
 }
 
 function renderSaleItemRowsFromString(itemsStr) {
+  editingSaleBuilderIdx = -1;
   saleBuilderItems = parseProSaleItemString(itemsStr);
   const nameEl = document.getElementById('sale-entry-name'); if (nameEl) nameEl.value = '';
   const qtyEl = document.getElementById('sale-entry-qty'); if (qtyEl) qtyEl.value = '1';
   const priceEl = document.getElementById('sale-entry-price'); if (priceEl) priceEl.value = '';
   const locEl = document.getElementById('sale-entry-location'); if (locEl) locEl.value = '';
+  updateSaleEntryCommitButton();
   renderSaleBuilderList(false);
 }
 

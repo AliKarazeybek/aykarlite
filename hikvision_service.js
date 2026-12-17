@@ -595,20 +595,46 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const effectiveDates = dates.filter(d => d <= todayIso);
 
-  // Auto-detect weekly 10:00 rotational shift: if an employee clocks in between 09:30 and 10:30 on >= 2 Mon-Sat days in the same week
+  // Auto-detect weekly 10:00 rotational shift across full ISO weeks (even when viewing a single day)
   const lateShiftWeeks = new Set();
   const weekCounts = new Map();
+  if (effectiveDates.length > 0) {
+    const firstD = new Date(`${effectiveDates[0]}T12:00:00`);
+    firstD.setDate(firstD.getDate() - 6);
+    const lastD = new Date(`${effectiveDates[effectiveDates.length - 1]}T12:00:00`);
+    lastD.setDate(lastD.getDate() + 6);
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const fmtIso = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const scanStart = fmtIso(firstD);
+    const scanEndRaw = fmtIso(lastD);
+    const scanEnd = scanEndRaw > todayIso ? todayIso : scanEndRaw;
 
-  for (const dStr of effectiveDates) {
-    const dow = new Date(`${dStr}T12:00:00`).getDay();
-    if (dow === 0) continue; // Sunday uses sunStartMins
-    const wk = getIsoWeekKey(dStr);
-    for (const emp of empList) {
-      const punches = punchMap.get(`${emp.key}|${dStr}`) || [];
-      if (!punches.length) continue;
-      const inM = parseTimeToMins(punches[0].punch_time.slice(11, 16));
+    const weekLogs = db.prepare(`
+      SELECT staff_id, employee_no, employee_name, punch_date, punch_time
+      FROM attendance_logs
+      WHERE punch_date >= ? AND punch_date <= ?
+      ORDER BY punch_date ASC, punch_time ASC
+    `).all(scanStart, scanEnd);
+
+    const firstPunchByEmpDay = new Map();
+    for (const log of weekLogs) {
+      const emp = (log.staff_id && empByKey.get(`ST:${log.staff_id}`))
+        || empByKey.get(`EMP:${log.employee_no}`)
+        || empByKey.get(`NAME:${String(log.employee_name || '').trim().toUpperCase()}`);
+      if (!emp) continue;
+      const pk = `${emp.key}|${log.punch_date}`;
+      if (!firstPunchByEmpDay.has(pk)) {
+        firstPunchByEmpDay.set(pk, { emp, dStr: log.punch_date, punchTime: log.punch_time });
+      }
+    }
+
+    for (const item of firstPunchByEmpDay.values()) {
+      const dow = new Date(`${item.dStr}T12:00:00`).getDay();
+      if (dow === 0) continue; // Sunday uses sunStartMins
+      const inM = parseTimeToMins(String(item.punchTime || '').slice(11, 16));
       if (inM !== null && inM >= 570 && inM <= 630) { // 09:30 - 10:30
-        const k = `${emp.key}|${wk}`;
+        const wk = getIsoWeekKey(item.dStr);
+        const k = `${item.emp.key}|${wk}`;
         const cnt = (weekCounts.get(k) || 0) + 1;
         weekCounts.set(k, cnt);
         if (cnt >= 2) lateShiftWeeks.add(k);

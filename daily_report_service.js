@@ -189,10 +189,22 @@ function getDailyReportData(db, reportDate, endDate = null) {
     closing_balance: closeBal
   };
 
-  // Petty-cash inflows stay ONLY in the float section (previous/today/closing).
-  // Do NOT mix muhasebe avansı into customer tahsilat CASH/BANK columns.
+  // Append petty-cash inflows as dedicated CASH rows in the left table (exact original layout: Notes (Source) -> CASH column)
+  const inflowRows = periodInflows.map(inf => {
+    const src = String(inf.source || '').trim();
+    const note = String(inf.notes || '').trim();
+    return {
+      is_cash_inflow: 1,
+      customer_name: note || src || 'Finance Dept',
+      receipt_no: note && src ? src : (src || 'Cash Inflow'),
+      paid_amount: 0,
+      cash_inflow_amount: parseFloat(inf.amount) || 0,
+      payment_method: 'CASH'
+    };
+  });
+  const allLeftRows = [...collections, ...inflowRows];
 
-  // Customer collection totals for control (independent from store petty cash float)
+  // Customer collection totals for control + cash column includes petty cash inflows
   const totalCollections = collections.reduce((s, c) => s + (parseFloat(c.paid_amount) || 0), 0);
   let cashTotal = 0;
   let bankTotal = 0;
@@ -202,6 +214,7 @@ function getDailyReportData(db, reportDate, endDate = null) {
     if (isCashPaymentMethod(c.payment_method)) cashTotal += amt;
     else bankTotal += amt;
   });
+  cashTotal += todayInflows;
 
   const totalExpenses = expenses.reduce((s, e) => s + (e.amount || 0), 0);
 
@@ -213,9 +226,10 @@ function getDailyReportData(db, reportDate, endDate = null) {
     date: displayDateLabel,
     dayName,
     storeName,
-    collections,
+    collections: allLeftRows,
     expenses,
     products,
+    inflows: periodInflows,
     closing,
     totalCollections,
     cashTotal,
@@ -359,8 +373,9 @@ async function generateExcelXlsx(report, lang = 'en') {
 
     const sale = report.collections[i] || null;
     const exp = report.expenses[i] || null;
-    const isCash = sale && isCashPaymentMethod(sale.payment_method);
-    const bankName = sale && !isCash ? (sale.payment_method || '') : '';
+    const isInflow = !!(sale && sale.is_cash_inflow);
+    const isCash = sale && !isInflow && isCashPaymentMethod(sale.payment_method);
+    const bankName = sale && !isCash && !isInflow ? (sale.payment_method || '') : '';
 
     // Col A: S.N.
     const cA = row.getCell(1);
@@ -371,7 +386,14 @@ async function generateExcelXlsx(report, lang = 'en') {
 
     // Col B: Sale Info (highlight SALES UPGRADE / DOWNGRADE / ITEM EXCHANGE tags in color)
     const cB = row.getCell(2);
-    if (sale) {
+    if (sale && isInflow) {
+      cB.value = {
+        richText: [
+          { text: String(sale.customer_name || ''), font: { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } } },
+          { text: sale.receipt_no ? ` (${sale.receipt_no})` : '', font: { name: 'Calibri', size: 9, color: { argb: 'FF059669' } } }
+        ]
+      };
+    } else if (sale) {
       const fullName = String(sale.customer_name || '');
       const tagMatch = fullName.match(/^(.*?)(\s*\((SALES UPGRADE|SALES DOWNGRADE|ITEM EXCHANGE|BALANCE PAYMENT)\))$/i);
       if (tagMatch) {
@@ -399,7 +421,7 @@ async function generateExcelXlsx(report, lang = 'en') {
 
     // Col C: Total Amount (customer tahsilat only)
     const cC = row.getCell(3);
-    if (sale && sale.paid_amount) {
+    if (sale && !isInflow && sale.paid_amount) {
       cC.value = Number(sale.paid_amount);
       cC.numFmt = '#,##0.00';
       cC.font = { name: 'Calibri', size: 10, bold: true };
@@ -407,9 +429,9 @@ async function generateExcelXlsx(report, lang = 'en') {
     cC.alignment = { horizontal: 'right', vertical: 'middle' };
     applyCellBorder(cC);
 
-    // Col D: Cash (customer cash channel only — petty float is separate below)
+    // Col D: Cash (customer cash + petty cash inflow)
     const cD = row.getCell(4);
-    const cashRowAmt = sale && isCash ? (sale.paid_amount || 0) : 0;
+    const cashRowAmt = isInflow ? (sale.cash_inflow_amount || 0) : (sale && isCash ? (sale.paid_amount || 0) : 0);
     if (sale && cashRowAmt) {
       cD.value = Number(cashRowAmt);
       cD.numFmt = '#,##0.00';
@@ -652,15 +674,25 @@ function generateReportPrintHtml(report, lang = 'en', autoPrint = true) {
   for (let i = 0; i < maxRows; i++) {
     const sale = report.collections[i] || null;
     const exp = report.expenses[i] || null;
-    const isCash = sale && isCashPaymentMethod(sale.payment_method);
-    const bankName = sale && !isCash ? (sale.payment_method || '') : '';
+    const isInflow = !!(sale && sale.is_cash_inflow);
+    const isCash = sale && !isInflow && isCashPaymentMethod(sale.payment_method);
+    const bankName = sale && !isCash && !isInflow ? (sale.payment_method || '') : '';
+    const leftNameHtml = sale
+      ? (isInflow
+          ? `${escapeHtml(sale.customer_name)}${sale.receipt_no ? ` <span style="font-size:8.5px; color:#059669;">(${escapeHtml(sale.receipt_no)})</span>` : ''}`
+          : `${escapeHtml(sale.customer_name)} <span style="font-size:8.5px; color:#b45309;">(${escapeHtml(sale.receipt_no)})</span>`)
+      : '&nbsp;';
+    const totalCellHtml = sale && !isInflow ? formatMoney(sale.paid_amount) : '&nbsp;';
+    const cashCellHtml = isInflow
+      ? formatMoney(sale.cash_inflow_amount)
+      : (sale && isCash ? formatMoney(sale.paid_amount) : '&nbsp;');
 
     rowsHtml += `
       <tr>
         <td style="text-align:center; font-weight:700;">${i + 1}</td>
-        <td style="text-align:left; font-weight:600;">${sale ? `${escapeHtml(sale.customer_name)} <span style="font-size:8.5px; color:#b45309;">(${escapeHtml(sale.receipt_no)})</span>` : '&nbsp;'}</td>
-        <td style="text-align:right; font-weight:700;">${sale ? formatMoney(sale.paid_amount) : '&nbsp;'}</td>
-        <td style="text-align:right; font-weight:700;">${sale && isCash ? formatMoney(sale.paid_amount) : '&nbsp;'}</td>
+        <td style="text-align:left; font-weight:600;">${leftNameHtml}</td>
+        <td style="text-align:right; font-weight:700;">${totalCellHtml}</td>
+        <td style="text-align:right; font-weight:700;">${cashCellHtml}</td>
         <td style="text-align:center; font-size:8.5px;">${sale ? escapeHtml(bankName) : '&nbsp;'}</td>
         <td style="text-align:left; font-weight:600;">${exp ? escapeHtml(exp.description) : '&nbsp;'}</td>
         <td style="text-align:right; font-weight:700; color:#dc2626;">${exp ? formatMoney(exp.amount) : '&nbsp;'}</td>

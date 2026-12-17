@@ -4,13 +4,18 @@
   <meta charset="UTF-8">
   <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
   <meta name="google" content="notranslate">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AykarLite">
   <title>AykarLite - Powered by Aykarprime</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=6.0">
   <link rel="icon" type="image/png" sizes="256x256" href="/icon-256.png?v=5">
+  <link rel="apple-touch-icon" href="/api/brand/mobile-icon.png">
   <link rel="manifest" href="/manifest.json">
-  <link rel="stylesheet" href="style.css?v=5.11">
+  <link rel="stylesheet" href="style.css?v=5.13">
 </head>
 <body>
   <div id="boot-intro" aria-hidden="true">
@@ -651,10 +656,10 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th style="width: 35px;">No</th>
-                  <th data-i18n="col_receipt_cust">Müşteri & Makbuz</th>
-                  <th style="width: 110px; text-align: right;" data-i18n="col_paid_amount">Ödenen</th>
-                  <th style="width: 120px; text-align: center;" data-i18n="col_payment_channel">Ödeme Kanalı</th>
+                  <th style="width: 28px; padding-left: 8px; padding-right: 4px; text-align: center;">No</th>
+                  <th style="padding-left: 6px; padding-right: 8px;" data-i18n="col_receipt_cust">Müşteri & Makbuz</th>
+                  <th style="width: 105px; text-align: right; padding-left: 6px; padding-right: 8px;" data-i18n="col_paid_amount">Ödenen</th>
+                  <th style="width: 118px; text-align: right; padding-left: 6px; padding-right: 10px;" data-i18n="col_payment_channel">Ödeme Kanalı</th>
                 </tr>
               </thead>
               <tbody id="daily-income-tbody"></tbody>
@@ -1591,20 +1596,31 @@
 
         <!-- Toolbar & Stock Table -->
         <div class="table-container">
-          <div class="table-toolbar" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1;">
-              <input type="text" id="stock-search" class="search-input" style="min-width: 210px; max-width: 280px;" placeholder="SKU, ürün adı veya kategori ara..." data-i18n-placeholder="stock_search_ph" oninput="loadStock()">
-              <select id="stock-category-filter" class="filter-select" style="min-width: 155px;" onchange="loadStock()">
+          <div class="table-toolbar" style="display: flex; flex-direction: column; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%;">
+              <input type="date" id="stock-start-date" class="filter-select" style="width: 132px; padding: 6px 8px;" onchange="loadStock()" title="Start Date">
+              <span style="color: var(--text-muted); font-size: 12px;">-</span>
+              <input type="date" id="stock-end-date" class="filter-select" style="width: 132px; padding: 6px 8px;" onchange="loadStock()" title="End Date">
+              <button type="button" class="btn-secondary" style="padding: 6px 10px; font-size: 11.5px;" onclick="clearStockDates()" data-i18n="btn_all">Tümü</button>
+              <input type="text" id="stock-search" class="search-input" style="flex: 1; min-width: 190px;" placeholder="SKU, ürün adı veya kategori ara..." data-i18n-placeholder="stock_search_ph" oninput="loadStock()">
+              <select id="stock-category-filter" class="filter-select" style="min-width: 145px;" onchange="loadStock()">
                 <option value="ALL" data-i18n="pe_all_categories">Tüm Kategoriler</option>
               </select>
-              <select id="stock-status-filter" class="filter-select" style="min-width: 145px;" onchange="loadStock()">
+              <select id="stock-status-filter" class="filter-select" style="min-width: 135px;" onchange="loadStock()">
                 <option value="ALL" data-i18n="stock_filter_all">Tüm Stoklar</option>
                 <option value="IN_STOCK" data-i18n="stock_filter_in">Stokta Var</option>
                 <option value="LOW" data-i18n="stock_filter_low">Kritik Stok</option>
                 <option value="OUT" data-i18n="stock_filter_out">Tükendi (0)</option>
               </select>
             </div>
-            <button type="button" class="btn-primary" onclick="openAddStockModal()" data-i18n="stock_btn_add">+ Yeni Ürün / Stok Ekle</button>
+            <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; width: 100%;">
+              <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px; color: #f87171; border-color: rgba(248, 113, 113, 0.35);" onclick="downloadStockPdf()" data-i18n="btn_export_pdf">&#128196; PDF İndir</button>
+              <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px; color: #34d399; border-color: rgba(52, 211, 153, 0.35);" onclick="downloadStockExcel()" data-i18n="btn_export_excel">&#128202; Excel İndir</button>
+              <button type="button" class="btn-secondary" style="padding: 7px 12px; font-size: 12px; color: #60a5fa; border-color: rgba(96, 165, 250, 0.35);" onclick="document.getElementById('stock-import-file').click()">&#128228; <span data-i18n="btn_import_excel_csv">Excel / CSV Yükle</span></button>
+              <button type="button" class="btn-secondary" style="padding: 7px 11px; font-size: 12px;" onclick="downloadStockTemplate()" title="Import Template">&#128229; <span data-i18n="btn_template">Şablon</span></button>
+              <input type="file" id="stock-import-file" accept=".xlsx,.xls,.csv" style="display: none;" onchange="handleStockImportFile(event)">
+              <button type="button" class="btn-primary" onclick="openAddStockModal()" data-i18n="stock_btn_add">+ Yeni Ürün / Stok Ekle</button>
+            </div>
           </div>
 
           <table class="data-table">
@@ -2437,23 +2453,20 @@
             <div class="form-group full">
               <label class="form-label" data-i18n="lbl_items">Satın Alınan Ürünler *</label>
               <div id="sale-item-builder" style="background: var(--bg-main); border: 1px solid var(--border-color); border-radius: 8px; padding: 8px;">
-                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 140px 34px 72px; gap: 6px; font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; padding: 0 0 4px 2px;">
+                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 150px 76px; gap: 6px; font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; padding: 0 0 4px 2px;">
                   <span data-i18n="col_item_name">Ürün / Model Adı</span>
                   <span style="text-align: center;" data-i18n="col_item_qty">Adet</span>
-                  <span style="text-align: right;" data-i18n="col_item_price">Fiyat</span>
+                  <span style="text-align: center;" data-i18n="col_item_price">Fiyat</span>
                   <span data-i18n="col_item_location">Nereden / Depo</span>
-                  <span style="text-align: center;" title="Resim">&#128247;</span>
                   <span></span>
                 </div>
-                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 140px 34px 72px; gap: 6px; align-items: center;">
-                  <input type="text" id="sale-entry-name" class="form-input" list="sale-item-suggestions" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Ürün veya hizmet adı yazın..." data-i18n-placeholder="ph_sale_entry_name" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
-                  <input type="number" id="sale-entry-qty" class="form-input" style="width: 100%; min-width: 0; padding: 6px 4px; font-size: 12px; text-align: center; font-weight: 700;" min="1" value="1" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
-                  <input type="text" id="sale-entry-price" inputmode="numeric" class="form-input money-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px; text-align: right; font-weight: 700;" placeholder="0" autocomplete="off" oninput="formatSaleEntryPrice(this)" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
-                  <input type="text" id="sale-entry-location" class="form-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Depo / Yer..." data-i18n-placeholder="ph_sale_entry_location" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}">
-                  <button type="button" id="btn-sale-entry-photo" class="btn-secondary" style="width: 100%; height: 32px; padding: 0; font-size: 14px; display: inline-flex; align-items: center; justify-content: center;" onclick="pickSaleEntryImage()" title="Bu satıra resim ekle (veya Ctrl+V)">&#128247;</button>
-                  <button type="button" class="btn-primary" style="width: 100%; height: 32px; padding: 0 8px; font-size: 12px; font-weight: 700; background: #16a34a; border-color: #16a34a; display: inline-flex; align-items: center; justify-content: center;" onclick="commitSaleEntryItem()" data-i18n="btn_add">+ Ekle</button>
+                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 150px 76px; gap: 6px; align-items: center;">
+                  <input type="text" id="sale-entry-name" class="form-input" list="sale-item-suggestions" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Ürün veya hizmet adı yazın..." data-i18n-placeholder="ph_sale_entry_name" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}else if(event.key==='Escape'&&typeof cancelSaleBuilderEdit==='function'){event.preventDefault();cancelSaleBuilderEdit();}">
+                  <input type="number" id="sale-entry-qty" class="form-input" style="width: 100%; min-width: 0; padding: 6px 4px; font-size: 12px; text-align: center; font-weight: 700;" min="1" value="1" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}else if(event.key==='Escape'&&typeof cancelSaleBuilderEdit==='function'){event.preventDefault();cancelSaleBuilderEdit();}">
+                  <input type="text" id="sale-entry-price" inputmode="numeric" class="form-input money-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px; text-align: right; font-weight: 700;" placeholder="0" autocomplete="off" oninput="formatSaleEntryPrice(this)" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}else if(event.key==='Escape'&&typeof cancelSaleBuilderEdit==='function'){event.preventDefault();cancelSaleBuilderEdit();}">
+                  <input type="text" id="sale-entry-location" class="form-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Depo / Yer..." data-i18n-placeholder="ph_sale_entry_location" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitSaleEntryItem();}else if(event.key==='Escape'&&typeof cancelSaleBuilderEdit==='function'){event.preventDefault();cancelSaleBuilderEdit();}">
+                  <button type="button" id="sale-entry-commit-btn" class="btn-primary" style="width: 100%; height: 32px; padding: 0 8px; font-size: 12px; font-weight: 700; background: #16a34a; border-color: #16a34a; display: inline-flex; align-items: center; justify-content: center;" onclick="commitSaleEntryItem()" data-i18n="btn_add">+ Ekle</button>
                 </div>
-                <input type="file" id="sale-item-image-file" accept="image/*" style="display: none;" onchange="handleSaleItemImageFileChange(event)">
                 <div id="sale-item-rows" style="display: flex; flex-direction: column; gap: 5px; margin-top: 7px; max-height: clamp(160px, 32vh, 360px); overflow-y: auto;"></div>
               </div>
               <datalist id="sale-item-suggestions"></datalist>
@@ -2577,10 +2590,11 @@
   <div class="modal-overlay" id="modal-petty-inflow">
     <div class="modal-box" style="max-width: 480px;">
       <div class="modal-header">
-        <div class="modal-title" data-i18n="modal_inflow_title">💵 Muhasebe Bütçe / Kasa Avansı Girişi</div>
+        <div class="modal-title" id="modal-inflow-title" data-i18n="modal_inflow_title">💵 Muhasebe Bütçe / Kasa Avansı Girişi</div>
         <button class="modal-close" onclick="closeModal('modal-petty-inflow')">&times;</button>
       </div>
       <form id="form-petty-inflow" onsubmit="handleSavePettyInflow(event)">
+        <input type="hidden" id="inflow-id">
         <div class="modal-body">
           <div class="form-group">
             <label class="form-label" data-i18n="lbl_inflow_date">Giriş Tarihi *</label>
@@ -2745,7 +2759,7 @@
 
   <!-- MODAL: YENİ TEKLİF & TAKİP KAYDI -->
   <div class="modal-overlay" id="modal-offer">
-    <div class="modal-box" style="max-width: 620px;">
+    <div class="modal-box" style="max-width: 780px; width: 95%;">
       <div class="modal-header">
         <div class="modal-title" id="modal-offer-title" data-i18n="modal_offer_title">Yeni Fiyat Teklifi & Müşteri Takip Kaydı</div>
         <button class="modal-close" onclick="closeModal('modal-offer')">&times;</button>
@@ -2788,7 +2802,24 @@
             </div>
             <div class="form-group full">
               <label class="form-label" data-i18n="lbl_items">İlgilenilen Mobilyalar & Ürünler</label>
-              <input type="text" id="offer-items" class="form-input" placeholder="Örn: Koltuk Takımı, Berjer, Orta Sehpa" data-i18n-placeholder="ph_items" required>
+              <div id="offer-item-builder" style="background: var(--bg-main); border: 1px solid var(--border-color); border-radius: 8px; padding: 8px;">
+                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 150px 76px; gap: 6px; font-size: 10px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; padding: 0 0 4px 2px;">
+                  <span data-i18n="col_item_name">Ürün / Model Adı</span>
+                  <span style="text-align: center;" data-i18n="col_item_qty">Adet</span>
+                  <span style="text-align: center;" data-i18n="col_item_price">Fiyat</span>
+                  <span data-i18n="col_item_location">Nereden / Depo</span>
+                  <span></span>
+                </div>
+                <div style="display: grid; grid-template-columns: minmax(0, 1fr) 58px 105px 150px 76px; gap: 6px; align-items: center;">
+                  <input type="text" id="offer-entry-name" class="form-input" list="sale-item-suggestions" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Ürün veya hizmet adı yazın..." data-i18n-placeholder="ph_sale_entry_name" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitOfferEntryItem();}">
+                  <input type="number" id="offer-entry-qty" class="form-input" style="width: 100%; min-width: 0; padding: 6px 4px; font-size: 12px; text-align: center; font-weight: 700;" min="1" value="1" onkeydown="if(event.key==='Enter'){event.preventDefault();commitOfferEntryItem();}">
+                  <input type="text" id="offer-entry-price" inputmode="numeric" class="form-input money-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px; text-align: right; font-weight: 700;" placeholder="0" autocomplete="off" oninput="formatSaleEntryPrice(this)" onkeydown="if(event.key==='Enter'){event.preventDefault();commitOfferEntryItem();}">
+                  <input type="text" id="offer-entry-location" class="form-input" style="width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px;" placeholder="Depo / Yer..." data-i18n-placeholder="ph_sale_entry_location" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();commitOfferEntryItem();}">
+                  <button type="button" class="btn-primary" style="width: 100%; height: 32px; padding: 0 8px; font-size: 12px; font-weight: 700; background: #16a34a; border-color: #16a34a; display: inline-flex; align-items: center; justify-content: center;" onclick="commitOfferEntryItem()" data-i18n="btn_add">+ Ekle</button>
+                </div>
+                <div id="offer-item-rows" style="display: flex; flex-direction: column; gap: 5px; margin-top: 7px; max-height: clamp(140px, 28vh, 300px); overflow-y: auto;"></div>
+              </div>
+              <input type="hidden" id="offer-items">
             </div>
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_store_price">Mağaza Liste Fiyatı (₦)</label>
@@ -3532,6 +3563,35 @@
           <button type="submit" class="btn-primary" data-i18n="btn_save">Kaydet</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: AKILLI STOK İÇE AKTARMA SÜTUN EŞLEŞTİRME -->
+  <div class="modal-overlay" id="modal-stock-import-map">
+    <div class="modal-box" style="max-width: 720px; width: 94%;">
+      <div class="modal-header">
+        <div class="modal-title" id="stock-import-map-title">&#129504; Akıllı Sütun Eşleştirme</div>
+        <button class="modal-close" onclick="closeModal('modal-stock-import-map')">&times;</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+        <div id="stock-import-map-summary" style="font-size: 12.5px; color: var(--text-muted); background: var(--bg-main); padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border-color);"></div>
+        <div style="max-height: 52vh; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px;">
+          <table class="data-table" style="margin: 0;">
+            <thead>
+              <tr>
+                <th id="imp-col-target">AykarLite Alanı</th>
+                <th id="imp-col-source">Dosyadaki Eşleşen Sütun</th>
+                <th id="imp-col-sample">Örnek Veri</th>
+              </tr>
+            </thead>
+            <tbody id="stock-import-map-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-secondary" onclick="closeModal('modal-stock-import-map')" data-i18n="btn_cancel">Vazgeç</button>
+        <button type="button" class="btn-primary" id="btn-confirm-stock-import" onclick="confirmStockImportMapping()">&#9989; Onayla ve İçe Aktar</button>
+      </div>
     </div>
   </div>
 

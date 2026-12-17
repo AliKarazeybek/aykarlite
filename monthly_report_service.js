@@ -710,10 +710,15 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     if (!u || u === 'OFFER' || u === 'TEKLİF' || u === 'TEKLIF' || u === 'PENDING' || u === 'BEKLİYOR') return isTr ? 'TEKLİF' : 'OFFER';
     return String(raw).trim();
   };
+  const isOfferClosed = (raw) => {
+    const u = String(raw || '').trim().toUpperCase();
+    return u.includes('SATIL') || u.includes('SOLD') || u.includes('SATIŞ') ||
+      u === 'IPTAL' || u === 'İPTAL' || u === 'CANCELLED' || u === 'CANCELED' || u === 'LOST' || u === 'KAYBEDİLDİ';
+  };
   const offers = db.prepare(`
     SELECT * FROM offers
     ORDER BY CASE WHEN UPPER(COALESCE(status,'')) IN ('SATILDI','SOLD') THEN 1 ELSE 0 END ASC, id DESC
-  `).all().filter(o => inPeriod(o.date));
+  `).all().filter(o => inPeriod(o.date) || !isOfferClosed(o.status));
   const wsOff = wb.addWorksheet(isTr ? 'TEKLIFLER' : 'QUOTES & OFFERS', { views: [{ state: 'frozen', ySplit: 3 }] });
   wsOff.columns = [
     { width: 13 }, { width: 12 }, { width: 24 }, { width: 15 }, { width: 14 },
@@ -768,7 +773,11 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     return m ? `${m[3]}.${m[2]}.${m[1]}` : '';
   };
   const comps = db.prepare(`SELECT * FROM complaints ORDER BY id DESC`).all()
-    .filter(c => inPeriod(c.purchase_date || c.resolved_date || dateFromCreatedAt(c.created_at)));
+    .filter(c => {
+      const st = String(c.status || '').trim().toUpperCase();
+      const isResolved = st.includes('RESOLVED') || st.includes('ÇÖZÜLDÜ') || st.includes('KAPANDI') || st.includes('CLOSED');
+      return inPeriod(c.purchase_date || c.resolved_date || dateFromCreatedAt(c.created_at)) || !isResolved;
+    });
   const wsComp = wb.addWorksheet(isTr ? 'MUSTERI SIKAYETLERI' : 'CUSTOMER COMPLAINTS', { views: [{ state: 'frozen', ySplit: 3 }] });
   wsComp.columns = [
     { width: 24 }, { width: 14 }, { width: 14 }, { width: 14 }, { width: 28 },
@@ -803,8 +812,13 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
   // =========================================================================
   // 8. PR
   // =========================================================================
-  const prs = db.prepare(`SELECT * FROM pr_logs ORDER BY id ASC`).all()
-    .filter(p => inPeriod(p.calling_date || p.whatsapp_date || dateFromCreatedAt(p.created_at)));
+  const prs = db.prepare(`
+    SELECT * FROM pr_logs
+    ORDER BY CASE
+      WHEN TRIM(COALESCE(calling_date, '')) != '' OR TRIM(COALESCE(whatsapp_date, '')) != '' OR TRIM(COALESCE(voice_date, '')) != '' THEN 0
+      ELSE 1
+    END ASC, id ASC
+  `).all();
   const wsPr = wb.addWorksheet('PR', { views: [{ state: 'frozen', ySplit: 3 }] });
   wsPr.columns = [
     { width: 6 }, { width: 24 }, { width: 16 }, { width: 13 }, { width: 15 },

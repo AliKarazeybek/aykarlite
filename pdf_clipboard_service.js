@@ -77,6 +77,8 @@ function renderHtmlToPdfFile(html, filename) {
   }
 
   try {
+    const profileDir = path.join(PDF_TMP_DIR, '_chrome_profile');
+    if (!fs.existsSync(profileDir)) fs.mkdirSync(profileDir, { recursive: true });
     const fileUrl = 'file:///' + tmpHtmlPath.replace(/\\/g, '/');
     const res = spawnSync(browser, [
       '--headless=new',
@@ -85,7 +87,13 @@ function renderHtmlToPdfFile(html, filename) {
       '--disable-extensions',
       '--no-first-run',
       '--disable-default-apps',
+      '--disable-background-networking',
+      '--disable-sync',
+      '--disable-component-update',
+      '--mute-audio',
+      '--disable-dev-shm-usage',
       '--no-pdf-header-footer',
+      `--user-data-dir=${profileDir}`,
       `--print-to-pdf=${pdfPath}`,
       fileUrl
     ], { encoding: 'utf8', timeout: 20000, windowsHide: true });
