@@ -2679,6 +2679,13 @@ function initWebSocket() {
         }
         return;
       }
+      if (msg.type === 'ADMIN_NAVIGATE' && msg.view) {
+        if (typeof switchView === 'function') switchView(msg.view);
+        if (typeof playAdminNotifyChime === 'function') playAdminNotifyChime();
+        const lbl = msg.viewLabel || (typeof getReadableViewLabel === 'function' ? getReadableViewLabel(msg.view) : msg.view);
+        showToast(currentLang === 'tr' ? `🧭 Yönetici "${lbl}" ekranını açtı` : `🧭 Admin opened "${lbl}"`, 'info');
+        return;
+      }
       if (msg.type === 'CLIENT_BLOCKED') {
         if (typeof showClientBlockedScreen === 'function') {
           showClientBlockedScreen();
@@ -2916,7 +2923,32 @@ function sendClientViewUpdate(viewId) {
   } catch (_) {}
 }
 
+function playAdminNotifyChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [880, 1174.66]; // Pleasant A5 -> D6 soft chime
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.14);
+      gain.gain.setValueAtTime(0.0001, now + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.14 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.14);
+      osc.stop(now + i * 0.14 + 0.3);
+    });
+    setTimeout(() => { try { ctx.close(); } catch (_) {} }, 700);
+  } catch (_) {}
+}
+
 function showAdminBroadcastModal(message, from, time) {
+  playAdminNotifyChime();
   const isTr = currentLang === 'tr';
   let overlay = document.getElementById('modal-admin-broadcast');
   if (!overlay) {
@@ -3073,7 +3105,7 @@ function openRemoteClientControlModal(ip) {
     overlay = document.createElement('div');
     overlay.id = 'modal-remote-client-control';
     overlay.className = 'modal-overlay';
-    overlay.style.zIndex = '10065';
+    overlay.style.zIndex = '1100';
     overlay.onclick = (ev) => {
       if (ev.target === overlay) {
         window._activeRemoteControlIp = null;
@@ -3116,10 +3148,30 @@ function openRemoteClientControlModal(ip) {
         </div>
       </div>
       <div style="display:flex; flex-direction:column; gap:5px;">
-        <label style="font-size:11.5px; font-weight:700; color:var(--text-muted);">💬 ${isTr ? 'Ekrana Anlık Mesaj Gönder' : 'Send Instant Message to Screen'}</label>
+        <label style="font-size:11.5px; font-weight:700; color:var(--text-muted);">💬 ${isTr ? 'Ekrana Anlık Mesaj Gönder (Sesli Uyarı)' : 'Send Instant Message to Screen (With Sound)'}</label>
         <div style="display:flex; gap:6px;">
           <input type="text" id="rcm-msg-input" class="form-input" placeholder="${isTr ? 'Örn: T/0566 fişini kontrol eder misin?' : 'e.g. Please check receipt T/0566'}" style="flex:1; font-size:12px; padding:7px 10px;" onkeydown="if(event.key==='Enter'){event.preventDefault();remoteClientSendMessage('${safeIp}');}">
           <button type="button" class="btn-primary" style="padding:7px 14px; font-size:12px; font-weight:700; background:#2563eb; border-color:#2563eb;" onclick="remoteClientSendMessage('${safeIp}')">${isTr ? 'Gönder' : 'Send'}</button>
+        </div>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:5px;">
+        <label style="font-size:11.5px; font-weight:700; color:var(--text-muted);">🧭 ${isTr ? 'Uzaktan Sayfa Açtır' : 'Open Page on Device'}</label>
+        <div style="display:flex; gap:6px;">
+          <select id="rcm-nav-select" class="form-select" style="flex:1; font-size:12px; padding:7px 10px;">
+            <option value="dashboard">Dashboard</option>
+            <option value="sales">Sales & Receipts</option>
+            <option value="daily-report">Daily Report</option>
+            <option value="delivery-balance">Delivery & Balance</option>
+            <option value="deliveries">Deliveries</option>
+            <option value="customer-followups">Daily Follow-up</option>
+            <option value="offers">Quotes & Follow-up</option>
+            <option value="expenses">Expenses & Budget</option>
+            <option value="stock">Inventory & Stock</option>
+            <option value="attendance">Attendance</option>
+            <option value="complaints">Complaints</option>
+            <option value="tasks">Tasks</option>
+          </select>
+          <button type="button" class="btn-primary" style="padding:7px 14px; font-size:12px; font-weight:700; background:#0d9488; border-color:#0d9488;" onclick="remoteClientNavigate('${safeIp}')">${isTr ? 'Açtır' : 'Open'}</button>
         </div>
       </div>
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; padding-top:6px; border-top:1px solid var(--border-color);">
@@ -3165,6 +3217,25 @@ async function remoteClientSendMessage(ip) {
     if (!res.ok) throw new Error(d.error || 'Error');
     if (inp) inp.value = '';
     showToast(currentLang === 'tr' ? `Mesaj gönderildi (${ip})` : `Message sent to ${ip}`, 'success');
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function remoteClientNavigate(ip) {
+  const sel = document.getElementById('rcm-nav-select');
+  const view = sel ? sel.value : '';
+  if (!view) return;
+  const viewLabel = sel && sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : view;
+  try {
+    const res = await fetch('/api/system/clients/navigate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip, view, viewLabel })
+    });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || 'Error');
+    showToast(currentLang === 'tr' ? `🧭 "${viewLabel}" ekranı açtırıldı (${ip})` : `🧭 Opened "${viewLabel}" on ${ip}`, 'success');
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -3588,7 +3659,7 @@ function refreshCurrentView() {
   else if (currentView === 'settings-general') { loadStaffList(); }
   else if (currentView === 'settings-banks') { loadBankAccounts(); }
   else if (currentView === 'settings-documents') { loadDocumentSettings(); }
-  else if (currentView === 'settings-system') { loadBackupStatus(); checkAppUpdates(false); loadManagerPinStatus(); }
+  else if (currentView === 'settings-system') { loadBackupStatus(); loadSystemHealthCheck(false); checkAppUpdates(false); loadManagerPinStatus(); }
   else if (currentView === 'settings-audit') { loadAuditLogs(); }
 }
 
@@ -9278,10 +9349,144 @@ async function triggerManualBackup() {
       cloudN ? 'success' : 'info'
     );
     loadBackupStatus();
+    loadSystemHealthCheck(false);
   } catch (err) {
     showToast((currentLang === 'tr' ? 'Yedekleme hatası: ' : 'Backup error: ') + err.message, 'error');
   }
 }
+
+async function loadSystemHealthCheck(showToastOnDone = false) {
+  const isTr = currentLang === 'tr';
+  const summaryEl = document.getElementById('health-check-summary');
+  const listEl = document.getElementById('health-check-list');
+  const issuesEl = document.getElementById('health-check-issues');
+  const repairBtn = document.getElementById('btn-health-repair');
+  const cardEl = document.getElementById('settings-health-card');
+  const titleEl = document.getElementById('health-check-title');
+  const checkBtn = document.getElementById('btn-health-check-now');
+  const bannerEl = document.getElementById('admin-health-alert-banner');
+  const bannerTitle = document.getElementById('admin-health-alert-title');
+  const bannerDesc = document.getElementById('admin-health-alert-desc');
+  const bannerCta = document.getElementById('admin-health-alert-cta');
+
+  if (titleEl) titleEl.textContent = isTr ? 'Veri Bütünlüğü & Sistem Sağlık Kontrolü' : 'Data Integrity & System Health Check';
+  if (checkBtn) checkBtn.textContent = isTr ? '🔍 Şimdi Kontrol Et' : '🔍 Check Now';
+  if (repairBtn) repairBtn.textContent = isTr ? '🔧 Otomatik Düzelt' : '🔧 Auto-Repair';
+  if (bannerCta) bannerCta.textContent = isTr ? 'İncele & Düzelt →' : 'Review & Fix →';
+
+  try {
+    const res = await fetch('/api/system/health-check');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Health check failed');
+
+    const ok = !!data.ok;
+    const issueCount = Number(data.issueCount || 0);
+    const repairableCount = Number(data.repairableCount || 0);
+
+    if (cardEl) {
+      cardEl.style.background = ok ? 'rgba(16, 185, 129, 0.05)' : 'rgba(239, 68, 68, 0.06)';
+      cardEl.style.borderColor = ok ? 'rgba(16, 185, 129, 0.24)' : 'rgba(239, 68, 68, 0.35)';
+    }
+
+    if (summaryEl) {
+      summaryEl.innerHTML = ok
+        ? (isTr
+          ? `<span style="color:var(--accent-green); font-weight:700;">✅ Tüm kontroller sağlıklı (7/7)</span> · Son kontrol: ${escapeHtml(data.checkedAt || '')}`
+          : `<span style="color:var(--accent-green); font-weight:700;">✅ All checks healthy (7/7)</span> · Checked: ${escapeHtml(data.checkedAt || '')}`)
+        : (isTr
+          ? `<span style="color:#f87171; font-weight:700;">⚠️ ${issueCount} tutarsızlık tespit edildi</span> · Son kontrol: ${escapeHtml(data.checkedAt || '')}`
+          : `<span style="color:#f87171; font-weight:700;">⚠️ ${issueCount} issue(s) detected</span> · Checked: ${escapeHtml(data.checkedAt || '')}`);
+    }
+
+    if (listEl && Array.isArray(data.checks)) {
+      listEl.innerHTML = data.checks.map(c => {
+        const lbl = isTr ? (c.label_tr || c.id) : (c.label_en || c.id);
+        const icon = c.ok ? '✅' : '⚠️';
+        const clr = c.ok ? 'var(--accent-green)' : '#f87171';
+        return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 9px; border-radius:6px; background:rgba(15,23,42,0.28); border:1px solid rgba(148,163,184,0.14); font-size:11px;">
+          <span style="color:var(--text-main); font-weight:600;">${icon} ${escapeHtml(lbl)}</span>
+          <span style="color:${clr}; font-weight:700; text-align:right; max-width:52%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(c.detail || '')}">${escapeHtml(c.detail || '')}</span>
+        </div>`;
+      }).join('');
+    }
+
+    if (issuesEl) {
+      if (Array.isArray(data.issues) && data.issues.length > 0) {
+        issuesEl.style.display = 'block';
+        issuesEl.innerHTML = data.issues.map(i => {
+          const msg = isTr ? (i.message_tr || i.code) : (i.message_en || i.code);
+          return `<div style="margin:2px 0;">• ${escapeHtml(msg)}</div>`;
+        }).join('');
+      } else {
+        issuesEl.style.display = 'none';
+        issuesEl.innerHTML = '';
+      }
+    }
+
+    if (repairBtn) {
+      const canRepair = repairableCount > 0 && window.isHostPc !== false;
+      repairBtn.style.display = canRepair ? 'inline-flex' : 'none';
+    }
+
+    // Admin-only dashboard alert banner (shown ONLY on Host PC when an issue exists)
+    if (bannerEl) {
+      if (!ok && window.isHostPc !== false) {
+        bannerEl.style.display = 'flex';
+        if (bannerTitle) {
+          bannerTitle.textContent = isTr
+            ? `Sistem Veri Bütünlüğü Uyarısı (${issueCount} Bulgu)`
+            : `System Data Integrity Alert (${issueCount} Issue${issueCount > 1 ? 's' : ''})`;
+        }
+        if (bannerDesc) {
+          const firstMsg = data.issues && data.issues[0] ? (isTr ? data.issues[0].message_tr : data.issues[0].message_en) : '';
+          bannerDesc.textContent = firstMsg || (isTr ? 'Ayarlar → Sistem & Yedekleme ekranından inceleyin.' : 'Review in Settings → System & Backup.');
+        }
+      } else {
+        bannerEl.style.display = 'none';
+      }
+    }
+
+    if (showToastOnDone) {
+      showToast(
+        ok
+          ? (isTr ? '✅ Sistem veri bütünlüğü kontrol edildi: Her şey sağlıklı!' : '✅ System health check passed: All clean!')
+          : (isTr ? `⚠️ ${issueCount} veri tutarsızlığı bulundu. Detaylar aşağıda.` : `⚠️ ${issueCount} data issue(s) found. See details below.`),
+        ok ? 'success' : 'error'
+      );
+    }
+    return data;
+  } catch (err) {
+    if (summaryEl) summaryEl.textContent = (isTr ? 'Kontrol hatası: ' : 'Check error: ') + err.message;
+    if (showToastOnDone) showToast((isTr ? 'Sağlık kontrolü hatası: ' : 'Health check error: ') + err.message, 'error');
+    return null;
+  }
+}
+
+async function triggerHealthAutoRepair() {
+  const isTr = currentLang === 'tr';
+  try {
+    const res = await fetch('/api/system/health-check/repair', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Repair failed');
+    const summary = Array.isArray(data.repaired) && data.repaired.length ? data.repaired.join(', ') : (isTr ? 'Düzeltilecek kayıt yoktu' : 'Nothing needed repair');
+    showToast(
+      isTr ? `✅ Otomatik onarım tamamlandı: ${summary}` : `✅ Auto-repair completed: ${summary}`,
+      'success'
+    );
+    await loadSystemHealthCheck(false);
+    if (typeof loadDashboard === 'function') loadDashboard();
+  } catch (err) {
+    showToast((isTr ? 'Onarım hatası: ' : 'Repair error: ') + err.message, 'error');
+  }
+}
+
+// Background health monitor (Main Terminal / Host PC only: 3.5s after load + every 30 min)
+setTimeout(() => {
+  if (window.isHostPc !== false) loadSystemHealthCheck(false);
+  setInterval(() => {
+    if (window.isHostPc !== false) loadSystemHealthCheck(false);
+  }, 30 * 60 * 1000);
+}, 3500);
 
 // STAFF VIEW & MONTHLY EVALUATION (PERSONEL DEGERLENDIRME)
 async function loadStaff() {
@@ -10129,20 +10334,22 @@ function renderStaffDirectoryTable() {
 
     tr.style.opacity = isActive ? '1' : '0.6';
     tr.innerHTML = `
-      <td style="font-weight:700; color:var(--text-main); display:flex; align-items:center; gap:10px;">
-        <div onclick="openEditStaffModal(${s.id})" title="${currentLang === 'tr' ? 'Fotoğraf / bilgi düzenle' : 'Edit photo / info'}" style="width:34px; height:34px; border-radius:50%; background:var(--bg-main); border:2px solid ${meta.avatarRing}; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:800; color:${meta.color}; overflow:hidden; flex-shrink:0; cursor:pointer;">
-          ${avatarInnerHtml}
-        </div>
-        <div>
-          <span>${escapeHtml(meta.displayName)}</span>
-          ${(window.isHostPc !== false && s.has_pin) ? `<span title="${currentLang === 'tr' ? 'Kişisel Yetkili PIN aktif' : 'Personal Override PIN active'}" style="font-size:10px; color:#b45309; margin-left:6px; font-weight:700;">🔐 PIN</span>` : ''}
-          ${!isActive ? `<span style="font-size:10.5px; color:var(--accent-red); margin-left:6px; font-weight:600;">(${currentLang === 'tr' ? 'İşten Ayrıldı' : 'Left'})</span>` : ''}
+      <td style="font-weight:700; color:var(--text-main); vertical-align:middle;">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <div onclick="openEditStaffModal(${s.id})" title="${currentLang === 'tr' ? 'Fotoğraf / bilgi düzenle' : 'Edit photo / info'}" style="width:34px; height:34px; border-radius:50%; background:var(--bg-main); border:2px solid ${meta.avatarRing}; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:800; color:${meta.color}; overflow:hidden; flex-shrink:0; cursor:pointer;">
+            ${avatarInnerHtml}
+          </div>
+          <div>
+            <span>${escapeHtml(meta.displayName)}</span>
+            ${(window.isHostPc !== false && s.has_pin) ? `<span title="${currentLang === 'tr' ? 'Kişisel Yetkili PIN aktif' : 'Personal Override PIN active'}" style="font-size:10px; color:#b45309; margin-left:6px; font-weight:700;">🔐 PIN</span>` : ''}
+            ${!isActive ? `<span style="font-size:10.5px; color:var(--accent-red); margin-left:6px; font-weight:600;">(${currentLang === 'tr' ? 'İşten Ayrıldı' : 'Left'})</span>` : ''}
+          </div>
         </div>
       </td>
-      <td>${roleHtml}</td>
-      <td>${contactHtml}</td>
-      <td>${statusDisplay}</td>
-      <td style="text-align:right;">${actionBtnsHtml}</td>
+      <td style="vertical-align:middle;">${roleHtml}</td>
+      <td style="vertical-align:middle;">${contactHtml}</td>
+      <td style="vertical-align:middle;">${statusDisplay}</td>
+      <td style="text-align:right; vertical-align:middle;">${actionBtnsHtml}</td>
     `;
     tbody.appendChild(tr);
   });
@@ -10361,6 +10568,7 @@ async function handleAddNewStaffKpi(e) {
     });
     if (res.ok) {
       nameInput.value = '';
+      if (roleInput) roleInput.value = '';
       if (phoneInput) phoneInput.value = '';
       if (emailInput) emailInput.value = '';
       showToast(currentLang === 'tr' ? `Personel "${name}" başarıyla eklendi!` : `Staff member "${name}" added!`, 'success');
@@ -10660,21 +10868,22 @@ function populateCustomOptionDropdowns() {
   if (roleSel) {
     const curVal = roleSel.value;
     roleSel.innerHTML = '';
-    if (roles.length === 0) {
+    const phOpt = document.createElement('option');
+    phOpt.value = '';
+    phOpt.textContent = roles.length === 0
+      ? (currentLang === 'tr' ? '-- Pozisyon Ekleyin (+ ile) --' : '-- Add Position (Click +) --')
+      : (currentLang === 'tr' ? '-- Pozisyon Seçin --' : '-- Select Role --');
+    roleSel.appendChild(phOpt);
+    roles.forEach(r => {
       const opt = document.createElement('option');
-      opt.value = '';
-      opt.textContent = currentLang === 'tr' ? '-- Pozisyon Ekleyin (+ ile) --' : '-- Add Position (Click +) --';
+      opt.value = r.name;
+      opt.textContent = r.name;
       roleSel.appendChild(opt);
-    } else {
-      roles.forEach(r => {
-        const opt = document.createElement('option');
-        opt.value = r.name;
-        opt.textContent = r.name;
-        roleSel.appendChild(opt);
-      });
-    }
+    });
     if (curVal && Array.from(roleSel.options).some(o => o.value === curVal)) {
       roleSel.value = curVal;
+    } else {
+      roleSel.value = '';
     }
   }
   const staffDatalist = document.getElementById('staff-roles-datalist');

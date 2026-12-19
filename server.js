@@ -688,6 +688,7 @@ function getAuditModuleAndSummary(req) {
   else if (/^\/staff/i.test(p)) module = 'Staff';
   else if (/^\/products|^\/stock/i.test(p)) module = 'Inventory / Stock';
   else if (/^\/tasks/i.test(p)) module = 'Tasks';
+  else if (/^\/daily-product/i.test(p)) module = 'Product Transfers';
   else if (/^\/banks/i.test(p)) module = 'Banks';
   else if (/^\/settings|^\/security|^\/preferences/i.test(p)) module = 'Settings';
   else if (/^\/database|^\/backup/i.test(p)) module = 'Database';
@@ -786,6 +787,12 @@ function getAuditModuleAndSummary(req) {
     if (req.method === 'DELETE') {
       return { module, summary: [`Deleted Sale ${rcpt}`.trim(), cust, amtStr].filter(Boolean).join(' • ').slice(0, 220) };
     }
+    if (req.method === 'PATCH' && /\/cancel-toggle$/i.test(p)) {
+      const isCancel = !!(b && b.cancel);
+      const nextSt = isCancel ? 'CANCELLED' : ((before && before.prev_status) || 'ACTIVE');
+      const note = isCancel ? ' — Cancelled (Hidden)' : ` — Restored (${nextSt})`;
+      return { module, summary: (`${rcpt}${cust ? ' • ' + cust : ''}${note}`).slice(0, 220) };
+    }
     if (req.method === 'PUT' && before) {
       const ch = [];
       if (b.status && String(b.status).trim() !== String(before.status || '').trim()) ch.push(`Status: ${before.status || '-'} → ${String(b.status).trim()}`);
@@ -795,6 +802,15 @@ function getAuditModuleAndSummary(req) {
       return { module, summary: (`${rcpt}${cust ? ' • ' + cust : ''}${note}`).slice(0, 220) };
     }
     return { module, summary: [rcpt, cust, amtStr].filter(Boolean).join(' • ').slice(0, 220) };
+  }
+
+  if (module === 'Product Transfers') {
+    const item = String(b.item_name || (before && before.item_name) || '').trim();
+    const fromL = String(b.from_location || (before && before.from_location) || '').trim();
+    const toL = String(b.to_location || (before && before.to_location) || '').trim();
+    const route = (fromL || toL) ? `${fromL || '?'} → ${toL || '?'}` : '';
+    const prefix = req.method === 'DELETE' ? 'Deleted Transfer' : 'Transfer';
+    return { module, summary: [`${prefix}${item ? ': ' + item : ''}`, route].filter(Boolean).join(' • ').slice(0, 220) };
   }
 
   if (module === 'Expenses / Cash') {
@@ -908,7 +924,16 @@ function buildAuditDetailsJson(req, module, action) {
       return String(v).trim();
     };
     const changes = [];
-    if (action === 'UPDATE' && before) {
+    if (action === 'UPDATE' && before && req.method === 'PATCH' && /\/cancel-toggle$/i.test(String(req.path || ''))) {
+      const isCancel = !!(b && b.cancel);
+      const nextStatus = isCancel ? 'CANCELLED' : (before.prev_status || 'PENDING');
+      changes.push({ field: 'Status', from: String(before.status || '-'), to: String(nextStatus) });
+      changes.push({
+        field: 'Cancelled',
+        from: before.is_cancelled ? 'Yes (Hidden)' : 'No (Active)',
+        to: isCancel ? 'Yes (Hidden)' : 'No (Active)'
+      });
+    } else if (action === 'UPDATE' && before) {
       for (const k of Object.keys(before)) {
         if (k === 'id' || b[k] === undefined) continue;
         if (skipKeys.has(k)) {
@@ -1038,10 +1063,11 @@ app.use('/api', (req, res, next) => {
   try {
     if (['PUT', 'PATCH', 'DELETE', 'POST'].includes(req.method)) {
       const mStaff = req.path.match(/^\/staff\/(\d+)$/i);
-      const mSale = req.path.match(/^\/sales\/(\d+)(?:\/payments)?$/i);
+      const mSale = req.path.match(/^\/sales\/(\d+)(?:\/(?:payments|cancel-toggle))?$/i);
       const mPay = req.path.match(/^\/(?:sale-payments|payments)\/(\d+)$/i);
       const mExp = req.path.match(/^\/(?:expenses|petty-cash)\/(\d+)$/i);
       const mInflow = req.path.match(/^\/petty-cash-inflows\/(\d+)$/i);
+      const mDailyProd = req.path.match(/^\/daily-product\/(\d+)$/i);
       const mDeliv = req.path.match(/^\/deliveries\/(\d+)$/i);
       const mOffer = req.path.match(/^\/offers\/(\d+)$/i);
       const mComp = req.path.match(/^\/complaints\/(\d+)$/i);
@@ -1069,6 +1095,8 @@ app.use('/api', (req, res, next) => {
         req._auditBefore = db.prepare('SELECT * FROM expenses WHERE id = ?').get(parseInt(mExp[1], 10));
       } else if (mInflow) {
         req._auditBefore = db.prepare('SELECT * FROM petty_cash_inflows WHERE id = ?').get(parseInt(mInflow[1], 10));
+      } else if (mDailyProd) {
+        req._auditBefore = db.prepare('SELECT * FROM daily_product_tracking WHERE id = ?').get(parseInt(mDailyProd[1], 10));
       } else if (mDeliv) {
         req._auditBefore = db.prepare('SELECT * FROM deliveries WHERE id = ?').get(parseInt(mDeliv[1], 10));
       } else if (mOffer) {
@@ -1105,8 +1133,9 @@ app.use('/api', (req, res, next) => {
   // Main Terminal PC so only Müdür / Yardımcı (PIN holders) can erase data.
   const isCancelToggle = req.method === 'PATCH' && /\/sales\/[^/]+\/cancel-toggle$/i.test(req.path);
   const isInflowEdit = req.method === 'PUT' && /^\/petty-cash-inflows\/\d+$/i.test(req.path);
+  const isClientBlockToggle = req.method === 'POST' && /^\/system\/clients\/(?:block|unblock)$/i.test(req.path);
   const isAnyDelete = req.method === 'DELETE';
-  if ((isCancelToggle || isInflowEdit || isAnyDelete) && hasAnyOverridePin()) {
+  if ((isCancelToggle || isInflowEdit || isClientBlockToggle || isAnyDelete) && hasAnyOverridePin()) {
     const suppliedPin = String(req.headers['x-manager-pin'] || '').trim();
     const actor = suppliedPin ? resolvePinActor(suppliedPin) : null;
     if (!actor) {
@@ -1253,6 +1282,15 @@ app.post('/api/system/clients/message', (req, res) => {
   res.json({ success: true, sent });
 });
 
+app.post('/api/system/clients/navigate', (req, res) => {
+  if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+  const { ip, view, viewLabel } = req.body || {};
+  const cleanView = String(view || '').trim().slice(0, 48);
+  if (!ip || !cleanView) return res.status(400).json({ error: 'IP and view required' });
+  const sent = sendToClientIp(ip, { type: 'ADMIN_NAVIGATE', view: cleanView, viewLabel: String(viewLabel || cleanView).slice(0, 64) });
+  res.json({ success: true, sent });
+});
+
 app.post('/api/system/clients/block', (req, res) => {
   if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
   const { ip } = req.body || {};
@@ -1271,6 +1309,238 @@ app.post('/api/system/clients/unblock', (req, res) => {
   setBlockedClientIp(ip, false);
   broadcastRemoteClients();
   res.json({ success: true, snapshot: getRemoteClientsSnapshot() });
+});
+
+function runInTransaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
+  }
+}
+
+function dmyToIsoSafe(d) {
+  const p = String(d || '').trim().split('.');
+  if (p.length !== 3) return '';
+  return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
+}
+
+function runSystemHealthCheck() {
+  const issues = [];
+  const checks = [];
+  const checkedAt = new Date().toLocaleString('tr-TR');
+
+  // 1. SQLite file integrity (quick_check)
+  let integrityOk = false;
+  try {
+    const ic = db.prepare('PRAGMA quick_check').get();
+    const val = ic && (ic.quick_check || Object.values(ic)[0]);
+    integrityOk = String(val || '').toLowerCase() === 'ok';
+    checks.push({ id: 'sqlite_integrity', ok: integrityOk, label_tr: 'SQLite Dosya Bütünlüğü', label_en: 'SQLite File Integrity', detail: integrityOk ? 'OK' : String(val || 'Error') });
+    if (!integrityOk) issues.push({ severity: 'critical', code: 'DB_CORRUPT', repairable: false, message_tr: `Veritabanı bütünlük hatası: ${val}`, message_en: `Database integrity error: ${val}` });
+  } catch (e) {
+    checks.push({ id: 'sqlite_integrity', ok: false, label_tr: 'SQLite Dosya Bütünlüğü', label_en: 'SQLite File Integrity', detail: e.message });
+    issues.push({ severity: 'critical', code: 'DB_CORRUPT', repairable: false, message_tr: e.message, message_en: e.message });
+  }
+
+  // 2. Sales math check (total - paid == balance, no negative balance)
+  const badMath = db.prepare(`
+    SELECT receipt_no, customer_name, total_amount, paid_amount, balance
+    FROM sales
+    WHERE COALESCE(is_cancelled, 0) = 0
+      AND (ABS((total_amount - paid_amount) - balance) > 0.5 OR balance < -0.5)
+  `).all();
+  checks.push({ id: 'sales_math', ok: badMath.length === 0, label_tr: 'Satış & Bakiye Matematiği', label_en: 'Sales & Balance Math', detail: badMath.length === 0 ? 'OK' : `${badMath.length} kayıt` });
+  badMath.slice(0, 5).forEach(r => {
+    issues.push({
+      severity: 'error',
+      code: 'SALES_MATH',
+      repairable: true,
+      message_tr: `${r.receipt_no} (${r.customer_name}): Bakiye tutarsız (Toplam: ₦${Math.round(r.total_amount).toLocaleString()}, Ödenen: ₦${Math.round(r.paid_amount).toLocaleString()}, Bakiye: ₦${Math.round(r.balance).toLocaleString()})`,
+      message_en: `${r.receipt_no} (${r.customer_name}): Balance mismatch (Total: ₦${Math.round(r.total_amount).toLocaleString()}, Paid: ₦${Math.round(r.paid_amount).toLocaleString()}, Balance: ₦${Math.round(r.balance).toLocaleString()})`
+    });
+  });
+
+  // 3. Sale line items sum vs total_amount (when line items have prices)
+  const badItems = db.prepare(`
+    SELECT s.receipt_no, s.customer_name, s.date, s.total_amount,
+      COALESCE((SELECT SUM(si.qty * si.unit_price) FROM sale_items si WHERE si.sale_id = s.id), 0) AS items_sum
+    FROM sales s
+    WHERE COALESCE(s.is_cancelled, 0) = 0
+      AND (SELECT COALESCE(SUM(si.qty * si.unit_price), 0) FROM sale_items si WHERE si.sale_id = s.id) > 0
+      AND ABS((SELECT COALESCE(SUM(si.qty * si.unit_price), 0) FROM sale_items si WHERE si.sale_id = s.id) - s.total_amount) > 1
+  `).all();
+  checks.push({ id: 'sale_items_sum', ok: badItems.length === 0, label_tr: 'Ürün Satırları vs Fiş Toplamı', label_en: 'Line Items vs Receipt Total', detail: badItems.length === 0 ? 'OK' : `${badItems.length} fiş` });
+  badItems.slice(0, 5).forEach(r => {
+    issues.push({
+      severity: 'warning',
+      code: 'ITEMS_SUM_MISMATCH',
+      repairable: false,
+      message_tr: `${r.receipt_no} (${r.customer_name}): Fiş ₦${Math.round(r.total_amount).toLocaleString()}, ürün satırları toplamı ₦${Math.round(r.items_sum).toLocaleString()}`,
+      message_en: `${r.receipt_no} (${r.customer_name}): Receipt ₦${Math.round(r.total_amount).toLocaleString()}, line items sum ₦${Math.round(r.items_sum).toLocaleString()}`
+    });
+  });
+
+  // 4. Payments integrity (no orphan sale_payments, sum <= paid_amount)
+  const orphanPays = db.prepare(`
+    SELECT p.id, p.receipt_no, p.amount
+    FROM sale_payments p LEFT JOIN sales s ON s.id = p.sale_id
+    WHERE s.id IS NULL
+  `).all();
+  const overPays = db.prepare(`
+    SELECT s.receipt_no, s.customer_name, s.paid_amount,
+      COALESCE((SELECT SUM(p.amount) FROM sale_payments p WHERE p.sale_id = s.id), 0) AS pay_sum
+    FROM sales s
+    WHERE COALESCE((SELECT SUM(p.amount) FROM sale_payments p WHERE p.sale_id = s.id), 0) > s.paid_amount + 0.5
+  `).all();
+  const payOk = orphanPays.length === 0 && overPays.length === 0;
+  checks.push({ id: 'payments_integrity', ok: payOk, label_tr: 'Ödeme Kayıtları Tutarlılığı', label_en: 'Payment Records Integrity', detail: payOk ? 'OK' : `${orphanPays.length + overPays.length} sorun` });
+  overPays.slice(0, 5).forEach(r => {
+    issues.push({
+      severity: 'error',
+      code: 'OVER_PAYMENT',
+      repairable: false,
+      message_tr: `${r.receipt_no} (${r.customer_name}): Tahsilat kayıtları (₦${Math.round(r.pay_sum).toLocaleString()}) ödenen tutarı (₦${Math.round(r.paid_amount).toLocaleString()}) aşıyor`,
+      message_en: `${r.receipt_no} (${r.customer_name}): Payments sum (₦${Math.round(r.pay_sum).toLocaleString()}) exceeds paid amount (₦${Math.round(r.paid_amount).toLocaleString()})`
+    });
+  });
+  if (orphanPays.length > 0) {
+    issues.push({
+      severity: 'warning',
+      code: 'ORPHAN_PAYMENTS',
+      repairable: false,
+      message_tr: `${orphanPays.length} adet satışa bağlı olmayan (yetim) ödeme kaydı var`,
+      message_en: `${orphanPays.length} orphan payment record(s) without parent sale`
+    });
+  }
+
+  // 5. Petty cash live balance vs daily_closing_summary
+  const totalInflows = db.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM petty_cash_inflows').get().s || 0;
+  const totalExpenses = db.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM expenses').get().s || 0;
+  const liveCash = totalInflows - totalExpenses;
+  const latestClosing = db.prepare('SELECT date, closing_balance FROM daily_closing_summary ORDER BY substr(date,7,4)||substr(date,4,2)||substr(date,1,2) DESC LIMIT 1').get();
+  const cashDrift = latestClosing ? Math.abs((Number(latestClosing.closing_balance) || 0) - liveCash) : 0;
+  const cashOk = !latestClosing || cashDrift < 1;
+  checks.push({ id: 'petty_cash_sync', ok: cashOk, label_tr: 'Kasa & Gün Sonu Özeti Uyumu', label_en: 'Petty Cash & Closing Sync', detail: cashOk ? `OK (₦${Math.round(liveCash).toLocaleString()})` : `Fark: ₦${Math.round(cashDrift).toLocaleString()}` });
+  if (!cashOk) {
+    issues.push({
+      severity: 'warning',
+      code: 'CASH_SUMMARY_DRIFT',
+      repairable: true,
+      message_tr: `Gün sonu özet tablosu canlı kasayla ₦${Math.round(cashDrift).toLocaleString()} farklı (Canlı: ₦${Math.round(liveCash).toLocaleString()}, Özet: ₦${Math.round(latestClosing.closing_balance).toLocaleString()})`,
+      message_en: `Daily closing summary drifted by ₦${Math.round(cashDrift).toLocaleString()} from live petty cash`
+    });
+  }
+
+  // 6. Date format integrity (DD.MM.YYYY)
+  const badDates = (db.prepare("SELECT COUNT(*) c FROM sales WHERE date IS NULL OR length(date) != 10").get().c || 0)
+    + (db.prepare("SELECT COUNT(*) c FROM expenses WHERE date IS NULL OR length(date) != 10").get().c || 0);
+  checks.push({ id: 'date_format', ok: badDates === 0, label_tr: 'Tarih Formatı Bütünlüğü', label_en: 'Date Format Integrity', detail: badDates === 0 ? 'OK' : `${badDates} kayıt` });
+  if (badDates > 0) {
+    issues.push({ severity: 'warning', code: 'BAD_DATES', repairable: false, message_tr: `${badDates} kayıtta tarih formatı eksik/hatalı`, message_en: `${badDates} record(s) with malformed date` });
+  }
+
+  // 7. Backup & Google Drive sync freshness
+  const localDir = getLocalBackupDir();
+  const cloudRoots = detectCloudBackupRoots();
+  let latestLocal = null;
+  let latestCloud = null;
+  try {
+    if (fs.existsSync(localDir)) {
+      const f = fs.readdirSync(localDir).filter(x => x.startsWith('aykarlite_backup_') && x.endsWith('.db')).sort().reverse()[0];
+      if (f) {
+        const st = fs.statSync(path.join(localDir, f));
+        latestLocal = { file: f, mtime: st.mtime.toISOString(), ageHours: Math.round(((Date.now() - st.mtimeMs) / 3600000) * 10) / 10, sizeKb: Math.round(st.size / 1024) };
+      }
+    }
+    for (const r of cloudRoots) {
+      const cDir = path.join(r.path, 'AykarLite_Backups');
+      if (fs.existsSync(cDir)) {
+        const f = fs.readdirSync(cDir).filter(x => x.startsWith('aykarlite_backup_') && x.endsWith('.db')).sort().reverse()[0];
+        if (f) {
+          const st = fs.statSync(path.join(cDir, f));
+          latestCloud = { label: r.label, dir: cDir, file: f, mtime: st.mtime.toISOString(), ageHours: Math.round(((Date.now() - st.mtimeMs) / 3600000) * 10) / 10 };
+          break;
+        }
+      }
+    }
+  } catch (_) {}
+  const backupOk = Boolean(latestLocal && latestLocal.ageHours <= 36);
+  const cloudDetail = latestCloud ? `${latestCloud.label}: ${latestCloud.file}` : (cloudRoots.length ? `${cloudRoots[0].label} hazır` : 'Sadece yerel');
+  checks.push({ id: 'backup_freshness', ok: backupOk, label_tr: 'Yerel & Bulut (Google Drive) Yedek', label_en: 'Local & Cloud (Google Drive) Backup', detail: latestLocal ? `${latestLocal.file} · ${cloudDetail}` : 'Yedek yok' });
+  if (!backupOk) {
+    issues.push({ severity: 'warning', code: 'STALE_BACKUP', repairable: false, message_tr: 'Son 36 saat içinde güncel yedek bulunamadı — Şimdi Yedekle butonuna basın.', message_en: 'No recent backup in the last 36 hours — click Backup Now.' });
+  }
+
+  const repairableCount = issues.filter(i => i.repairable).length;
+  return {
+    ok: issues.length === 0,
+    checkedAt,
+    issueCount: issues.length,
+    repairableCount,
+    checks,
+    issues,
+    backupStatus: { latestLocal, latestCloud }
+  };
+}
+
+function repairSafeDataDrift() {
+  const repaired = [];
+  runInTransaction(() => {
+    const fixedBal = db.prepare(`
+      UPDATE sales
+      SET balance = MAX(0, COALESCE(total_amount, 0) - COALESCE(paid_amount, 0))
+      WHERE COALESCE(is_cancelled, 0) = 0
+        AND (ABS((COALESCE(total_amount, 0) - COALESCE(paid_amount, 0)) - COALESCE(balance, 0)) > 0.5 OR balance < 0)
+    `).run();
+    if (fixedBal.changes > 0) repaired.push(`sales.balance (${fixedBal.changes})`);
+
+    const inflows = db.prepare('SELECT date, amount FROM petty_cash_inflows').all();
+    const expenses = db.prepare('SELECT date, amount FROM expenses').all();
+    const existingDates = db.prepare('SELECT date FROM daily_closing_summary').all().map(r => r.date);
+    const upd = db.prepare('UPDATE daily_closing_summary SET previous_balance = ?, today_expense = ?, closing_balance = ? WHERE date = ?');
+    for (const dStr of existingDates) {
+      const iso = dmyToIsoSafe(dStr);
+      if (!iso) continue;
+      let priorIn = 0, todayIn = 0, priorExp = 0, todayExp = 0;
+      for (const i of inflows) {
+        const ii = dmyToIsoSafe(i.date);
+        const a = Number(i.amount) || 0;
+        if (ii < iso) priorIn += a;
+        else if (ii === iso) todayIn += a;
+      }
+      for (const e of expenses) {
+        const ei = dmyToIsoSafe(e.date);
+        const a = Number(e.amount) || 0;
+        if (ei < iso) priorExp += a;
+        else if (ei === iso) todayExp += a;
+      }
+      upd.run(priorIn - priorExp, todayExp, (priorIn - priorExp) + todayIn - todayExp, dStr);
+    }
+    if (existingDates.length > 0) repaired.push(`daily_closing_summary (${existingDates.length})`);
+  });
+  return { ok: true, repaired, health: runSystemHealthCheck() };
+}
+
+app.get('/api/system/health-check', (req, res) => {
+  try {
+    res.json(runSystemHealthCheck());
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/system/health-check/repair', (req, res) => {
+  if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+  try {
+    res.json(repairSafeDataDrift());
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
 });
 
 // System Info
@@ -1925,50 +2195,53 @@ app.post('/api/sales', (req, res) => {
     const paid = parseFloat(paid_amount) || 0;
     const balance = total - paid;
 
-    const stmt = db.prepare(`
-      INSERT INTO sales (receipt_no, date, customer_name, phone, total_amount, paid_amount, balance, payment_method, status, sales_staff, items, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    const { newSale, newSaleWithLines, anyDeducted } = runInTransaction(() => {
+      const stmt = db.prepare(`
+        INSERT INTO sales (receipt_no, date, customer_name, phone, total_amount, paid_amount, balance, payment_method, status, sales_staff, items, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
 
-    stmt.run(
-      normReceipt,
-      date || new Date().toLocaleDateString('tr-TR'),
-      customer_name.trim(),
-      phone || '',
-      total,
-      paid,
-      balance,
-      payment_method || '',
-      status || '',
-      sales_staff || '',
-      itemsSummary,
-      notes || ''
-    );
+      stmt.run(
+        normReceipt,
+        date || new Date().toLocaleDateString('tr-TR'),
+        customer_name.trim(),
+        phone || '',
+        total,
+        paid,
+        balance,
+        payment_method || '',
+        status || '',
+        sales_staff || '',
+        itemsSummary,
+        notes || ''
+      );
 
-    const newSale = db.prepare('SELECT * FROM sales WHERE receipt_no = ?').get(normReceipt);
-    replaceSaleItems(newSale.id, lineItems);
-    const newSaleWithLines = attachSaleLineItems(newSale);
+      const created = db.prepare('SELECT * FROM sales WHERE receipt_no = ?').get(normReceipt);
+      replaceSaleItems(created.id, lineItems);
+      const withLines = attachSaleLineItems(created);
 
-    // Optional Stock Deduction when products are picked from Inventory
-    const stockItems = Array.isArray(req.body.stock_items) ? req.body.stock_items : [];
-    if (stockItems.length > 0) {
-      let anyDeducted = false;
-      for (const si of stockItems) {
-        const pid = parseInt(si.product_id, 10);
-        const qty = Math.max(1, parseInt(si.qty, 10) || 1);
-        if (!pid) continue;
-        const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(pid);
-        if (!prod) continue;
-        const nextQty = Math.max(0, (parseInt(prod.stock_qty, 10) || 0) - qty);
-        db.prepare("UPDATE products SET stock_qty = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(nextQty, pid);
-        db.prepare(`
-          INSERT INTO stock_movements (product_id, product_name, movement_type, qty_change, balance_after, ref_no, note)
-          VALUES (?, ?, 'SALE', ?, ?, ?, ?)
-        `).run(pid, prod.name, -qty, nextQty, normReceipt, customer_name.trim());
-        anyDeducted = true;
+      // Optional Stock Deduction when products are picked from Inventory (atomic with sale!)
+      const stockItems = Array.isArray(req.body.stock_items) ? req.body.stock_items : [];
+      let deducted = false;
+      if (stockItems.length > 0) {
+        for (const si of stockItems) {
+          const pid = parseInt(si.product_id, 10);
+          const qty = Math.max(1, parseInt(si.qty, 10) || 1);
+          if (!pid) continue;
+          const prod = db.prepare('SELECT * FROM products WHERE id = ?').get(pid);
+          if (!prod) continue;
+          const nextQty = Math.max(0, (parseInt(prod.stock_qty, 10) || 0) - qty);
+          db.prepare("UPDATE products SET stock_qty = ?, updated_at = datetime('now', 'localtime') WHERE id = ?").run(nextQty, pid);
+          db.prepare(`
+            INSERT INTO stock_movements (product_id, product_name, movement_type, qty_change, balance_after, ref_no, note)
+            VALUES (?, ?, 'SALE', ?, ?, ?, ?)
+          `).run(pid, prod.name, -qty, nextQty, normReceipt, customer_name.trim());
+          deducted = true;
+        }
       }
-      if (anyDeducted) broadcast('STOCK_UPDATED', { receipt_no: normReceipt });
-    }
+      return { newSale: created, newSaleWithLines: withLines, anyDeducted: deducted };
+    });
+    if (anyDeducted) broadcast('STOCK_UPDATED', { receipt_no: normReceipt });
 
     // Auto-create Warehouse Item Reservation form (zero prices) + Production Form if status/items mention PRODUCTION/FACTORY
     try {
@@ -2013,35 +2286,37 @@ app.put('/api/sales/:id', (req, res) => {
 
     const existingSale = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
 
-    db.prepare(`
-      UPDATE sales SET
-        receipt_no = ?, date = ?, customer_name = ?, phone = ?, total_amount = ?, paid_amount = ?, balance = ?, payment_method = ?, status = ?, sales_staff = ?, items = ?, notes = ?
-      WHERE id = ?
-    `).run(normReceipt, date, customer_name, phone, total, paid, balance, payment_method || '', status || '', sales_staff || '', itemsSummary, notes, id);
+    const updated = runInTransaction(() => {
+      db.prepare(`
+        UPDATE sales SET
+          receipt_no = ?, date = ?, customer_name = ?, phone = ?, total_amount = ?, paid_amount = ?, balance = ?, payment_method = ?, status = ?, sales_staff = ?, items = ?, notes = ?
+        WHERE id = ?
+      `).run(normReceipt, date, customer_name, phone, total, paid, balance, payment_method || '', status || '', sales_staff || '', itemsSummary, notes, id);
 
-    // Auto-detect Sales Upgrade / Downgrade / Balance Payment when editing after 15 mins from initial creation
-    if (existingSale) {
-      const oldTotal = parseFloat(existingSale.total_amount) || 0;
-      const oldPaid = parseFloat(existingSale.paid_amount) || 0;
-      const totalDelta = total - oldTotal;
-      const paidDelta = paid - oldPaid;
-      let ageMins = 999;
-      if (existingSale.created_at) {
-        const dt = new Date(String(existingSale.created_at).replace(' ', 'T'));
-        if (!isNaN(dt.getTime())) ageMins = (Date.now() - dt.getTime()) / 60000;
+      // Auto-detect Sales Upgrade / Downgrade / Balance Payment when editing after 15 mins from initial creation
+      if (existingSale) {
+        const oldTotal = parseFloat(existingSale.total_amount) || 0;
+        const oldPaid = parseFloat(existingSale.paid_amount) || 0;
+        const totalDelta = total - oldTotal;
+        const paidDelta = paid - oldPaid;
+        let ageMins = 999;
+        if (existingSale.created_at) {
+          const dt = new Date(String(existingSale.created_at).replace(' ', 'T'));
+          if (!isNaN(dt.getTime())) ageMins = (Date.now() - dt.getTime()) / 60000;
+        }
+        if (ageMins >= 15 && paidDelta > 0) {
+          const autoTag = totalDelta > 0 ? 'SALES UPGRADE' : (totalDelta < 0 ? 'SALES DOWNGRADE' : '');
+          const todayStr = getTodayStr();
+          db.prepare(`
+            INSERT INTO sale_payments (sale_id, receipt_no, customer_name, payment_date, amount, payment_method, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+          `).run(existingSale.id, normReceipt || existingSale.receipt_no, customer_name || existingSale.customer_name, todayStr, paidDelta, payment_method || existingSale.payment_method || '', autoTag);
+        }
       }
-      if (ageMins >= 15 && paidDelta > 0) {
-        const autoTag = totalDelta > 0 ? 'SALES UPGRADE' : (totalDelta < 0 ? 'SALES DOWNGRADE' : '');
-        const todayStr = getTodayStr();
-        db.prepare(`
-          INSERT INTO sale_payments (sale_id, receipt_no, customer_name, payment_date, amount, payment_method, notes)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(existingSale.id, normReceipt || existingSale.receipt_no, customer_name || existingSale.customer_name, todayStr, paidDelta, payment_method || existingSale.payment_method || '', autoTag);
-      }
-    }
 
-    replaceSaleItems(parseInt(id, 10), lineItems);
-    const updated = attachSaleLineItems(db.prepare('SELECT * FROM sales WHERE id = ?').get(id));
+      replaceSaleItems(parseInt(id, 10), lineItems);
+      return attachSaleLineItems(db.prepare('SELECT * FROM sales WHERE id = ?').get(id));
+    });
     try {
       const resRec = warehouseFormService.syncSaleToReservation(db, updated);
       if (resRec) broadcast('RESERVATIONS_UPDATED', { id: resRec.id, sale_id: updated.id });
@@ -2059,14 +2334,15 @@ app.put('/api/sales/:id', (req, res) => {
 app.delete('/api/sales/:id', (req, res) => {
   try {
     const id = req.params.id;
-    const existing = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
-    try { db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(id); } catch (_) {}
-    db.prepare('DELETE FROM sales WHERE id = ?').run(id);
-    try {
-      db.prepare('DELETE FROM warehouse_reservations WHERE sale_id = ?').run(id);
-      db.prepare('DELETE FROM production_forms WHERE sale_id = ?').run(id);
-      broadcast('RESERVATIONS_UPDATED', { deleted_sale_id: id });
-    } catch (_) {}
+    const existing = runInTransaction(() => {
+      const ex = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+      try { db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(id); } catch (_) {}
+      db.prepare('DELETE FROM sales WHERE id = ?').run(id);
+      try { db.prepare('DELETE FROM warehouse_reservations WHERE sale_id = ?').run(id); } catch (_) {}
+      try { db.prepare('DELETE FROM production_forms WHERE sale_id = ?').run(id); } catch (_) {}
+      return ex;
+    });
+    broadcast('RESERVATIONS_UPDATED', { deleted_sale_id: id });
     broadcast('SALE_DELETED', { id, existing });
     res.json({ success: true });
   } catch (err) {
@@ -4317,18 +4593,21 @@ app.post('/api/sales/:id/payments', (req, res) => {
     const paymentMethod = (req.body.payment_method || sale.payment_method || '').trim();
     const notes = (req.body.notes || '').trim();
 
-    db.prepare(`
-      INSERT INTO sale_payments (sale_id, receipt_no, customer_name, payment_date, amount, payment_method, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(sale.id, sale.receipt_no, sale.customer_name, paymentDate, amount, paymentMethod, notes);
+    let updatedSale, createdPayment;
+    runInTransaction(() => {
+      db.prepare(`
+        INSERT INTO sale_payments (sale_id, receipt_no, customer_name, payment_date, amount, payment_method, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(sale.id, sale.receipt_no, sale.customer_name, paymentDate, amount, paymentMethod, notes);
 
-    const newPaid = (parseFloat(sale.paid_amount) || 0) + amount;
-    const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+      const newPaid = (parseFloat(sale.paid_amount) || 0) + amount;
+      const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
 
-    db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
+      db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
 
-    const updatedSale = db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id);
-    const createdPayment = db.prepare('SELECT * FROM sale_payments ORDER BY id DESC LIMIT 1').get();
+      updatedSale = db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id);
+      createdPayment = db.prepare('SELECT * FROM sale_payments ORDER BY id DESC LIMIT 1').get();
+    });
     broadcast('SALE_UPDATED', updatedSale);
     res.status(201).json({ sale: updatedSale, payment: createdPayment });
   } catch (err) {
@@ -4350,21 +4629,24 @@ app.put('/api/sale-payments/:paymentId', (req, res) => {
     const paymentMethod = (req.body.payment_method || '').trim() || existing.payment_method;
     const notes = req.body.notes !== undefined ? String(req.body.notes).trim() : (existing.notes || '');
 
-    db.prepare(`
-      UPDATE sale_payments
-      SET payment_date = ?, amount = ?, payment_method = ?, notes = ?
-      WHERE id = ?
-    `).run(paymentDate, newAmount, paymentMethod, notes, paymentId);
+    let updatedSale, updatedPayment;
+    runInTransaction(() => {
+      db.prepare(`
+        UPDATE sale_payments
+        SET payment_date = ?, amount = ?, payment_method = ?, notes = ?
+        WHERE id = ?
+      `).run(paymentDate, newAmount, paymentMethod, notes, paymentId);
 
-    if (sale) {
-      const diff = newAmount - (parseFloat(existing.amount) || 0);
-      const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) + diff);
-      const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
-      db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
-    }
+      if (sale) {
+        const diff = newAmount - (parseFloat(existing.amount) || 0);
+        const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) + diff);
+        const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+        db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
+      }
 
-    const updatedSale = sale ? db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id) : null;
-    const updatedPayment = db.prepare('SELECT * FROM sale_payments WHERE id = ?').get(paymentId);
+      updatedSale = sale ? db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id) : null;
+      updatedPayment = db.prepare('SELECT * FROM sale_payments WHERE id = ?').get(paymentId);
+    });
     if (updatedSale) broadcast('SALE_UPDATED', updatedSale);
     res.json({ sale: updatedSale, payment: updatedPayment });
   } catch (err) {
@@ -4379,15 +4661,18 @@ app.delete('/api/sale-payments/:paymentId', (req, res) => {
     if (!existing) return res.status(404).json({ error: 'Payment record not found' });
 
     const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(existing.sale_id);
-    db.prepare('DELETE FROM sale_payments WHERE id = ?').run(paymentId);
+    let updatedSale = null;
+    runInTransaction(() => {
+      db.prepare('DELETE FROM sale_payments WHERE id = ?').run(paymentId);
 
-    if (sale) {
-      const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) - (parseFloat(existing.amount) || 0));
-      const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
-      db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
-    }
+      if (sale) {
+        const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) - (parseFloat(existing.amount) || 0));
+        const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+        db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
+      }
 
-    const updatedSale = sale ? db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id) : null;
+      updatedSale = sale ? db.prepare('SELECT * FROM sales WHERE id = ?').get(sale.id) : null;
+    });
     if (updatedSale) broadcast('SALE_UPDATED', updatedSale);
     res.json({ success: true, sale: updatedSale });
   } catch (err) {
@@ -4493,24 +4778,49 @@ function runAutoBackup(force = false) {
 
     if (!fs.existsSync(srcPath)) return { ok: false, error: 'Database file not found' };
 
-    // Always refresh today's backup (boot + every 6h + manual "Backup Now")
-    try { db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch (_) {}
+    // Always flush WAL completely before copying so the backup is 100% self-contained
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch (_) {
+      try { db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch (__) {}
+    }
     fs.copyFileSync(srcPath, localPath);
+
+    // Verify copied backup integrity BEFORE mirroring to Google Drive / cloud (never overwrite good cloud backup with corrupt file)
+    let backupVerified = true;
+    try {
+      const { DatabaseSync } = require('node:sqlite');
+      const vdb = new DatabaseSync(localPath, { readOnly: true });
+      const chk = vdb.prepare('PRAGMA quick_check').get();
+      vdb.close();
+      const val = chk && (chk.quick_check || Object.values(chk)[0]);
+      if (String(val || '').toLowerCase() !== 'ok') {
+        backupVerified = false;
+        console.error('[Backup] Integrity check FAILED on copied backup:', val);
+      }
+    } catch (ve) {
+      backupVerified = false;
+      console.error('[Backup] Integrity verify error:', ve.message);
+    }
 
     const totalLocal = pruneDailyBackups(localDir);
     const cloudCopies = [];
     const cloudErrors = [];
-    for (const root of detectCloudBackupRoots()) {
-      try {
-        const cloudDir = path.join(root.path, 'AykarLite_Backups');
-        if (!fs.existsSync(cloudDir)) fs.mkdirSync(cloudDir, { recursive: true });
-        const cloudPath = path.join(cloudDir, filename);
-        fs.copyFileSync(localPath, cloudPath);
-        pruneDailyBackups(cloudDir);
-        cloudCopies.push({ label: root.label, dir: cloudDir });
-      } catch (e) {
-        cloudErrors.push({ label: root.label, error: e.message });
+    if (backupVerified) {
+      for (const root of detectCloudBackupRoots()) {
+        try {
+          const cloudDir = path.join(root.path, 'AykarLite_Backups');
+          if (!fs.existsSync(cloudDir)) fs.mkdirSync(cloudDir, { recursive: true });
+          const cloudPath = path.join(cloudDir, filename);
+          fs.copyFileSync(localPath, cloudPath);
+          pruneDailyBackups(cloudDir);
+          cloudCopies.push({ label: root.label, dir: cloudDir });
+        } catch (e) {
+          cloudErrors.push({ label: root.label, error: e.message });
+        }
       }
+    } else {
+      cloudErrors.push({ label: 'Integrity Guard', error: 'Skipped cloud upload because local backup failed integrity check' });
     }
 
     const stat = fs.statSync(localPath);
@@ -7175,8 +7485,12 @@ function buildCustomerFollowupPrintHtml(reqQuery, lang = 'en', autoPrint = true)
     .sheet{width:100%;max-width:none;padding:12px 14px;}
     .title{font-weight:800;font-size:13px;margin:0 0 8px;}
     table{width:100%!important;border-collapse:collapse;table-layout:fixed;}
-    th,td{border:1px solid #334155;padding:5px 6px;vertical-align:middle;word-wrap:break-word;overflow-wrap:anywhere;
+    col.c-num{width:2.5%;} col.c-cust{width:13%;} col.c-staff{width:7.5%;} col.c-status{width:6.5%;}
+    col.c-sold{width:10%;} col.c-nsold{width:10%;} col.c-expl{width:19.5%;}
+    col.c-prod{width:16%;} col.c-bp{width:7.5%;} col.c-cp{width:7.5%;}
+    th,td{border:1px solid #334155;padding:5px 5px;vertical-align:middle;word-break:normal;overflow-wrap:break-word;
       -webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
+    tbody td:nth-child(1),tbody td:nth-child(3),tbody td:nth-child(4),tbody td:nth-child(9),tbody td:nth-child(10){white-space:nowrap;}
     th{background-clip:padding-box;}
     .status-sold{text-align:center;font-weight:800;color:#fff!important;background:#16a34a!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
     .status-not-sold{text-align:center;font-weight:800;color:#fff!important;background:#dc2626!important;-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}
@@ -7192,14 +7506,11 @@ function buildCustomerFollowupPrintHtml(reqQuery, lang = 'en', autoPrint = true)
       .sheet{display:block;width:100%!important;max-width:none!important;min-width:0;background:#fff;min-height:calc(100vh - 24px);border-radius:8px;box-shadow:0 2px 14px rgba(15,23,42,.08);padding:14px 16px;}
       table{width:100%!important;min-width:100%!important;table-layout:fixed!important;font-size:11px;}
       th,td{padding:6px 7px;}
-      col.c-num{width:3%;} col.c-cust{width:12%;} col.c-staff{width:9%;} col.c-status{width:8%;}
-      col.c-sold{width:12%;} col.c-nsold{width:12%;} col.c-expl{width:14%;}
-      col.c-prod{width:14%;} col.c-bp{width:8%;} col.c-cp{width:8%;}
     }
     @media print{
       body{background:#fff;padding:0;}
       .sheet{padding:0;min-height:0;box-shadow:none;border-radius:0;width:100%;}
-      table{table-layout:auto;}
+      table{table-layout:fixed!important;font-size:9.5px;}
     }
   </style></head><body>
   <div class="sheet">
