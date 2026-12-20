@@ -172,8 +172,27 @@ function syncRemoteDesktopShortcut(remoteUrl) {
   });
 }
 
+function acquireLaunchDebounceLock() {
+  const lockPath = path.join(APP_DIR, '.launch.lock');
+  try {
+    if (fs.existsSync(lockPath)) {
+      const stat = fs.statSync(lockPath);
+      if (Date.now() - stat.mtimeMs < 5000) return false;
+      fs.unlinkSync(lockPath);
+    }
+    const fd = fs.openSync(lockPath, 'wx');
+    fs.writeSync(fd, String(process.pid));
+    fs.closeSync(fd);
+    setTimeout(() => { try { fs.unlinkSync(lockPath); } catch (_) {} }, 5000).unref();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function main() {
   if (focusExistingWindow()) return;
+  if (!acquireLaunchDebounceLock()) return;
 
   const remoteUrl = getRemoteUrl();
   if (remoteUrl) {
