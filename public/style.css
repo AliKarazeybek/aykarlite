@@ -3362,7 +3362,7 @@ body.dark-theme .remote-pc-popover {
   line-height: 1;
   color: #f8fafc;
   animation-name: bootIn, bootFall;
-  animation-duration: 0.55s, 0.8s;
+  animation-duration: 0.44s, 0.65s;
   animation-timing-function: cubic-bezier(.16, .84, .24, 1), cubic-bezier(.4, 0, 1, 1);
   animation-fill-mode: both, forwards;
   animation-delay: calc(var(--in) * 1ms), calc(var(--out) * 1ms);

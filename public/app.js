@@ -13079,18 +13079,18 @@ function paintBootIntro(name, sub) {
   const subEl = document.getElementById('boot-intro-sub');
   if (!nameEl || !subEl) return 4000;
   const isNarrow = window.innerWidth <= 480;
-  const step = isNarrow ? 150 : 190;
-  const fly = 550;
-  const lead = isNarrow ? 650 : 800;
+  const step = isNarrow ? 115 : 140;
+  const fly = 440;
+  const lead = isNarrow ? 450 : 550;
   const nameChars = Array.from(name);
   const subChars = Array.from(sub);
   const nameGold = bootGoldFrom(name);
-  const line2Start = lead + Math.max(0, nameChars.length - 1) * step + fly + 280;
+  const line2Start = lead + Math.max(0, nameChars.length - 1) * step + fly + 180;
   const assembled = (subChars.length
     ? line2Start + (subChars.length - 1) * step
-    : lead + Math.max(0, nameChars.length - 1) * step) + fly + 350;
+    : lead + Math.max(0, nameChars.length - 1) * step) + fly + 240;
   const total = nameChars.length + subChars.length;
-  const fallStep = isNarrow ? 170 : 210;
+  const fallStep = isNarrow ? 125 : 155;
   const scatter = isNarrow ? 28 : 45;
   const place = (el, chars, goldFrom, timeAt) => {
     el.textContent = '';
@@ -13115,7 +13115,7 @@ function paintBootIntro(name, sub) {
   // Re-fit after fonts/layout settle (mobile Safari)
   window.requestAnimationFrame(() => fitBootIntroToViewport());
   window.setTimeout(fitBootIntroToViewport, 50);
-  return assembled + Math.max(0, total - 1) * fallStep + 1000;
+  return assembled + Math.max(0, total - 1) * fallStep + 750;
 }
 
 function resolveBootBrand() {

@@ -64,6 +64,36 @@ function styleHeaderRow(row, bgArgb = 'FF1E3A8A', fgArgb = 'FFFFFFFF', height = 
   });
 }
 
+function buildRedDateRichText(text) {
+  const s = String(text || '');
+  if (!s) return null;
+  const dateRe = /(\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b)/g;
+  const parts = [];
+  let lastIdx = 0;
+  let match;
+  while ((match = dateRe.exec(s)) !== null) {
+    if (match.index > lastIdx) {
+      parts.push({
+        text: s.slice(lastIdx, match.index),
+        font: { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } }
+      });
+    }
+    parts.push({
+      text: match[0],
+      font: { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFDC2626' } }
+    });
+    lastIdx = match.index + match[0].length;
+  }
+  if (!parts.length) return null;
+  if (lastIdx < s.length) {
+    parts.push({
+      text: s.slice(lastIdx),
+      font: { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } }
+    });
+  }
+  return { richText: parts };
+}
+
 function styleDataRow(row, idx, colAligns = {}) {
   let maxLines = 1;
   row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
@@ -374,6 +404,10 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     row.getCell(8).numFmt = CURRENCY_FMT;
     row.getCell(9).numFmt = CURRENCY_FMT;
     styleDataRow(row, idx, { 1: 'center', 2: 'center', 3: 'center', 5: 'center', 7: 'right', 8: 'right', 9: 'right', 10: 'center', 11: 'center', 12: 'center', 13: 'center', 14: 'center', 15: 'center', 16: 'center', 17: 'center', 18: 'center' });
+    if (desc) {
+      const richDesc = buildRedDateRichText(desc);
+      if (richDesc) row.getCell(19).value = richDesc;
+    }
     if (bal > 0) applySoftBadge(row.getCell(9), 'FFFEE2E2', 'FFDC2626', true);
     if (typeof dayBal === 'number' && dayBal <= 0) applySoftBadge(row.getCell(13), 'FFFEF3C7', 'FFB45309', true);
   });
