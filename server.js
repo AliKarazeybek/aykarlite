@@ -6151,7 +6151,7 @@ app.post('/api/system/apply-update', async (req, res) => {
     execFileSync('powershell.exe', [
       '-NoProfile',
       '-Command',
-      `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${escZip}', '${escExt}')`
+      `Add-Type -AssemblyName System.IO.Compression; Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [System.IO.Compression.ZipFile]::OpenRead('${escZip}'); try { foreach ($e in $z.Entries) { $rel = $e.FullName -replace '/', '\\'; if (-not $rel -or $rel.EndsWith('\\')) { continue }; $dest = Join-Path '${escExt}' $rel; $dir = Split-Path -Parent $dest; if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }; [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $dest, $true) } } finally { $z.Dispose() }`
     ], { stdio: 'ignore', timeout: 60000 });
 
     // Support both flat update ZIP (server.js at root) and full setup ZIP (app/server.js)
