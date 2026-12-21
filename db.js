@@ -402,6 +402,7 @@ function initDatabase() {
       override_date TEXT NOT NULL,
       status TEXT NOT NULL,
       note TEXT DEFAULT '',
+      manual_out_time TEXT DEFAULT '',
       authorized_by TEXT DEFAULT '',
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       UNIQUE(emp_no, override_date)
@@ -569,6 +570,7 @@ function initDatabase() {
   // Product & sale item lazy-loaded images
   try { db.exec("ALTER TABLE products ADD COLUMN image_data TEXT DEFAULT ''"); } catch (e) {}
   try { db.exec("ALTER TABLE sale_items ADD COLUMN image_data TEXT DEFAULT ''"); } catch (e) {}
+  try { db.exec("ALTER TABLE attendance_overrides ADD COLUMN manual_out_time TEXT DEFAULT ''"); } catch (e) {}
 
   // Default store settings
   const nameSetting = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');

@@ -13152,7 +13152,30 @@ async function startBootIntro() {
   window.setTimeout(() => {
     root.remove();
     startNewYearSnow();
+    maybeShowOneTimeMondayGreeting();
   }, removeAt);
+}
+
+function maybeShowOneTimeMondayGreeting() {
+  try {
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    if (now.getFullYear() !== 2026 || now.getMonth() !== 11 || now.getDate() !== 21 || mins < 480 || mins > 510) return;
+    const key = 'aykar_monday_20261221_done';
+    if (localStorage.getItem(key) === '1') return;
+    localStorage.setItem(key, '1');
+    const isTr = currentLang === 'tr';
+    if (typeof showResultModal === 'function') {
+      showResultModal({
+        status: 'success',
+        title: isTr ? 'Günaydın! Hayırlı Haftalar 🌟' : 'Good Morning! Happy New Week 🌟',
+        message: isTr
+          ? 'Herkese hayırlı işler, bol bereketli bir hafta olmasını dilerim!'
+          : 'Wishing everyone a great workweek, good business, and abundant blessings!',
+        autoCloseMs: 7000
+      });
+    }
+  } catch (_) {}
 }
 
 function newYearSnowSeason() {
@@ -14595,6 +14618,7 @@ function renderAttendanceStatusBadge(st, note = '') {
   if (st === 'ANNUAL_LEAVE') return `<span style="color:#6366f1; font-weight:800;">✈️ ${isTr ? 'Yıllık İzin' : 'Annual Leave'}</span>${noteHtml}`;
   if (st === 'SICK_LEAVE') return `<span style="color:#8b5cf6; font-weight:800;">🏥 ${isTr ? 'Raporlu' : 'Sick Leave'}</span>${noteHtml}`;
   if (st === 'EXCUSED') return `<span style="color:#0ea5e9; font-weight:800;">✓ ${isTr ? 'Mazeretli' : 'Excused'}</span>${noteHtml}`;
+  if (st === 'MANUAL_OUT') return `<span style="color:#0d9488; font-weight:800;">🕒 ${isTr ? 'Çıkış Tamamlandı' : 'Check-Out Fixed'}</span>${noteHtml}`;
   return `<span style="color:#dc2626; font-weight:800;">✕ ${isTr ? 'Gelmedi' : 'Absent'}</span>`;
 }
 
@@ -14699,7 +14723,7 @@ function renderAttendanceTable() {
           return `<tr>
           <td style="font-weight:700; white-space:nowrap;">${escapeHtml(d.date)}</td>
           <td style="text-align:center; color:var(--text-muted);">${escapeHtml(d.empNo)}</td>
-          <td style="font-weight:700;"><div onclick="openAttendanceOverrideModal(${Number(d.staffId || 0)}, '${escapeHtml(d.empNo)}', '${encName}', '${escapeHtml(d.date)}', '${escapeHtml(d.status)}', '${encNote}')" title="${isTr ? 'Mazeret / İzin / Dış Görev eklemek için tıklayın' : 'Click to set Day Off / Leave / Field Duty'}" style="display:flex; align-items:center; gap:8px; cursor:pointer;">${avatarHtml}<span>${escapeHtml(d.name)}</span></div></td>
+          <td style="font-weight:700;"><div onclick="openAttendanceOverrideModal(${Number(d.staffId || 0)}, '${escapeHtml(d.empNo)}', '${encName}', '${escapeHtml(d.date)}', '${escapeHtml(d.status)}', '${encNote}', '${escapeHtml(d.manualOutTime || '')}')" title="${isTr ? 'Mazeret / İzin / Dış Görev eklemek için tıklayın' : 'Click to set Day Off / Leave / Field Duty'}" style="display:flex; align-items:center; gap:8px; cursor:pointer;">${avatarHtml}<span>${escapeHtml(d.name)}</span></div></td>
           <td style="text-align:center; font-weight:700;">${escapeHtml(d.firstIn)}</td>
           <td style="text-align:center;">${escapeHtml(d.lastOut)}</td>
           <td style="text-align:center;">${d.workHours ? `${d.workHours} ${isTr ? 's' : 'h'}` : '-'}</td>
@@ -14755,7 +14779,16 @@ async function syncAttendanceFromDevice() {
   }
 }
 
-function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curStatus = '', encNote = '') {
+function toggleAttOverrideOutTimeVisibility() {
+  const st = document.getElementById('att-ov-status')?.value || '';
+  const wrap = document.getElementById('att-ov-out-time-wrap');
+  const inp = document.getElementById('att-ov-out-time');
+  const show = st === 'MANUAL_OUT' || st === 'EXCUSED' || st === 'OFFICIAL_DUTY';
+  if (wrap) wrap.style.display = show ? 'flex' : 'none';
+  if (inp) inp.required = (st === 'MANUAL_OUT');
+}
+
+function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curStatus = '', encNote = '', curOutTime = '') {
   const isTr = currentLang === 'tr';
   const name = decodeURIComponent(encName || '');
   const note = decodeURIComponent(encNote || '');
@@ -14768,8 +14801,8 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
   document.getElementById('att-ov-emp-no').value = empNo || '';
   document.getElementById('att-ov-staff-name').value = name;
   document.getElementById('att-ov-title').textContent = isTr
-    ? `${name} — Mazeret / İzin / Dış Görev`
-    : `${name} — Leave / Field Duty / Excuse`;
+    ? `${name} — Mazeret / İzin / Çıkış Düzeltme`
+    : `${name} — Leave / Duty / Check-Out Fix`;
   document.getElementById('att-ov-start').value = dVal;
   document.getElementById('att-ov-end').value = dVal;
   const ovSel = document.getElementById('att-ov-status');
@@ -14777,6 +14810,7 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
     const opts = isTr
       ? [
           ['OFFICIAL_DUTY', 'Dış Görev / Müşteri Evi İşi'],
+          ['MANUAL_OUT', 'Unutulan Çıkış Saatini Tamamla'],
           ['DAY_OFF', 'Haftalık İzin (Day Off)'],
           ['ANNUAL_LEAVE', 'Yıllık İzin'],
           ['SICK_LEAVE', 'Hastalık / Raporlu'],
@@ -14785,6 +14819,7 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
         ]
       : [
           ['OFFICIAL_DUTY', 'Official Duty / Field Work'],
+          ['MANUAL_OUT', 'Fix Forgotten Check-Out Time'],
           ['DAY_OFF', 'Day Off (Weekly Rest)'],
           ['ANNUAL_LEAVE', 'Annual Leave'],
           ['SICK_LEAVE', 'Sick Leave'],
@@ -14793,8 +14828,14 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
         ];
     ovSel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
   }
-  const validOpts = ['OFFICIAL_DUTY', 'DAY_OFF', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'AUTO'];
-  document.getElementById('att-ov-status').value = validOpts.includes(curStatus) ? curStatus : 'DAY_OFF';
+  const validOpts = ['OFFICIAL_DUTY', 'MANUAL_OUT', 'DAY_OFF', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'AUTO'];
+  const initialStatus = curStatus === 'NO_OUT'
+    ? 'MANUAL_OUT'
+    : (validOpts.includes(curStatus) ? curStatus : 'DAY_OFF');
+  document.getElementById('att-ov-status').value = initialStatus;
+  const outEl = document.getElementById('att-ov-out-time');
+  if (outEl) outEl.value = curOutTime || (initialStatus === 'MANUAL_OUT' ? '18:00' : '');
+  toggleAttOverrideOutTimeVisibility();
   document.getElementById('att-ov-note').value = note;
   openModal('modal-attendance-override');
 }
@@ -14802,13 +14843,18 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
 async function handleSaveAttendanceOverride(e) {
   e.preventDefault();
   const isTr = currentLang === 'tr';
+  const statusVal = document.getElementById('att-ov-status').value;
+  const outTimeVal = (statusVal === 'MANUAL_OUT' || statusVal === 'EXCUSED' || statusVal === 'OFFICIAL_DUTY')
+    ? (document.getElementById('att-ov-out-time')?.value || '')
+    : '';
   const payload = {
     staffId: document.getElementById('att-ov-staff-id').value,
     empNo: document.getElementById('att-ov-emp-no').value,
     staffName: document.getElementById('att-ov-staff-name').value,
     startDate: document.getElementById('att-ov-start').value,
     endDate: document.getElementById('att-ov-end').value,
-    status: document.getElementById('att-ov-status').value,
+    status: statusVal,
+    manualOutTime: outTimeVal,
     note: document.getElementById('att-ov-note').value.trim()
   };
   try {

@@ -739,9 +739,13 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
   // =========================================================================
   const translateOfferStatus = (raw) => {
     const u = String(raw || '').trim().toUpperCase();
-    if (u === 'SATILDI' || u === 'SOLD') return isTr ? 'SATILDI' : 'SOLD';
+    if (u === 'SATILDI' || u === 'SOLD' || u === 'SATIŞ' || u === 'SATIŞA DÖNDÜ') return isTr ? 'SATILDI' : 'SOLD';
     if (u === 'IPTAL' || u === 'İPTAL' || u === 'CANCELLED' || u === 'CANCELED' || u === 'LOST' || u === 'KAYBEDİLDİ') return isTr ? 'İPTAL' : 'CANCELLED';
-    if (!u || u === 'OFFER' || u === 'TEKLİF' || u === 'TEKLIF' || u === 'PENDING' || u === 'BEKLİYOR') return isTr ? 'TEKLİF' : 'OFFER';
+    if (u === 'GÖRÜŞÜLÜYOR' || u === 'GORUSULUYOR' || u === 'IN DISCUSSION' || u === 'DISCUSSION' || u === 'IN TALKS') return isTr ? 'GÖRÜŞÜLÜYOR' : 'IN DISCUSSION';
+    if (u === 'PAZARLIK' || u === 'PAZARLIK AŞAMASINDA' || u === 'PAZARLIKTA' || u === 'IN NEGOTIATION' || u === 'NEGOTIATION') return isTr ? 'PAZARLIK' : 'IN NEGOTIATION';
+    if (u === 'SICAK TEKLİF' || u === 'HOT PROSPECT' || u === 'HOT') return isTr ? 'SICAK TEKLİF' : 'HOT PROSPECT';
+    if (u === 'TAKİPTE' || u === 'FOLLOW-UP') return isTr ? 'TAKİPTE' : 'FOLLOW-UP';
+    if (!u || u === 'OFFER' || u === 'TEKLİF' || u === 'TEKLIF' || u === 'PENDING' || u === 'BEKLİYOR' || u === 'BEKLEMEDE' || u === 'İNCELENİYOR') return isTr ? 'TEKLİF' : 'OFFER';
     return String(raw).trim();
   };
   const isOfferClosed = (raw) => {
@@ -893,20 +897,24 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     `${isTr ? 'Dönem' : 'Period'}: ${monthLabel}   |   ${isTr ? 'Kayıt Sayısı' : 'Total Visits'}: ${walkins.length}`
   );
   const cfH = wsCf.getRow(3);
-  ['#', 'DATE', 'CUSTOMER (NAME)', 'SALES STAFF', 'SALES STATUS', 'SOLD REASON', 'NOT SOLD REASON', 'EXPLANATION', 'PRODUCTS', 'BAFFI PRICE', 'CUSTOMER PRICE']
-    .forEach((h, i) => { cfH.getCell(i + 1).value = h; });
+  (isTr
+    ? ['#', 'TARİH', 'MÜŞTERİ ADI', 'SATIŞ TEMSİLCİSİ', 'SATIŞ DURUMU', 'SATIŞ NEDENİ', 'SATILMAMA NEDENİ', 'AÇIKLAMA', 'ÜRÜNLER', 'MAĞAZA FİYATI', 'MÜŞTERİ TEKLİFİ']
+    : ['#', 'DATE', 'CUSTOMER (NAME)', 'SALES STAFF', 'SALES STATUS', 'SOLD REASON', 'NOT SOLD REASON', 'EXPLANATION', 'PRODUCTS', 'BAFFI PRICE', 'CUSTOMER PRICE']
+  ).forEach((h, i) => { cfH.getCell(i + 1).value = h; });
   styleHeaderRow(cfH);
   const cfStart = 4;
   walkins.forEach((w, idx) => {
+    const rawSt = String(w.sales_status || '').trim().toUpperCase();
+    const isSold = rawSt === 'SOLD' || rawSt === 'SATILDI';
+    const stLabel = isSold ? (isTr ? 'SATILDI' : 'SOLD') : (isTr ? 'SATILMADI' : 'NOT SOLD');
     const r = wsCf.addRow([
-      idx + 1, w.date, w.customer_name, w.sales_staff, w.sales_status,
+      idx + 1, w.date, w.customer_name, w.sales_staff, stLabel,
       w.sold_reason, w.not_sold_reason, w.explanation, w.products,
       Number(w.baffi_price) || 0, Number(w.customer_price) || 0
     ]);
     r.getCell(10).numFmt = CURRENCY_FMT;
     r.getCell(11).numFmt = CURRENCY_FMT;
     styleDataRow(r, idx, { 1: 'center', 2: 'center', 4: 'center', 5: 'center', 10: 'right', 11: 'right' });
-    const isSold = String(w.sales_status || '').toUpperCase() === 'SOLD';
     if (isSold) applySoftBadge(r.getCell(5), 'FFDCFCE7', 'FF15803D', true);
     else applySoftBadge(r.getCell(5), 'FFFEE2E2', 'FFDC2626', true);
   });

@@ -792,9 +792,25 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
       const inMins = parseTimeToMins(firstTime);
       const rawOutMins = rawLastTime !== '-' ? parseTimeToMins(rawLastTime) : null;
       // Ignore accidental duplicate morning punches (< 30 mins apart) as a check-out
-      const hasValidOut = (inMins !== null && rawOutMins !== null && (rawOutMins - inMins) >= 30);
-      const lastTime = hasValidOut ? rawLastTime : '-';
-      const outMins = hasValidOut ? rawOutMins : null;
+      let hasValidOut = (inMins !== null && rawOutMins !== null && (rawOutMins - inMins) >= 30);
+      let lastTime = hasValidOut ? rawLastTime : '-';
+      let outMins = hasValidOut ? rawOutMins : null;
+
+      // Manager-authorized manual check-out time when staff forgot to scan on exit
+      const manualOutTime = ov && /^\d{2}:\d{2}$/.test(String(ov.manual_out_time || '').trim())
+        ? String(ov.manual_out_time).trim()
+        : '';
+      let usedManualOut = false;
+      if (!hasValidOut && manualOutTime) {
+        const manOutMins = parseTimeToMins(manualOutTime);
+        if (manOutMins !== null && (inMins === null || manOutMins > inMins)) {
+          hasValidOut = true;
+          lastTime = manualOutTime;
+          outMins = manOutMins;
+          usedManualOut = true;
+        }
+      }
+
       const workHours = hasValidOut
         ? Math.round(((outMins - inMins) / 60) * 100) / 100
         : 0;
@@ -810,7 +826,9 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
         sum.onTimeDays += 1;
       }
 
-      const status = isExcusedPunch ? ov.status : (lateMins > 0 ? 'LATE' : (lastTime === '-' ? 'NO_OUT' : 'ON_TIME'));
+      const status = isExcusedPunch
+        ? ov.status
+        : (lateMins > 0 ? 'LATE' : (usedManualOut ? 'MANUAL_OUT' : (lastTime === '-' ? 'NO_OUT' : 'ON_TIME')));
       const row = {
         date: dStr,
         empNo: emp.empNo,
@@ -824,6 +842,7 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
         lateMins,
         punchCount: punches.length,
         status,
+        manualOutTime: manualOutTime,
         overrideNote: ov ? (ov.note || '') : '',
         authorizedBy: ov ? (ov.authorized_by || '') : ''
       };

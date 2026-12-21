@@ -7841,12 +7841,17 @@ app.post('/api/attendance/override', (req, res) => {
     const endIso = String(b.endDate || startIso).trim();
     const status = String(b.status || '').trim().toUpperCase();
     const note = String(b.note || '').trim();
+    const rawOutTime = String(b.manualOutTime || '').trim();
+    const manualOutTime = /^\d{2}:\d{2}$/.test(rawOutTime) ? rawOutTime : '';
     if (!empNo || !/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
       return res.status(400).json({ error: 'Valid staff and date range (YYYY-MM-DD) required.' });
     }
-    const allowed = new Set(['AUTO', 'DAY_OFF', 'OFFICIAL_DUTY', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED']);
+    const allowed = new Set(['AUTO', 'DAY_OFF', 'OFFICIAL_DUTY', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'MANUAL_OUT']);
     if (!allowed.has(status)) {
       return res.status(400).json({ error: 'Invalid override status.' });
+    }
+    if (status === 'MANUAL_OUT' && !manualOutTime) {
+      return res.status(400).json({ error: 'Please enter a valid Check-Out time (HH:MM).' });
     }
     const d0 = new Date(`${startIso <= endIso ? startIso : endIso}T00:00:00`);
     const d1 = new Date(`${startIso <= endIso ? endIso : startIso}T00:00:00`);
@@ -7860,24 +7865,25 @@ app.post('/api/attendance/override', (req, res) => {
       dates.forEach((d) => del.run(empNo, staffId || -1, d));
     } else {
       const ups = db.prepare(`
-        INSERT INTO attendance_overrides (staff_id, emp_no, staff_name, override_date, status, note, authorized_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO attendance_overrides (staff_id, emp_no, staff_name, override_date, status, note, manual_out_time, authorized_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(emp_no, override_date) DO UPDATE SET
           staff_id = excluded.staff_id,
           staff_name = excluded.staff_name,
           status = excluded.status,
           note = excluded.note,
+          manual_out_time = excluded.manual_out_time,
           authorized_by = excluded.authorized_by,
           created_at = datetime('now', 'localtime')
       `);
-      dates.forEach((d) => ups.run(staffId, empNo, staffName, d, status, note, authorizer));
+      dates.forEach((d) => ups.run(staffId, empNo, staffName, d, status, note, manualOutTime, authorizer));
     }
     try {
       db.prepare('INSERT INTO audit_log (action, module, target_id, details, user_name) VALUES (?, ?, ?, ?, ?)').run(
         status === 'AUTO' ? 'DELETE' : 'UPDATE',
         'Attendance Override',
         empNo,
-        `${staffName || empNo}: ${startIso} -> ${endIso} | ${status}${note ? ` (${note})` : ''}`,
+        `${staffName || empNo}: ${startIso} -> ${endIso} | ${status}${manualOutTime ? ` @ ${manualOutTime}` : ''}${note ? ` (${note})` : ''}`,
         authorizer
       );
     } catch (_) {}
