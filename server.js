@@ -6291,6 +6291,9 @@ function buildDeliveryBalanceRows() {
     const fList = followupsBySale.get(recKey) || [];
     const byType = (t) => fList.filter(f => f.msg_type === t);
 
+    const itemLocRows = db.prepare("SELECT DISTINCT TRIM(location) AS loc FROM sale_items WHERE sale_id = ? AND TRIM(COALESCE(location, '')) != ''").all(s.id);
+    const itemLocations = itemLocRows.map(x => String(x.loc || '').trim().toUpperCase()).filter(Boolean);
+
     rows.push({
       id: s.id,
       receipt_no: s.receipt_no,
@@ -6302,6 +6305,7 @@ function buildDeliveryBalanceRows() {
       paid_amount: parseFloat(s.paid_amount) || 0,
       balance: bal,
       status: s.status || '',
+      item_locations: itemLocations,
       is_delivered: isSaleDelivered,
       is_cancelled: isCancelled,
       delivery_date: delivDateStr,
@@ -6468,7 +6472,10 @@ app.get('/api/delivery-balance/excel', async (req, res) => {
 
     const cleanItems = (s) => String(s || '').replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
     const joinDates = (arr) => arr.map(x => x.sent_date).join('\n');
-    const joinNotes = (arr) => arr.map(x => `${x.sent_date}: ${x.note || x.msg_type}`).join('\n');
+    const joinNotes = (arr) => arr.map(x => {
+      const n = String(x.note || x.msg_type || '').trim();
+      return /^\d{1,2}[./-]\d{1,2}(?:[./-]\s*\d{2,4})?/.test(n) ? n : `${x.sent_date}: ${n}`;
+    }).join('\n');
 
     rows.forEach((r, idx) => {
       const row = ws.addRow([
@@ -6547,6 +6554,301 @@ app.get('/api/delivery-balance/print-html', (req, res) => {
     </body></html>`);
   } catch (err) {
     res.status(500).send(err.message);
+  }
+});
+
+// =========================================================================
+// WAREHOUSE CHECK LIST (NO-PRICE PENDING ITEMS FOR ANY STORE / LOCATION)
+// =========================================================================
+function extractLocationTokens(statusStr, itemLocations) {
+  const set = new Set();
+  String(statusStr || '')
+    .split(/[\/,&|+]+/)
+    .map(t => t.trim().toUpperCase())
+    .filter(Boolean)
+    .forEach(t => set.add(t));
+  (itemLocations || []).forEach(loc => {
+    String(loc || '')
+      .split(/[\/,&|+]+/)
+      .map(t => t.trim().toUpperCase())
+      .filter(Boolean)
+      .forEach(t => set.add(t));
+  });
+  return Array.from(set);
+}
+
+function buildWarehouseCheckRows(locationFilter, searchFilter) {
+  const locUp = String(locationFilter || 'ALL').trim().toUpperCase();
+  const q = String(searchFilter || '').trim().toLowerCase();
+  const baseRows = buildDeliveryBalanceRows().filter(r => !r.is_cancelled && !r.is_delivered);
+
+  const allDelivs = db.prepare('SELECT receipt_no, delivery_date, feedback, status FROM deliveries ORDER BY id DESC').all();
+  const delivByRec = new Map();
+  for (const d of allDelivs) {
+    const key = String(d.receipt_no || '').trim().toUpperCase();
+    if (key && !delivByRec.has(key)) delivByRec.set(key, d);
+  }
+
+  const out = [];
+  for (const r of baseRows) {
+    const tokens = extractLocationTokens(r.status, r.item_locations);
+    if (locUp && locUp !== 'ALL') {
+      const matched = tokens.some(t => t === locUp || t.includes(locUp)) ||
+        String(r.status || '').toUpperCase().includes(locUp);
+      if (!matched) continue;
+    }
+
+    // Build clean NO-PRICE items list (from sale_items if present, else sales.items stripped of @price)
+    const siRows = db.prepare('SELECT name, qty, location FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC').all(r.id);
+    let itemsText = '';
+    if (siRows.length > 0) {
+      itemsText = siRows.map(it => {
+        const nm = String(it.name || '').trim();
+        const qt = Number(it.qty) || 1;
+        return qt > 1 ? `${qt}x ${nm}` : nm;
+      }).filter(Boolean).join(', ');
+    } else {
+      itemsText = String(r.items || '')
+        .replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    const recKey = String(r.receipt_no || '').trim().toUpperCase();
+    const deliv = delivByRec.get(recKey);
+    const delivDate = (r.promised_delivery_date || '').trim() || (deliv && String(deliv.delivery_date || '').trim()) || '';
+    const extraNote = (deliv && String(deliv.feedback || '').trim()) || (r.agreement_note || '').trim() || '';
+
+    // Combine items + optional partial delivery note (strictly NO prices)
+    let balanceItemsText = itemsText;
+    if (extraNote && !itemsText.toLowerCase().includes(extraNote.toLowerCase())) {
+      balanceItemsText = balanceItemsText ? `${balanceItemsText} — ${extraNote}` : extraNote;
+    }
+
+    const stateDisplay = locUp && locUp !== 'ALL' && tokens.includes(locUp)
+      ? locUp
+      : (String(r.status || '').trim() || (r.item_locations && r.item_locations.join('/')) || '');
+
+    if (q) {
+      const hay = `${r.receipt_no} ${r.customer_name} ${r.phone} ${balanceItemsText} ${stateDisplay}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+
+    out.push({
+      receipt_no: r.receipt_no || '',
+      date: r.date || '',
+      customer_name: r.customer_name || '',
+      phone: r.phone || '',
+      state: stateDisplay,
+      delivery_date: delivDate,
+      items_text: balanceItemsText
+    });
+  }
+  return out;
+}
+
+function formatWarehouseItemsHtml(text, escFn) {
+  const raw = String(text || '');
+  // Highlight partial delivery segments: DELIVERED in green, NOT YET DELIVERED / PENDING in red
+  if (/DELIVERED\s+ON|NOT\s+YET\s+DELIVERED/i.test(raw)) {
+    return raw.split(/\s*\/\s*/).map(seg => {
+      const s = seg.trim();
+      if (!s) return '';
+      if (/NOT\s+YET\s+DELIVERED|PENDING/i.test(s)) {
+        return `<span style="color:#dc2626;font-weight:700;">${escFn(s)}</span>`;
+      }
+      if (/DELIVERED/i.test(s)) {
+        return `<span style="color:#059669;font-weight:700;">${escFn(s)}</span>`;
+      }
+      return escFn(s);
+    }).filter(Boolean).join(' / ');
+  }
+  return escFn(raw);
+}
+
+function buildWarehouseCheckHtml(rows, storeName, locationLabel, lang) {
+  const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const isTr = lang === 'tr';
+  const todayStr = new Date().toLocaleDateString('tr-TR');
+  const locTitle = locationLabel && locationLabel !== 'ALL' ? `${locationLabel} ` : '';
+  const docTitle = isTr
+    ? `${storeName} — ${locTitle}DEPO ÜRÜN KONTROL LİSTESİ`
+    : `${storeName} — ${locTitle}WAREHOUSE STOCK CHECK LIST`;
+
+  const bodyRows = rows.length === 0
+    ? `<tr><td colspan="8" style="text-align:center;padding:18px;color:#64748b;">${isTr ? 'Bekleyen ürün bulunamadı.' : 'No pending warehouse items found.'}</td></tr>`
+    : rows.map((r, i) => {
+      const stUp = String(r.state || '').toUpperCase();
+      const isHighlightState = /PRE-?ORDER|PRODUCTION/i.test(stUp);
+      const stateBg = isHighlightState ? 'background:#ffff00;font-weight:700;' : '';
+      return `<tr>
+        <td style="text-align:center;font-weight:700;">${i + 1}</td>
+        <td style="font-weight:700;white-space:nowrap;">${esc(r.receipt_no)}</td>
+        <td style="white-space:nowrap;">${esc(r.date)}</td>
+        <td style="font-weight:600;">${esc(r.customer_name)}</td>
+        <td style="white-space:nowrap;">${esc(r.phone)}</td>
+        <td style="text-align:center;${stateBg}">${esc(r.state)}</td>
+        <td style="text-align:center;white-space:nowrap;">${esc(r.delivery_date)}</td>
+        <td style="line-height:1.35;">${formatWarehouseItemsHtml(r.items_text, esc)}</td>
+      </tr>`;
+    }).join('');
+
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(docTitle)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 7mm; }
+    * { box-sizing: border-box; }
+    body { font-family: 'Times New Roman', Georgia, Arial, sans-serif; font-size: 10.5px; color: #111827; margin: 0; }
+    .hdr { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 2px solid #b48400; }
+    .hdr h1 { font-size: 14px; margin: 0; font-family: 'Segoe UI', Arial, sans-serif; color: #111827; letter-spacing: 0.3px; }
+    .hdr .meta { font-size: 10px; font-family: 'Segoe UI', Arial, sans-serif; color: #475569; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th { background: #b48400; color: #111827; font-family: 'Segoe UI', Arial, sans-serif; font-size: 9px; font-weight: 800; text-transform: uppercase; border: 1px solid #374151; padding: 6px 5px; text-align: center; }
+    td { border: 1px solid #4b5563; padding: 5px 6px; vertical-align: middle; word-wrap: break-word; overflow-wrap: break-word; }
+    tr { page-break-inside: avoid; }
+  </style></head><body>
+  <div class="hdr">
+    <h1>${esc(docTitle)}</h1>
+    <div class="meta">${isTr ? 'Tarih' : 'Date'}: ${esc(todayStr)} &nbsp;|&nbsp; ${isTr ? 'Toplam Sipariş' : 'Total Orders'}: ${rows.length}</div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="width: 4%;">S/N</th>
+        <th style="width: 8%;">RECEIPT NO</th>
+        <th style="width: 8.5%;">DATE</th>
+        <th style="width: 17%;">NAME</th>
+        <th style="width: 10%;">PHONE</th>
+        <th style="width: 9%;">STATE</th>
+        <th style="width: 9.5%;">DELIVERY DATE</th>
+        <th style="width: 34%;">DELIVERY DAY BALANCE</th>
+      </tr>
+    </thead>
+    <tbody>${bodyRows}</tbody>
+  </table>
+  </body></html>`;
+}
+
+function getStoreNameSafe() {
+  try {
+    const r = db.prepare("SELECT value FROM settings WHERE key IN ('store_name', 'name') ORDER BY CASE WHEN key = 'store_name' THEN 0 ELSE 1 END LIMIT 1").get();
+    return String((r && r.value) || 'Showroom').trim() || 'Showroom';
+  } catch (_) {
+    return 'Showroom';
+  }
+}
+
+app.get('/api/warehouse-check/pdf', (req, res) => {
+  try {
+    const location = String(req.query.location || 'ALL').trim().toUpperCase();
+    const search = String(req.query.search || '').trim();
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const rows = buildWarehouseCheckRows(location, search);
+    const storeName = getStoreNameSafe().toUpperCase();
+    const html = buildWarehouseCheckHtml(rows, storeName, location, lang);
+    const safeStore = getStoreNameSafe().replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const safeLoc = location && location !== 'ALL' ? `_${location.replace(/[^a-zA-Z0-9_-]+/g, '_')}` : '';
+    const stamp = new Date().toLocaleDateString('tr-TR').replace(/\./g, '-');
+    const fileName = `${safeStore}${safeLoc}_Warehouse_Check_${stamp}.pdf`;
+    const { pdfPath } = pdfClipboardService.renderHtmlToPdfFile(html, fileName);
+    res.download(pdfPath, fileName);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/warehouse-check/copy-pdf', (req, res) => {
+  try {
+    const b = req.body || {};
+    const location = String(b.location || req.query.location || 'ALL').trim().toUpperCase();
+    const search = String(b.search || req.query.search || '').trim();
+    const lang = (b.lang || req.query.lang) === 'tr' ? 'tr' : 'en';
+    const rows = buildWarehouseCheckRows(location, search);
+    const storeName = getStoreNameSafe().toUpperCase();
+    const html = buildWarehouseCheckHtml(rows, storeName, location, lang);
+    const safeStore = getStoreNameSafe().replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const safeLoc = location && location !== 'ALL' ? `_${location.replace(/[^a-zA-Z0-9_-]+/g, '_')}` : '';
+    const stamp = new Date().toLocaleDateString('tr-TR').replace(/\./g, '-');
+    const targetName = `${safeStore}${safeLoc}_Warehouse_Check_${stamp}.pdf`;
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    res.json({
+      success: true,
+      fileName,
+      copiedToClipboard,
+      downloadUrl: `/api/warehouse-check/pdf?location=${encodeURIComponent(location)}&search=${encodeURIComponent(search)}&lang=${lang}`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/warehouse-check/excel', async (req, res) => {
+  try {
+    const location = String(req.query.location || 'ALL').trim().toUpperCase();
+    const search = String(req.query.search || '').trim();
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const rows = buildWarehouseCheckRows(location, search);
+    const storeName = getStoreNameSafe().toUpperCase();
+    const locTitle = location && location !== 'ALL' ? `${location} ` : '';
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Warehouse Check', {
+      pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+    });
+
+    ws.columns = [
+      { key: 'sn', width: 6 },
+      { key: 'receipt', width: 13 },
+      { key: 'date', width: 13 },
+      { key: 'name', width: 26 },
+      { key: 'phone', width: 15 },
+      { key: 'state', width: 15 },
+      { key: 'deliv', width: 14 },
+      { key: 'items', width: 52 }
+    ];
+
+    ws.mergeCells('A1:H1');
+    const titleCell = ws.getCell('A1');
+    titleCell.value = `${storeName} — ${locTitle}${lang === 'tr' ? 'DEPO ÜRÜN KONTROL LİSTESİ' : 'WAREHOUSE STOCK CHECK LIST'} (${new Date().toLocaleDateString('tr-TR')})`;
+    titleCell.font = { bold: true, size: 12, color: { argb: 'FF111827' } };
+    titleCell.alignment = { horizontal: 'left', vertical: 'middle' };
+    ws.getRow(1).height = 24;
+
+    const hdrRow = ws.addRow(['S/N', 'RECEIPT NO', 'DATE', 'NAME', 'PHONE', 'STATE', 'DELIVERY DATE', 'DELIVERY DAY BALANCE']);
+    hdrRow.height = 22;
+    hdrRow.eachCell((cell) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFB48400' } };
+      cell.font = { bold: true, size: 10, color: { argb: 'FF111827' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+    });
+
+    rows.forEach((r, idx) => {
+      const row = ws.addRow([idx + 1, r.receipt_no, r.date, r.customer_name, r.phone, r.state, r.delivery_date, r.items_text]);
+      row.eachCell((cell, colNum) => {
+        cell.font = { size: 10, name: 'Times New Roman', bold: colNum === 1 || colNum === 2 };
+        cell.alignment = {
+          horizontal: (colNum === 1 || colNum === 6 || colNum === 7) ? 'center' : 'left',
+          vertical: 'middle',
+          wrapText: true
+        };
+        cell.border = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+        if (colNum === 6 && /PRE-?ORDER|PRODUCTION/i.test(String(r.state || ''))) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
+          cell.font = { size: 10, name: 'Times New Roman', bold: true };
+        }
+      });
+    });
+
+    const safeStore = getStoreNameSafe().replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const safeLoc = location && location !== 'ALL' ? `_${location.replace(/[^a-zA-Z0-9_-]+/g, '_')}` : '';
+    const stamp = new Date().toLocaleDateString('tr-TR').replace(/\./g, '-');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeStore}${safeLoc}_Warehouse_Check_${stamp}.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

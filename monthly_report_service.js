@@ -389,7 +389,10 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
       const m = fList.filter(x => x.msg_type === t);
       return m.length ? m[m.length - 1].sent_date : '';
     };
-    const desc = fList.filter(x => x.note).map(x => `${x.sent_date} ${x.note}`).join(' | ');
+    const desc = fList.filter(x => x.note).map(x => {
+      const n = String(x.note || '').trim();
+      return /^\d{1,2}[./-]\d{1,2}(?:[./-]\s*\d{2,4})?/.test(n) ? n : `${x.sent_date} ${n}`;
+    }).join(' | ');
     const cleanItems = String(s.items || '').replace(/@\s*[₦$€£]?\s*[\d.,]+/g, '').trim();
     const bal = Number(s.balance) || 0;
 

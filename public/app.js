@@ -8292,6 +8292,7 @@ async function loadDeliveryBalance() {
   try {
     const res = await fetch('/api/delivery-balance');
     allDeliveryBalanceRows = await res.json();
+    populateDeliveryBalanceLocations();
     await ensureSalesLoadedForDeliveryLookup();
     await ensureDeliveriesLoadedForLookup();
     renderDeliveryBalanceTable();
@@ -8300,12 +8301,61 @@ async function loadDeliveryBalance() {
   }
 }
 
+function getRowLocationTokens(r) {
+  const set = new Set();
+  String(r.status || '')
+    .split(/[\/,&|+]+/)
+    .map(t => t.trim().toUpperCase())
+    .filter(Boolean)
+    .forEach(t => set.add(t));
+  (r.item_locations || []).forEach(loc => {
+    String(loc || '')
+      .split(/[\/,&|+]+/)
+      .map(t => t.trim().toUpperCase())
+      .filter(Boolean)
+      .forEach(t => set.add(t));
+  });
+  return Array.from(set);
+}
+
+function populateDeliveryBalanceLocations() {
+  const sel = document.getElementById('db-filter-location');
+  if (!sel) return;
+  const prev = sel.value || 'ALL';
+  const isTr = currentLang === 'tr';
+  const counts = new Map();
+  (allDeliveryBalanceRows || []).forEach(r => {
+    if (r.is_cancelled || r.is_delivered) return;
+    getRowLocationTokens(r).forEach(tok => {
+      counts.set(tok, (counts.get(tok) || 0) + 1);
+    });
+  });
+  const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  sel.innerHTML = `<option value="ALL">🏭 ${isTr ? 'Tüm Depolar / Lokasyonlar' : 'All Locations / Warehouses'}</option>` +
+    sorted.map(([loc, cnt]) => `<option value="${escapeHtml(loc)}">${escapeHtml(loc)} (${cnt})</option>`).join('');
+  if (prev && Array.from(sel.options).some(o => o.value === prev)) {
+    sel.value = prev;
+  } else {
+    sel.value = 'ALL';
+  }
+}
+
 function renderDeliveryBalanceTable() {
   const tbody = document.getElementById('delivery-balance-tbody');
   if (!tbody) return;
   const q = (document.getElementById('db-search')?.value || '').trim().toLowerCase();
   const mode = document.getElementById('db-filter-mode')?.value || 'ALL';
+  const locFilter = (document.getElementById('db-filter-location')?.value || 'ALL').trim().toUpperCase();
   const isTr = currentLang === 'tr';
+
+  const whTitle = document.getElementById('db-wh-bar-title');
+  const whPdfBtn = document.getElementById('btn-wh-pdf');
+  const whCopyBtn = document.getElementById('btn-wh-copy-pdf');
+  const whXlsBtn = document.getElementById('btn-wh-excel');
+  if (whTitle) whTitle.textContent = isTr ? '🏭 Depo Ürün Kontrol Listesi' : '🏭 Warehouse Stock Check List';
+  if (whPdfBtn) whPdfBtn.textContent = isTr ? '📄 Depo PDF İndir' : '📄 Download PDF';
+  if (whCopyBtn) whCopyBtn.textContent = isTr ? '📋 PDF Kopyala (WhatsApp)' : '📋 Copy PDF (WhatsApp)';
+  if (whXlsBtn) whXlsBtn.textContent = isTr ? '📊 Depo Excel İndir' : '📊 Download Excel';
 
   const filtered = (allDeliveryBalanceRows || []).filter(r => {
     if (mode === 'CANCELLED') {
@@ -8316,12 +8366,24 @@ function renderDeliveryBalanceTable() {
       if (mode === 'OVERDUE' && !(r.day_balance < 0 && !r.is_delivered)) return false;
       if (mode === 'UNDELIVERED' && r.is_delivered) return false;
     }
+    if (locFilter && locFilter !== 'ALL') {
+      const toks = getRowLocationTokens(r);
+      const hit = toks.some(t => t === locFilter || t.includes(locFilter)) || String(r.status || '').toUpperCase().includes(locFilter);
+      if (!hit) return false;
+    }
     if (q) {
       const hay = `${r.receipt_no} ${r.customer_name} ${r.phone} ${r.items} ${r.sales_staff} ${r.status}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
+
+  const whPendingCount = filtered.filter(r => !r.is_cancelled && !r.is_delivered).length;
+  const whBadge = document.getElementById('db-wh-count-badge');
+  if (whBadge) {
+    const locTxt = locFilter !== 'ALL' ? `${locFilter} · ` : '';
+    whBadge.textContent = isTr ? `${locTxt}${whPendingCount} bekleyen sipariş` : `${locTxt}${whPendingCount} pending orders`;
+  }
 
   const totAmt = filtered.reduce((s, r) => s + (r.total_amount || 0), 0);
   const totPaid = filtered.reduce((s, r) => s + (r.paid_amount || 0), 0);
@@ -8741,6 +8803,72 @@ async function toggleSaleCancelled(saleId, cancel) {
 
 function exportDeliveryBalanceExcel() {
   triggerExcelDownload(`/api/delivery-balance/excel?lang=${currentLang}`);
+}
+
+function getWarehouseCheckQueryParams() {
+  const location = (document.getElementById('db-filter-location')?.value || 'ALL').trim().toUpperCase();
+  const search = (document.getElementById('db-search')?.value || '').trim();
+  const lang = currentLang === 'tr' ? 'tr' : 'en';
+  return { location, search, lang };
+}
+
+function exportWarehouseCheckExcel() {
+  const { location, search, lang } = getWarehouseCheckQueryParams();
+  triggerExcelDownload(`/api/warehouse-check/excel?location=${encodeURIComponent(location)}&search=${encodeURIComponent(search)}&lang=${lang}`);
+}
+
+async function downloadWarehouseCheckPdf() {
+  const { location, search, lang } = getWarehouseCheckQueryParams();
+  const url = `/api/warehouse-check/pdf?location=${encodeURIComponent(location)}&search=${encodeURIComponent(search)}&lang=${lang}`;
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'Depo kontrol PDF hazırlanıyor...' : 'Preparing Warehouse Check PDF...');
+      setProgress(45);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('PDF download failed');
+      const blob = await res.blob();
+      setProgress(90);
+      const cd = res.headers.get('content-disposition') || '';
+      const m = cd.match(/filename="?([^"]+)"?/i);
+      const fileName = m ? m[1] : `Warehouse_Check_${location}.pdf`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      setProgress(100);
+      return { success: true, message: lang === 'tr' ? `İndirildi: ${fileName}` : `Downloaded: ${fileName}` };
+    }, { title: lang === 'tr' ? 'PDF İndiriliyor' : 'Downloading PDF' });
+  } catch (err) {
+    showToast((lang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + err.message, 'error');
+  }
+}
+
+async function copyWarehouseCheckPdf() {
+  const { location, search, lang } = getWarehouseCheckQueryParams();
+  const btn = document.getElementById('btn-wh-copy-pdf');
+  if (btn) btn.disabled = true;
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'Depo PDF panoya kopyalanıyor...' : 'Copying Warehouse PDF...');
+      const res = await fetch('/api/warehouse-check/copy-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location, search, lang })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
+      setProgress(95);
+      const finalData = await tryRemoteLocalClipboardOrDownload(data, false);
+      setProgress(100);
+      return formatCopyPdfResult(finalData);
+    }, getCopyPdfProgressOpts());
+  } catch (err) {
+    showToast((lang === 'tr' ? 'Kopyalama hatası: ' : 'Copy error: ') + err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function printDeliveryBalanceReport() {
@@ -12994,9 +13122,10 @@ function renderSaleBuilderList(recalcTotal = false) {
             <span style="font-weight:700; color:var(--accent-blue); font-size:11px; white-space:nowrap;">×${it.qty}</span>
             ${locBadge}
           </div>
-          <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
             ${priceDisplay}
-            <button type="button" onclick="event.stopPropagation(); removeSaleBuilderItem(${idx})" title="×" style="border:none; background:transparent; color:var(--accent-red); font-weight:800; font-size:15px; cursor:pointer; padding:0 4px; line-height:1;">×</button>
+            <button type="button" onclick="event.stopPropagation(); editSaleBuilderItem(${idx})" title="${currentLang === 'tr' ? 'Ürünü Düzenle' : 'Edit Item'}" style="border:1px solid rgba(59,130,246,0.35); background:${isEditing ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.1)'}; color:#60a5fa; border-radius:5px; font-size:12px; cursor:pointer; padding:2px 6px; line-height:1.2;">✏️</button>
+            <button type="button" onclick="event.stopPropagation(); removeSaleBuilderItem(${idx})" title="${currentLang === 'tr' ? 'Ürünü Sil' : 'Remove Item'}" style="border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.08); color:var(--accent-red); border-radius:5px; font-weight:800; font-size:13px; cursor:pointer; padding:2px 6px; line-height:1.1;">×</button>
           </div>
         </div>
       `;
