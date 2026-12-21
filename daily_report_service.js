@@ -100,24 +100,29 @@ function getDailyReportData(db, reportDate, endDate = null) {
   try {
     balancePayments = db.prepare(`
       SELECT
-        id AS payment_id,
-        sale_id,
-        receipt_no,
+        sp.id AS payment_id,
+        sp.sale_id,
+        sp.receipt_no,
         CASE
-          WHEN UPPER(COALESCE(notes, '')) LIKE '%SALES UPGRADE%' THEN customer_name || ' (SALES UPGRADE)'
-          WHEN UPPER(COALESCE(notes, '')) LIKE '%SALES DOWNGRADE%' THEN customer_name || ' (SALES DOWNGRADE)'
-          WHEN UPPER(COALESCE(notes, '')) LIKE '%ITEM EXCHANGE%' OR UPPER(COALESCE(notes, '')) LIKE '%ITEM CHANGE%' THEN customer_name || ' (ITEM EXCHANGE)'
-          ELSE customer_name || ' (BALANCE PAYMENT)'
+          WHEN UPPER(COALESCE(sp.notes, '')) LIKE '%SALES UPGRADE%' THEN sp.customer_name || ' (SALES UPGRADE)'
+          WHEN UPPER(COALESCE(sp.notes, '')) LIKE '%SALES DOWNGRADE%' THEN sp.customer_name || ' (SALES DOWNGRADE)'
+          WHEN UPPER(COALESCE(sp.notes, '')) LIKE '%ITEM EXCHANGE%' OR UPPER(COALESCE(sp.notes, '')) LIKE '%ITEM CHANGE%' THEN sp.customer_name || ' (ITEM EXCHANGE)'
+          WHEN (
+            COALESCE(s.balance, 0) +
+            COALESCE((SELECT SUM(sp2.amount) FROM sale_payments sp2 WHERE sp2.sale_id = sp.sale_id AND sp2.id > sp.id), 0)
+          ) > 0.5 THEN sp.customer_name || ' (PART PAYMENT)'
+          ELSE sp.customer_name || ' (BALANCE PAYMENT)'
         END AS customer_name,
-        amount AS paid_amount,
-        payment_method,
-        payment_date,
-        notes,
+        sp.amount AS paid_amount,
+        sp.payment_method,
+        sp.payment_date,
+        sp.notes,
         '' AS sales_staff,
         1 AS is_balance_payment
-      FROM sale_payments
-      WHERE length(payment_date) >= 10 AND ${isoSql('payment_date')} >= ? AND ${isoSql('payment_date')} <= ?
-      ORDER BY ${isoSql('payment_date')} ASC, id ASC
+      FROM sale_payments sp
+      LEFT JOIN sales s ON s.id = sp.sale_id
+      WHERE length(sp.payment_date) >= 10 AND ${isoSql('sp.payment_date')} >= ? AND ${isoSql('sp.payment_date')} <= ?
+      ORDER BY ${isoSql('sp.payment_date')} ASC, sp.id ASC
     `).all(startIso, endIso);
   } catch (e) {}
 
@@ -395,12 +400,13 @@ async function generateExcelXlsx(report, lang = 'en') {
       };
     } else if (sale) {
       const fullName = String(sale.customer_name || '');
-      const tagMatch = fullName.match(/^(.*?)(\s*\((SALES UPGRADE|SALES DOWNGRADE|ITEM EXCHANGE|BALANCE PAYMENT)\))$/i);
+      const tagMatch = fullName.match(/^(.*?)(\s*\((SALES UPGRADE|SALES DOWNGRADE|ITEM EXCHANGE|PART PAYMENT|BALANCE PAYMENT)\))$/i);
       if (tagMatch) {
         const tagUpper = tagMatch[3].toUpperCase();
         const tagColor = tagUpper === 'SALES UPGRADE' ? 'FF059669'
           : (tagUpper === 'SALES DOWNGRADE' ? 'FFDC2626'
-          : (tagUpper === 'ITEM EXCHANGE' ? 'FF7C3AED' : 'FF475569'));
+          : (tagUpper === 'ITEM EXCHANGE' ? 'FF7C3AED'
+          : (tagUpper === 'PART PAYMENT' ? 'FFD97706' : 'FF475569')));
         cB.value = {
           richText: [
             { text: tagMatch[1], font: { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } } },

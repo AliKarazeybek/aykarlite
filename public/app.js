@@ -5045,7 +5045,7 @@ async function loadDailyReport() {
               }
             };
             const rawCName = String(c.customer_name || '');
-            const cTagMatch = rawCName.match(/^(.*?)(\s*\((SALES UPGRADE|SALES DOWNGRADE|ITEM EXCHANGE|BALANCE PAYMENT)\))$/i);
+            const cTagMatch = rawCName.match(/^(.*?)(\s*\((SALES UPGRADE|SALES DOWNGRADE|ITEM EXCHANGE|PART PAYMENT|BALANCE PAYMENT)\))$/i);
             const cNameHtml = cTagMatch
               ? `${escapeHtml(cTagMatch[1])} <span style="font-weight:800; color:${
                   cTagMatch[3].toUpperCase() === 'SALES UPGRADE'
@@ -5054,7 +5054,9 @@ async function loadDailyReport() {
                       ? '#f87171'
                       : cTagMatch[3].toUpperCase() === 'ITEM EXCHANGE'
                         ? '#a78bfa'
-                        : '#94a3b8'
+                        : cTagMatch[3].toUpperCase() === 'PART PAYMENT'
+                          ? '#f59e0b'
+                          : '#94a3b8'
                 };">(${escapeHtml(cTagMatch[3].toUpperCase())})</span>`
               : escapeHtml(rawCName);
             tr.innerHTML = `
@@ -6892,43 +6894,53 @@ async function loadExpenses() {
     if (allExpenses.length === 0 && filteredInflows.length === 0) {
       tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:20px;">${currentLang === 'tr' ? 'Seçili filtreye veya arama kriterine uygun masraf kaydı bulunamadı.' : 'No expense records found matching the filter.'}</td></tr>`;
     } else {
-      filteredInflows.forEach(inf => {
+      const toIsoKey = (dStr) => {
+        const m = String(dStr || '').trim().match(/^(\d{2})\.(\d{2})\.(\d{4})/);
+        return m ? `${m[3]}-${m[2]}-${m[1]}` : String(dStr || '');
+      };
+      const combinedRows = [
+        ...filteredInflows.map(inf => ({ kind: 'inflow', dateKey: toIsoKey(inf.date), id: Number(inf.id) || 0, item: inf })),
+        ...allExpenses.map(e => ({ kind: 'expense', dateKey: toIsoKey(e.date), id: Number(e.id) || 0, item: e }))
+      ].sort((a, b) => b.dateKey.localeCompare(a.dateKey) || (b.id - a.id));
+
+      combinedRows.forEach(entry => {
         const tr = document.createElement('tr');
-        tr.style.background = 'rgba(22, 163, 74, 0.06)';
-        const srcDisp = (inf.source === 'Muhasebe / Merkez' && currentLang === 'en')
-          ? 'Accounts / Head Office'
-          : ((inf.source === 'Accounts / Head Office' && currentLang === 'tr') ? 'Muhasebe / Merkez' : (inf.source || ''));
-        const descMain = inf.notes ? `${escapeHtml(inf.notes)} <span style="color:#16a34a; font-size:11px;">(${escapeHtml(srcDisp)})</span>` : escapeHtml(srcDisp);
-        tr.innerHTML = `
-          <td style="font-weight:600; color:var(--text-muted);">${escapeHtml(inf.date)}</td>
-          <td style="font-weight:700; color:var(--text-main);">${descMain}</td>
-          <td style="font-size:11.5px; font-weight:700; color:#16a34a;">${currentLang === 'tr' ? 'KASA GİRİŞİ' : 'CASH INFLOW'}</td>
-          <td style="font-weight:800; color:#16a34a; text-align:right;">+${formatNaira(inf.amount)}</td>
-          <td style="font-size:12px; color:var(--text-muted);">${escapeHtml(srcDisp || '-')}</td>
-          <td style="text-align:center;">
-            <div style="display:flex; gap:6px; justify-content:center;">
-              <button class="btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="openEditPettyInflowModal(${inf.id})" title="${editBtnText}">${editBtnText}</button>
-              <button class="btn-secondary" style="padding:3px 7px; font-size:11px; color:#dc2626; border-color:rgba(220,38,38,0.3);" onclick="deletePettyInflow(${inf.id})" title="${delText}">${delText}</button>
-            </div>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
-      allExpenses.forEach(e => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td style="font-weight:600; color:var(--text-muted);">${escapeHtml(e.date)}</td>
-          <td style="font-weight:600; color:var(--text-main);">${escapeHtml(e.description)}</td>
-          <td style="font-size:12px; color:var(--text-secondary);">${currentLang === 'tr' ? escapeHtml(e.payment_type) : (e.payment_type === 'NAKİT' ? 'CASH' : 'BANK/POS')}</td>
-          <td style="font-weight:700; color:var(--accent-red); text-align:right;">${formatNaira(e.amount)}</td>
-          <td style="font-size:12px;">${escapeHtml(e.staff || 'Müdür')}</td>
-          <td style="text-align:center;">
-            <div style="display:flex; gap:6px; justify-content:center;">
-              <button class="btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="openEditExpenseModal(${e.id})" title="${editBtnText}">${editBtnText}</button>
-              <button class="btn-secondary" style="padding:3px 7px; font-size:11px; color:#dc2626; border-color:rgba(220,38,38,0.3);" onclick="deleteExpense(${e.id})" title="${delText}">${delText}</button>
-            </div>
-          </td>
-        `;
+        if (entry.kind === 'inflow') {
+          const inf = entry.item;
+          tr.style.background = 'rgba(22, 163, 74, 0.06)';
+          const srcDisp = (inf.source === 'Muhasebe / Merkez' && currentLang === 'en')
+            ? 'Accounts / Head Office'
+            : ((inf.source === 'Accounts / Head Office' && currentLang === 'tr') ? 'Muhasebe / Merkez' : (inf.source || ''));
+          const descMain = inf.notes ? `${escapeHtml(inf.notes)} <span style="color:#16a34a; font-size:11px;">(${escapeHtml(srcDisp)})</span>` : escapeHtml(srcDisp);
+          tr.innerHTML = `
+            <td style="font-weight:600; color:var(--text-muted);">${escapeHtml(inf.date)}</td>
+            <td style="font-weight:700; color:var(--text-main);">${descMain}</td>
+            <td style="font-size:11.5px; font-weight:700; color:#16a34a;">${currentLang === 'tr' ? 'KASA GİRİŞİ' : 'CASH INFLOW'}</td>
+            <td style="font-weight:800; color:#16a34a; text-align:right;">+${formatNaira(inf.amount)}</td>
+            <td style="font-size:12px; color:var(--text-muted);">${escapeHtml(srcDisp || '-')}</td>
+            <td style="text-align:center;">
+              <div style="display:flex; gap:6px; justify-content:center;">
+                <button class="btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="openEditPettyInflowModal(${inf.id})" title="${editBtnText}">${editBtnText}</button>
+                <button class="btn-secondary" style="padding:3px 7px; font-size:11px; color:#dc2626; border-color:rgba(220,38,38,0.3);" onclick="deletePettyInflow(${inf.id})" title="${delText}">${delText}</button>
+              </div>
+            </td>
+          `;
+        } else {
+          const e = entry.item;
+          tr.innerHTML = `
+            <td style="font-weight:600; color:var(--text-muted);">${escapeHtml(e.date)}</td>
+            <td style="font-weight:600; color:var(--text-main);">${escapeHtml(e.description)}</td>
+            <td style="font-size:12px; color:var(--text-secondary);">${currentLang === 'tr' ? escapeHtml(e.payment_type) : (e.payment_type === 'NAKİT' ? 'CASH' : 'BANK/POS')}</td>
+            <td style="font-weight:700; color:var(--accent-red); text-align:right;">${formatNaira(e.amount)}</td>
+            <td style="font-size:12px;">${escapeHtml(e.staff || 'Müdür')}</td>
+            <td style="text-align:center;">
+              <div style="display:flex; gap:6px; justify-content:center;">
+                <button class="btn-secondary" style="padding:3px 7px; font-size:11px;" onclick="openEditExpenseModal(${e.id})" title="${editBtnText}">${editBtnText}</button>
+                <button class="btn-secondary" style="padding:3px 7px; font-size:11px; color:#dc2626; border-color:rgba(220,38,38,0.3);" onclick="deleteExpense(${e.id})" title="${delText}">${delText}</button>
+              </div>
+            </td>
+          `;
+        }
         tbody.appendChild(tr);
       });
     }
@@ -7989,6 +8001,8 @@ function openNewComplaintModal() {
   if (delBtn) delBtn.style.display = 'none';
   const expBar = document.getElementById('complaint-form-export-bar');
   if (expBar) expBar.style.display = 'none';
+  const pDateLbl = document.getElementById('lbl-complaint-purchase-date');
+  if (pDateLbl) pDateLbl.textContent = currentLang === 'tr' ? 'Satış Tarihi' : 'Purchase Date';
   openModal('modal-complaint');
 }
 
@@ -8038,6 +8052,8 @@ function openEditComplaintModal(id, presetResolved = false) {
   if (delBtn) delBtn.style.display = 'inline-flex';
   const expBar = document.getElementById('complaint-form-export-bar');
   if (expBar) expBar.style.display = 'inline-flex';
+  const pDateLbl = document.getElementById('lbl-complaint-purchase-date');
+  if (pDateLbl) pDateLbl.textContent = currentLang === 'tr' ? 'Satış Tarihi' : 'Purchase Date';
   openModal('modal-complaint');
 
   if (presetResolved) {

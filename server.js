@@ -3149,6 +3149,7 @@ function buildSingleComplaintFormHtml(c) {
 
   <table class="info-tbl">
     <tr><td class="lbl">CUSTOMER NAME</td><td class="val">${esc(c.customer_name || '')}</td></tr>
+    <tr><td class="lbl">RECEIPT NO</td><td class="val">${esc(c.receipt_no || '')}</td></tr>
     <tr><td class="lbl">PHONE NUMBER</td><td class="val">${esc(c.phone || '')}</td></tr>
     <tr><td class="lbl">PURCHASE DATE</td><td class="val">${esc(c.purchase_date || '')}</td></tr>
     <tr><td class="lbl">DELIVERY DATE</td><td class="val">${esc(delivDate)}</td></tr>
@@ -3272,6 +3273,7 @@ app.get('/api/complaints/:id/form-excel', async (req, res) => {
 
     const infoRows = [
       ['CUSTOMER NAME', c.customer_name || ''],
+      ['RECEIPT NO', c.receipt_no || ''],
       ['PHONE NUMBER', c.phone || ''],
       ['PURCHASE DATE', c.purchase_date || ''],
       ['DELIVERY DATE', delivDate],
@@ -3293,7 +3295,7 @@ app.get('/api/complaints/:id/form-excel', async (req, res) => {
       ws.getRow(rNum).height = 19;
     });
 
-    const hdr = ws.getRow(11);
+    const hdr = ws.getRow(12);
     ['SN', 'ITEM(S)', 'PCS', 'DESCRIPTION', 'IMAGE'].forEach((t, i) => {
       const cell = hdr.getCell(i + 1);
       cell.value = t;
@@ -3304,7 +3306,7 @@ app.get('/api/complaints/:id/form-excel', async (req, res) => {
     });
     hdr.height = 20;
 
-    const itemRow = ws.getRow(12);
+    const itemRow = ws.getRow(13);
     const imgText = String(c.image_data || '') === 'VIDEO_ATTACHED' ? 'Video attached' : '';
     [1, c.item_name || '', qty, descMain, imgText].forEach((v, i) => {
       const cell = itemRow.getCell(i + 1);
@@ -3314,27 +3316,27 @@ app.get('/api/complaints/:id/form-excel', async (req, res) => {
     });
     itemRow.height = 110;
 
-    ws.mergeCells('A14:B14');
-    ws.getCell('A14').value = `Under Warranty  [${!isOutWarranty ? ' X ' : '   '}]`;
-    ws.getCell('A14').font = { bold: true, size: 11 };
-    ws.mergeCells('D14:E14');
-    ws.getCell('D14').value = `Out of Warranty  [${isOutWarranty ? ' X ' : '   '}]`;
-    ws.getCell('D14').font = { bold: true, size: 11 };
+    ws.mergeCells('A15:B15');
+    ws.getCell('A15').value = `Under Warranty  [${!isOutWarranty ? ' X ' : '   '}]`;
+    ws.getCell('A15').font = { bold: true, size: 11 };
+    ws.mergeCells('D15:E15');
+    ws.getCell('D15').value = `Out of Warranty  [${isOutWarranty ? ' X ' : '   '}]`;
+    ws.getCell('D15').font = { bold: true, size: 11 };
 
-    ws.mergeCells('A16:E17');
-    ws.getCell('A16').value = `Note: ${c.note || ''}`;
-    ws.getCell('A16').alignment = { vertical: 'top', wrapText: true };
-    ws.getCell('A16').font = { size: 10.5 };
+    ws.mergeCells('A17:E18');
+    ws.getCell('A17').value = `Note: ${c.note || ''}`;
+    ws.getCell('A17').alignment = { vertical: 'top', wrapText: true };
+    ws.getCell('A17').font = { size: 10.5 };
 
-    ws.mergeCells('A20:B20');
-    ws.getCell('A20').value = "CUSTOMER'S SIGNATURE";
-    ws.getCell('A20').border = { top: { style: 'thin' } };
-    ws.getCell('A20').font = { bold: true, size: 10 };
+    ws.mergeCells('A21:B21');
+    ws.getCell('A21').value = "CUSTOMER'S SIGNATURE";
+    ws.getCell('A21').border = { top: { style: 'thin' } };
+    ws.getCell('A21').font = { bold: true, size: 10 };
 
-    ws.mergeCells('D20:E20');
-    ws.getCell('D20').value = "MANAGER'S SIGNATURE";
-    ws.getCell('D20').border = { top: { style: 'thin' } };
-    ws.getCell('D20').font = { bold: true, size: 10 };
+    ws.mergeCells('D21:E21');
+    ws.getCell('D21').value = "MANAGER'S SIGNATURE";
+    ws.getCell('D21').border = { top: { style: 'thin' } };
+    ws.getCell('D21').font = { bold: true, size: 10 };
 
     const safeCust = String(c.customer_name || 'CUSTOMER').replace(/[^a-zA-Z0-9_-]+/g, '_');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

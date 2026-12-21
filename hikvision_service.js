@@ -628,16 +628,28 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
       }
     }
 
+    const weekTotalDays = new Map();
+    const weekFirstDayInMins = new Map();
     for (const item of firstPunchByEmpDay.values()) {
       const dow = new Date(`${item.dStr}T12:00:00`).getDay();
       if (dow === 0) continue; // Sunday uses sunStartMins
       const inM = parseTimeToMins(String(item.punchTime || '').slice(11, 16));
-      if (inM !== null && inM >= 570 && inM <= 630) { // 09:30 - 10:30
-        const wk = getIsoWeekKey(item.dStr);
-        const k = `${item.emp.key}|${wk}`;
+      if (inM === null) continue;
+      const wk = getIsoWeekKey(item.dStr);
+      const k = `${item.emp.key}|${wk}`;
+      weekTotalDays.set(k, (weekTotalDays.get(k) || 0) + 1);
+      if (!weekFirstDayInMins.has(k)) weekFirstDayInMins.set(k, inM);
+      if (inM >= 570 && inM <= 630) { // 09:30 - 10:30
         const cnt = (weekCounts.get(k) || 0) + 1;
         weekCounts.set(k, cnt);
         if (cnt >= 2) lateShiftWeeks.add(k);
+      }
+    }
+    // Single-day week (e.g. Monday morning): if only 1 workday logged so far and arrival is 09:40-10:15, treat as 10:00 shift until next workday proves otherwise
+    for (const [k, total] of weekTotalDays.entries()) {
+      if (total === 1 && !lateShiftWeeks.has(k)) {
+        const m = weekFirstDayInMins.get(k);
+        if (m >= 580 && m <= 615) lateShiftWeeks.add(k);
       }
     }
   }
