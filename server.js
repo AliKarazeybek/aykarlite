@@ -2987,13 +2987,21 @@ app.get('/api/complaints', (req, res) => {
 
 app.post('/api/complaints', (req, res) => {
   try {
-    const { customer_name, phone, purchase_date, receipt_no, item_name, complaint, status, description, resolution_note, resolved_date } = req.body;
+    const {
+      customer_name, phone, purchase_date, receipt_no, item_name, complaint, status,
+      description, resolution_note, resolved_date,
+      delivery_date, complain_date, pickup_date, address, qty, warranty_status, note, image_data
+    } = req.body;
     if (!customer_name || !complaint) {
       return res.status(400).json({ error: 'Customer name and defect/issue are required.' });
     }
     const info = db.prepare(`
-      INSERT INTO complaints (customer_name, phone, purchase_date, receipt_no, item_name, complaint, status, description, resolution_note, resolved_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO complaints (
+        customer_name, phone, purchase_date, receipt_no, item_name, complaint, status,
+        description, resolution_note, resolved_date,
+        delivery_date, complain_date, pickup_date, address, qty, warranty_status, note, image_data
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       customer_name.trim(),
       (phone || '').trim(),
@@ -3004,7 +3012,15 @@ app.post('/api/complaints', (req, res) => {
       (status || 'PENDING').trim(),
       (description || '').trim(),
       (resolution_note || '').trim(),
-      (resolved_date || '').trim()
+      (resolved_date || '').trim(),
+      (delivery_date || '').trim(),
+      (complain_date || '').trim(),
+      (pickup_date || '').trim(),
+      (address || '').trim(),
+      Math.max(1, parseInt(qty, 10) || 1),
+      (warranty_status || 'UNDER_WARRANTY').trim(),
+      (note || '').trim(),
+      String(image_data || '').trim()
     );
     const created = db.prepare('SELECT * FROM complaints WHERE id = ?').get(info.lastInsertRowid);
     broadcast('COMPLAINT_CREATED', created);
@@ -3021,22 +3037,17 @@ app.put('/api/complaints/:id', (req, res) => {
     if (!existing) return res.status(404).json({ error: 'Complaint record not found' });
 
     const {
-      customer_name,
-      phone,
-      purchase_date,
-      receipt_no,
-      item_name,
-      complaint,
-      status,
-      description,
-      resolution_note,
-      resolved_date
+      customer_name, phone, purchase_date, receipt_no, item_name, complaint, status,
+      description, resolution_note, resolved_date,
+      delivery_date, complain_date, pickup_date, address, qty, warranty_status, note, image_data
     } = req.body;
 
     db.prepare(`
       UPDATE complaints
       SET customer_name = ?, phone = ?, purchase_date = ?, receipt_no = ?, item_name = ?,
-          complaint = ?, status = ?, description = ?, resolution_note = ?, resolved_date = ?
+          complaint = ?, status = ?, description = ?, resolution_note = ?, resolved_date = ?,
+          delivery_date = ?, complain_date = ?, pickup_date = ?, address = ?, qty = ?,
+          warranty_status = ?, note = ?, image_data = ?
       WHERE id = ?
     `).run(
       customer_name !== undefined ? customer_name.trim() : existing.customer_name,
@@ -3049,6 +3060,14 @@ app.put('/api/complaints/:id', (req, res) => {
       description !== undefined ? description.trim() : (existing.description || ''),
       resolution_note !== undefined ? resolution_note.trim() : (existing.resolution_note || ''),
       resolved_date !== undefined ? resolved_date.trim() : (existing.resolved_date || ''),
+      delivery_date !== undefined ? String(delivery_date).trim() : (existing.delivery_date || ''),
+      complain_date !== undefined ? String(complain_date).trim() : (existing.complain_date || ''),
+      pickup_date !== undefined ? String(pickup_date).trim() : (existing.pickup_date || ''),
+      address !== undefined ? String(address).trim() : (existing.address || ''),
+      qty !== undefined ? Math.max(1, parseInt(qty, 10) || 1) : (parseInt(existing.qty, 10) || 1),
+      warranty_status !== undefined ? String(warranty_status).trim() : (existing.warranty_status || 'UNDER_WARRANTY'),
+      note !== undefined ? String(note).trim() : (existing.note || ''),
+      image_data !== undefined ? String(image_data).trim() : (existing.image_data || ''),
       id
     );
     const updated = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
@@ -3056,6 +3075,274 @@ app.put('/api/complaints/:id', (req, res) => {
     res.json(updated);
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// Single Customer Official Complaint Form (PDF / Copy WhatsApp / Excel)
+function buildSingleComplaintFormHtml(c) {
+  const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const storeName = getStoreNameSafe();
+  let logoData = '';
+  try {
+    const lr = db.prepare("SELECT value FROM settings WHERE key IN ('store_logo', 'logo') AND TRIM(COALESCE(value, '')) != '' LIMIT 1").get();
+    if (lr && lr.value) logoData = String(lr.value).trim();
+  } catch (_) {}
+
+  // Auto-fill delivery_date from deliveries table if empty and receipt_no exists
+  let delivDate = String(c.delivery_date || '').trim();
+  if (!delivDate && c.receipt_no) {
+    try {
+      const d = db.prepare('SELECT delivery_date FROM deliveries WHERE UPPER(TRIM(receipt_no)) = UPPER(TRIM(?)) ORDER BY id DESC LIMIT 1').get(c.receipt_no);
+      if (d && d.delivery_date) delivDate = String(d.delivery_date).trim();
+    } catch (_) {}
+  }
+
+  const complainDate = String(c.complain_date || '').trim() || (c.created_at ? String(c.created_at).slice(0, 10).split('-').reverse().join('/') : '');
+  const qty = Math.max(1, parseInt(c.qty, 10) || 1);
+  const warrantyUp = String(c.warranty_status || 'UNDER_WARRANTY').toUpperCase();
+  const isOutWarranty = warrantyUp.includes('OUT');
+  const descMain = [String(c.complaint || '').trim(), String(c.description || '').trim()]
+    .filter((v, i, arr) => v && v !== 'Servis kaydı inceleniyor' && v !== 'Service record under review' && arr.indexOf(v) === i)
+    .join(' — ');
+  const formNote = String(c.note || '').trim();
+  const imgVal = String(c.image_data || '').trim();
+  let imageCellHtml = '';
+  if (imgVal === 'VIDEO_ATTACHED') {
+    imageCellHtml = `<div style="transform: rotate(-28deg); font-size: 13px; font-weight: 600; color: #111827; text-align: center;">Video attached</div>`;
+  } else if (/^data:image\//i.test(imgVal)) {
+    imageCellHtml = `<img src="${imgVal}" style="max-width: 100%; max-height: 185px; object-fit: contain; display: block; margin: 0 auto;" />`;
+  }
+
+  const logoHtml = logoData && /^data:image\//i.test(logoData)
+    ? `<img src="${logoData}" style="max-height: 54px; max-width: 180px; object-fit: contain; display: block; margin: 0 auto 6px;" />`
+    : `<div style="display: inline-block; background: #111827; color: #ffffff; padding: 7px 18px; font-weight: 800; font-size: 16px; letter-spacing: 1.5px; margin-bottom: 6px;">${esc(storeName.toUpperCase())}</div>`;
+
+  return `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(c.customer_name)} COMPLAINT FORM</title>
+  <style>
+    @page { size: A4 portrait; margin: 14mm 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: Calibri, 'Segoe UI', Arial, sans-serif; color: #111827; margin: 0; font-size: 11px; }
+    .header { text-align: center; margin-bottom: 14px; }
+    .form-title { font-size: 14px; font-weight: 800; text-decoration: underline; letter-spacing: 0.4px; margin-top: 2px; }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    .info-tbl td { border: 1px solid #111827; padding: 5px 8px; font-size: 10.5px; }
+    .info-tbl td.lbl { width: 28%; font-weight: 700; text-transform: uppercase; }
+    .info-tbl td.val { width: 72%; }
+    .items-tbl { margin-top: -1px; }
+    .items-tbl th { background: #000000; color: #ffffff; font-size: 10.5px; font-weight: 800; padding: 6px 6px; border: 1px solid #111827; text-align: center; }
+    .items-tbl td { border: 1px solid #111827; padding: 10px 7px; vertical-align: middle; font-size: 10.5px; }
+    .items-row td { height: 210px; }
+    .items-blank td { height: 26px; }
+    .warranty-row { display: flex; align-items: center; gap: 70px; margin-top: 14px; font-size: 12px; font-weight: 600; }
+    .w-item { display: inline-flex; align-items: center; gap: 8px; }
+    .w-box { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 1.5px solid #111827; font-size: 14px; font-weight: 800; line-height: 1; }
+    .note-box { margin-top: 12px; font-size: 11.5px; line-height: 1.45; min-height: 50px; }
+    .divider { border: none; border-top: 1px solid #374151; margin: 44px 0 44px; }
+    .sigs { display: flex; justify-content: space-between; align-items: flex-end; margin-top: 16px; padding: 0 8px; }
+    .sig-col { width: 38%; text-align: left; }
+    .sig-line { border-top: 1px solid #111827; padding-top: 5px; font-size: 10.5px; font-weight: 700; }
+  </style></head><body>
+  <div class="header">
+    ${logoHtml}
+    <div class="form-title">CUSTOMER COMPLAINT FORM</div>
+  </div>
+
+  <table class="info-tbl">
+    <tr><td class="lbl">CUSTOMER NAME</td><td class="val">${esc(c.customer_name || '')}</td></tr>
+    <tr><td class="lbl">PHONE NUMBER</td><td class="val">${esc(c.phone || '')}</td></tr>
+    <tr><td class="lbl">PURCHASE DATE</td><td class="val">${esc(c.purchase_date || '')}</td></tr>
+    <tr><td class="lbl">DELIVERY DATE</td><td class="val">${esc(delivDate)}</td></tr>
+    <tr><td class="lbl">COMPLAIN DATE</td><td class="val">${esc(complainDate)}</td></tr>
+    <tr><td class="lbl">PICKUP DATE</td><td class="val">${esc(c.pickup_date || '')}</td></tr>
+    <tr><td class="lbl">ADDRESS:</td><td class="val">${esc(c.address || '')}</td></tr>
+  </table>
+
+  <table class="items-tbl">
+    <thead>
+      <tr>
+        <th style="width: 7%;">SN</th>
+        <th style="width: 21%;">ITEM(S)</th>
+        <th style="width: 8%;">PCS</th>
+        <th style="width: 28%;">DESCRIPTION</th>
+        <th style="width: 36%;">IMAGE</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr class="items-row">
+        <td style="text-align: center; font-weight: 700;">1</td>
+        <td style="font-weight: 600;">${esc(c.item_name || '')}</td>
+        <td style="text-align: center; font-weight: 600;">${qty}</td>
+        <td style="line-height: 1.4;">${esc(descMain)}</td>
+        <td style="text-align: center;">${imageCellHtml}</td>
+      </tr>
+      <tr class="items-blank"><td></td><td></td><td></td><td></td><td></td></tr>
+    </tbody>
+  </table>
+
+  <div class="warranty-row">
+    <div class="w-item"><span>Under Warranty</span><span class="w-box">${!isOutWarranty ? 'X' : ''}</span></div>
+    <div class="w-item"><span>Out of Warranty</span><span class="w-box">${isOutWarranty ? 'X' : ''}</span></div>
+  </div>
+
+  <div class="note-box">
+    <strong>Note:</strong> ${esc(formNote)}
+  </div>
+
+  <hr class="divider" />
+
+  <div class="sigs">
+    <div class="sig-col"><div class="sig-line">CUSTOMER'S SIGNATURE</div></div>
+    <div class="sig-col"><div class="sig-line">MANAGER'S SIGNATURE</div></div>
+  </div>
+  </body></html>`;
+}
+
+app.get('/api/complaints/:id/form-pdf', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const c = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
+    if (!c) return res.status(404).json({ error: 'Complaint not found' });
+    const html = buildSingleComplaintFormHtml(c);
+    const safeCust = String(c.customer_name || 'CUSTOMER').replace(/[^a-zA-Z0-9_-]+/g, ' ').trim();
+    const fileName = `${safeCust} COMPLAIN.pdf`;
+    const { pdfPath } = pdfClipboardService.renderHtmlToPdfFile(html, fileName);
+    res.download(pdfPath, fileName);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/complaints/:id/copy-form-pdf', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const c = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
+    if (!c) return res.status(404).json({ error: 'Complaint not found' });
+    const html = buildSingleComplaintFormHtml(c);
+    const safeCust = String(c.customer_name || 'CUSTOMER').replace(/[^a-zA-Z0-9_-]+/g, ' ').trim();
+    const targetName = `${safeCust} COMPLAIN.pdf`;
+    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
+    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    res.json({
+      success: true,
+      fileName,
+      copiedToClipboard,
+      downloadUrl: `/api/complaints/${id}/form-pdf`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/complaints/:id/form-excel', async (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const c = db.prepare('SELECT * FROM complaints WHERE id = ?').get(id);
+    if (!c) return res.status(404).json({ error: 'Complaint not found' });
+    const storeName = getStoreNameSafe().toUpperCase();
+    let delivDate = String(c.delivery_date || '').trim();
+    if (!delivDate && c.receipt_no) {
+      const d = db.prepare('SELECT delivery_date FROM deliveries WHERE UPPER(TRIM(receipt_no)) = UPPER(TRIM(?)) ORDER BY id DESC LIMIT 1').get(c.receipt_no);
+      if (d && d.delivery_date) delivDate = String(d.delivery_date).trim();
+    }
+    const complainDate = String(c.complain_date || '').trim() || (c.created_at ? String(c.created_at).slice(0, 10).split('-').reverse().join('/') : '');
+    const qty = Math.max(1, parseInt(c.qty, 10) || 1);
+    const isOutWarranty = String(c.warranty_status || 'UNDER_WARRANTY').toUpperCase().includes('OUT');
+    const descMain = [String(c.complaint || '').trim(), String(c.description || '').trim()]
+      .filter((v, i, arr) => v && v !== 'Servis kaydı inceleniyor' && v !== 'Service record under review' && arr.indexOf(v) === i)
+      .join(' — ');
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Complaint Form', {
+      pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1 }
+    });
+    ws.columns = [{ width: 8 }, { width: 22 }, { width: 8 }, { width: 28 }, { width: 26 }];
+    const thin = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+
+    ws.mergeCells('A1:E1');
+    ws.getCell('A1').value = storeName;
+    ws.getCell('A1').font = { bold: true, size: 15 };
+    ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
+    ws.getRow(1).height = 26;
+
+    ws.mergeCells('A2:E2');
+    ws.getCell('A2').value = 'CUSTOMER COMPLAINT FORM';
+    ws.getCell('A2').font = { bold: true, size: 12, underline: true };
+    ws.getCell('A2').alignment = { horizontal: 'center', vertical: 'middle' };
+    ws.getRow(2).height = 22;
+
+    const infoRows = [
+      ['CUSTOMER NAME', c.customer_name || ''],
+      ['PHONE NUMBER', c.phone || ''],
+      ['PURCHASE DATE', c.purchase_date || ''],
+      ['DELIVERY DATE', delivDate],
+      ['COMPLAIN DATE', complainDate],
+      ['PICKUP DATE', c.pickup_date || ''],
+      ['ADDRESS:', c.address || '']
+    ];
+    infoRows.forEach(([lbl, val], idx) => {
+      const rNum = 4 + idx;
+      ws.mergeCells(`A${rNum}:B${rNum}`);
+      ws.mergeCells(`C${rNum}:E${rNum}`);
+      const c1 = ws.getCell(`A${rNum}`);
+      const c2 = ws.getCell(`C${rNum}`);
+      c1.value = lbl; c1.font = { bold: true, size: 10 }; c1.border = thin;
+      c2.value = val; c2.font = { size: 10 }; c2.border = thin;
+      ws.getCell(`B${rNum}`).border = thin;
+      ws.getCell(`D${rNum}`).border = thin;
+      ws.getCell(`E${rNum}`).border = thin;
+      ws.getRow(rNum).height = 19;
+    });
+
+    const hdr = ws.getRow(11);
+    ['SN', 'ITEM(S)', 'PCS', 'DESCRIPTION', 'IMAGE'].forEach((t, i) => {
+      const cell = hdr.getCell(i + 1);
+      cell.value = t;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF000000' } };
+      cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = thin;
+    });
+    hdr.height = 20;
+
+    const itemRow = ws.getRow(12);
+    const imgText = String(c.image_data || '') === 'VIDEO_ATTACHED' ? 'Video attached' : '';
+    [1, c.item_name || '', qty, descMain, imgText].forEach((v, i) => {
+      const cell = itemRow.getCell(i + 1);
+      cell.value = v;
+      cell.alignment = { horizontal: (i === 0 || i === 2 || i === 4) ? 'center' : 'left', vertical: 'middle', wrapText: true };
+      cell.border = thin;
+    });
+    itemRow.height = 110;
+
+    ws.mergeCells('A14:B14');
+    ws.getCell('A14').value = `Under Warranty  [${!isOutWarranty ? ' X ' : '   '}]`;
+    ws.getCell('A14').font = { bold: true, size: 11 };
+    ws.mergeCells('D14:E14');
+    ws.getCell('D14').value = `Out of Warranty  [${isOutWarranty ? ' X ' : '   '}]`;
+    ws.getCell('D14').font = { bold: true, size: 11 };
+
+    ws.mergeCells('A16:E17');
+    ws.getCell('A16').value = `Note: ${c.note || ''}`;
+    ws.getCell('A16').alignment = { vertical: 'top', wrapText: true };
+    ws.getCell('A16').font = { size: 10.5 };
+
+    ws.mergeCells('A20:B20');
+    ws.getCell('A20').value = "CUSTOMER'S SIGNATURE";
+    ws.getCell('A20').border = { top: { style: 'thin' } };
+    ws.getCell('A20').font = { bold: true, size: 10 };
+
+    ws.mergeCells('D20:E20');
+    ws.getCell('D20').value = "MANAGER'S SIGNATURE";
+    ws.getCell('D20').border = { top: { style: 'thin' } };
+    ws.getCell('D20').font = { bold: true, size: 10 };
+
+    const safeCust = String(c.customer_name || 'CUSTOMER').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeCust}_COMPLAIN.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 

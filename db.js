@@ -521,6 +521,21 @@ function initDatabase() {
   if (!compCols.includes('resolved_date')) {
     try { db.exec('ALTER TABLE complaints ADD COLUMN resolved_date TEXT'); } catch (e) {}
   }
+  const extraCompCols = [
+    ["delivery_date", "TEXT DEFAULT ''"],
+    ["complain_date", "TEXT DEFAULT ''"],
+    ["pickup_date", "TEXT DEFAULT ''"],
+    ["address", "TEXT DEFAULT ''"],
+    ["qty", "INTEGER DEFAULT 1"],
+    ["warranty_status", "TEXT DEFAULT 'UNDER_WARRANTY'"],
+    ["note", "TEXT DEFAULT ''"],
+    ["image_data", "TEXT DEFAULT ''"]
+  ];
+  for (const [colName, colDef] of extraCompCols) {
+    if (!compCols.includes(colName)) {
+      try { db.exec(`ALTER TABLE complaints ADD COLUMN ${colName} ${colDef}`); } catch (e) {}
+    }
+  }
 
   // Safe migrations for staff table
   const staffCols = db.prepare('PRAGMA table_info(staff)').all().map(c => c.name);

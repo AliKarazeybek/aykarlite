@@ -65,13 +65,23 @@ class InstallForm : Form {
       label.Text = "Kurulum tamam.";
       Application.DoEvents();
       if (launch) {
-        string node = Path.Combine(target, "runtime", "node.exe");
-        Process.Start(new ProcessStartInfo {
-          FileName = node,
-          Arguments = "launch-app.js",
-          WorkingDirectory = target,
-          UseShellExecute = false
-        });
+        string electronExe = Path.Combine(target, "node_modules", "electron", "dist", "electron.exe");
+        if (File.Exists(electronExe)) {
+          Process.Start(new ProcessStartInfo {
+            FileName = electronExe,
+            Arguments = "\"" + target + "\"",
+            WorkingDirectory = target,
+            UseShellExecute = false
+          });
+        } else {
+          string node = Path.Combine(target, "runtime", "node.exe");
+          Process.Start(new ProcessStartInfo {
+            FileName = node,
+            Arguments = "launch-app.js",
+            WorkingDirectory = target,
+            UseShellExecute = false
+          });
+        }
       }
       Close();
     } catch (Exception ex) {
@@ -128,7 +138,7 @@ class InstallForm : Form {
 
   static bool KeepExisting(string name) {
     string lower = name.ToLowerInvariant();
-    return lower == "aykarlite.db" || lower == "turco_store.db" || lower.EndsWith(".db-wal") || lower.EndsWith(".db-shm") || lower.EndsWith(".bak");
+    return lower == "aykarlite.db" || lower == "turco_store.db" || lower == "remote_url.txt" || lower.EndsWith(".db-wal") || lower.EndsWith(".db-shm") || lower.EndsWith(".bak");
   }
 
   static void CopyTree(string src, string dest) {
@@ -149,11 +159,13 @@ class InstallForm : Form {
   static void StopRunning(string target) {
     try {
       string marker = target.ToLowerInvariant();
-      foreach (Process process in Process.GetProcessesByName("node")) {
-        try {
-          string cmd = process.MainModule != null ? process.MainModule.FileName : "";
-          if (cmd != null && cmd.ToLowerInvariant().Contains(marker)) process.Kill();
-        } catch { }
+      foreach (string procName in new[] { "node", "electron" }) {
+        foreach (Process process in Process.GetProcessesByName(procName)) {
+          try {
+            string cmd = process.MainModule != null ? process.MainModule.FileName : "";
+            if (cmd != null && cmd.ToLowerInvariant().Contains(marker)) process.Kill();
+          } catch { }
+        }
       }
     } catch { }
   }
@@ -175,12 +187,17 @@ class InstallForm : Form {
 
   static void CreateShortcuts(string target) {
     string node = Path.Combine(target, "runtime", "node.exe");
+    string electronExe = Path.Combine(target, "node_modules", "electron", "dist", "electron.exe");
     string icon = IconPath(target);
     Type shellType = Type.GetTypeFromProgID("WScript.Shell");
     dynamic shell = Activator.CreateInstance(shellType);
     string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
     string startup = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
-    SaveShortcut(shell, Path.Combine(desktop, "AykarLite.lnk"), node, "launch-app.js", target, icon, "AykarLite");
+    if (File.Exists(electronExe)) {
+      SaveShortcut(shell, Path.Combine(desktop, "AykarLite.lnk"), electronExe, "\"" + target + "\"", target, icon, "AykarLite");
+    } else {
+      SaveShortcut(shell, Path.Combine(desktop, "AykarLite.lnk"), node, "launch-app.js", target, icon, "AykarLite");
+    }
     SaveShortcut(shell, Path.Combine(startup, "AykarLite_Server.lnk"), node, "\"" + Path.Combine(target, "server.js") + "\"", target, icon, "AykarLite");
   }
 

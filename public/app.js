@@ -7797,7 +7797,7 @@ async function loadComplaints() {
         <td style="white-space:nowrap;">${escapeHtml(c.purchase_date || '-')}</td>
         <td>
           <div class="customer-cell">
-            <span class="customer-title">${escapeHtml(c.customer_name)}</span>
+            <span class="customer-title" onclick="openEditComplaintModal(${c.id}, false)" style="cursor:pointer;" title="${currentLang === 'tr' ? 'Detay & Müşteri Formu PDF/Excel' : 'Details & Customer Complaint Form PDF/Excel'}">${escapeHtml(c.customer_name)}</span>
             <span class="customer-sub"><span style="color:var(--accent-gold);">📞</span> <span class="phone-val">${escapeHtml(c.phone || '-')}</span></span>
           </div>
         </td>
@@ -7900,13 +7900,86 @@ function lookupComplaintSaleAuto(sourceField) {
   }, 220);
 }
 
+function renderComplaintImagePreview(val) {
+  const prev = document.getElementById('complaint-image-preview');
+  const clrBtn = document.getElementById('btn-clear-complaint-img');
+  const vidCb = document.getElementById('complaint-video-attached');
+  const hidden = document.getElementById('complaint-image-data');
+  if (hidden) hidden.value = val || '';
+  if (vidCb) vidCb.checked = val === 'VIDEO_ATTACHED';
+  if (!prev) return;
+  if (val && /^data:image\//i.test(val)) {
+    prev.style.display = 'block';
+    prev.innerHTML = `<img src="${val}" style="max-height:76px; max-width:140px; border-radius:6px; border:1px solid var(--border-color); object-fit:contain;" />`;
+    if (clrBtn) clrBtn.style.display = 'inline-flex';
+  } else if (val === 'VIDEO_ATTACHED') {
+    prev.style.display = 'block';
+    prev.innerHTML = `<span style="font-size:11px; color:#60a5fa; font-weight:700;">🎬 Video attached (shown on PDF)</span>`;
+    if (clrBtn) clrBtn.style.display = 'inline-flex';
+  } else {
+    prev.style.display = 'none';
+    prev.innerHTML = '';
+    if (clrBtn) clrBtn.style.display = 'none';
+  }
+}
+
+function handleComplaintImageSelect(e) {
+  const file = e.target && e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 900;
+      let w = img.width, h = img.height;
+      if (w > maxDim || h > maxDim) {
+        const ratio = Math.min(maxDim / w, maxDim / h);
+        w = Math.round(w * ratio);
+        h = Math.round(h * ratio);
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+      renderComplaintImagePreview(dataUrl);
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+function toggleComplaintVideoAttached() {
+  const cb = document.getElementById('complaint-video-attached');
+  if (cb && cb.checked) {
+    renderComplaintImagePreview('VIDEO_ATTACHED');
+  } else {
+    renderComplaintImagePreview('');
+  }
+}
+
+function clearComplaintImage() {
+  const fileEl = document.getElementById('complaint-image-file');
+  if (fileEl) fileEl.value = '';
+  renderComplaintImagePreview('');
+}
+
 function openNewComplaintModal() {
   const form = document.getElementById('form-complaint');
   if (form) form.reset();
   const sugBox = document.getElementById('complaint-sale-suggestions');
   if (sugBox) { sugBox.style.display = 'none'; sugBox.innerHTML = ''; }
+  const todayStr = typeof getTodayDateStr === 'function' ? getTodayDateStr() : '';
   document.getElementById('complaint-id').value = '';
-  document.getElementById('complaint-date').value = typeof getTodayDateStr === 'function' ? getTodayDateStr() : '';
+  document.getElementById('complaint-date').value = todayStr;
+  const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  setV('complaint-delivery-date', '');
+  setV('complaint-complain-date', todayStr);
+  setV('complaint-pickup-date', '');
+  setV('complaint-address', '');
+  setV('complaint-qty', 1);
+  setV('complaint-warranty', 'UNDER_WARRANTY');
+  setV('complaint-note', '');
+  renderComplaintImagePreview('');
   document.getElementById('complaint-status').value = 'PENDING';
   document.getElementById('complaint-resolved-date').value = '';
   document.getElementById('complaint-resolution-note').value = '';
@@ -7914,12 +7987,15 @@ function openNewComplaintModal() {
   if (titleEl) titleEl.textContent = currentLang === 'tr' ? '🛠️ Yeni Şikayet / Servis Kaydı' : '🛠️ Log New Complaint / Service';
   const delBtn = document.getElementById('btn-delete-complaint');
   if (delBtn) delBtn.style.display = 'none';
+  const expBar = document.getElementById('complaint-form-export-bar');
+  if (expBar) expBar.style.display = 'none';
   openModal('modal-complaint');
 }
 
 function openEditComplaintModal(id, presetResolved = false) {
   const c = allComplaints.find(x => x.id === id);
   if (!c) return;
+  const setV = (elId, v) => { const el = document.getElementById(elId); if (el) el.value = v; };
   document.getElementById('complaint-id').value = c.id;
   document.getElementById('complaint-date').value = c.purchase_date || '';
   document.getElementById('complaint-receipt').value = c.receipt_no || '';
@@ -7930,6 +8006,14 @@ function openEditComplaintModal(id, presetResolved = false) {
   document.getElementById('complaint-description').value = (currentLang === 'en' && c.description === 'Servis kaydı inceleniyor')
     ? 'Service record under review'
     : (c.description || '');
+  setV('complaint-delivery-date', c.delivery_date || '');
+  setV('complaint-complain-date', c.complain_date || (c.created_at ? String(c.created_at).slice(0, 10).split('-').reverse().join('.') : ''));
+  setV('complaint-pickup-date', c.pickup_date || '');
+  setV('complaint-address', c.address || '');
+  setV('complaint-qty', Math.max(1, parseInt(c.qty, 10) || 1));
+  setV('complaint-warranty', c.warranty_status || 'UNDER_WARRANTY');
+  setV('complaint-note', c.note || '');
+  renderComplaintImagePreview(c.image_data || '');
 
   const cStat = (c.status || '').toUpperCase();
   let normalizedStatus = 'PENDING';
@@ -7952,6 +8036,8 @@ function openEditComplaintModal(id, presetResolved = false) {
   }
   const delBtn = document.getElementById('btn-delete-complaint');
   if (delBtn) delBtn.style.display = 'inline-flex';
+  const expBar = document.getElementById('complaint-form-export-bar');
+  if (expBar) expBar.style.display = 'inline-flex';
   openModal('modal-complaint');
 
   if (presetResolved) {
@@ -7960,6 +8046,65 @@ function openEditComplaintModal(id, presetResolved = false) {
       if (noteEl) noteEl.focus();
     }, 100);
   }
+}
+
+async function downloadComplaintFormPdf() {
+  const id = document.getElementById('complaint-id')?.value;
+  if (!id) return;
+  const lang = currentLang === 'tr' ? 'tr' : 'en';
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'Müşteri şikayet formu PDF hazırlanıyor...' : 'Preparing Customer Complaint Form PDF...');
+      setProgress(45);
+      const res = await fetch(`/api/complaints/${id}/form-pdf`);
+      if (!res.ok) throw new Error('PDF download failed');
+      const blob = await res.blob();
+      setProgress(90);
+      const cd = res.headers.get('content-disposition') || '';
+      const m = cd.match(/filename="?([^"]+)"?/i);
+      const fileName = m ? m[1] : `Complaint_Form_${id}.pdf`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      setProgress(100);
+      return { success: true, message: lang === 'tr' ? `İndirildi: ${fileName}` : `Downloaded: ${fileName}` };
+    }, { title: lang === 'tr' ? 'PDF İndiriliyor' : 'Downloading PDF' });
+  } catch (err) {
+    showToast((lang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + err.message, 'error');
+  }
+}
+
+async function copyComplaintFormPdf() {
+  const id = document.getElementById('complaint-id')?.value;
+  if (!id) return;
+  const lang = currentLang === 'tr' ? 'tr' : 'en';
+  const btn = document.getElementById('btn-complaint-copy-pdf');
+  if (btn) btn.disabled = true;
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'Şikayet formu PDF panoya kopyalanıyor...' : 'Copying Complaint Form PDF...');
+      const res = await fetch(`/api/complaints/${id}/copy-form-pdf`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) throw new Error(data.error || 'PDF error');
+      setProgress(95);
+      const finalData = await tryRemoteLocalClipboardOrDownload(data, false);
+      setProgress(100);
+      return formatCopyPdfResult(finalData);
+    }, getCopyPdfProgressOpts());
+  } catch (err) {
+    showToast((lang === 'tr' ? 'Kopyalama hatası: ' : 'Copy error: ') + err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function exportComplaintFormExcel() {
+  const id = document.getElementById('complaint-id')?.value;
+  if (!id) return;
+  triggerExcelDownload(`/api/complaints/${id}/form-excel`);
 }
 
 function handleComplaintStatusChange() {
@@ -7983,7 +8128,15 @@ async function handleSaveComplaint(e) {
     description: document.getElementById('complaint-description').value.trim(),
     status: document.getElementById('complaint-status').value,
     resolved_date: document.getElementById('complaint-resolved-date').value.trim(),
-    resolution_note: document.getElementById('complaint-resolution-note').value.trim()
+    resolution_note: document.getElementById('complaint-resolution-note').value.trim(),
+    delivery_date: (document.getElementById('complaint-delivery-date')?.value || '').trim(),
+    complain_date: (document.getElementById('complaint-complain-date')?.value || '').trim(),
+    pickup_date: (document.getElementById('complaint-pickup-date')?.value || '').trim(),
+    address: (document.getElementById('complaint-address')?.value || '').trim(),
+    qty: Math.max(1, parseInt(document.getElementById('complaint-qty')?.value, 10) || 1),
+    warranty_status: document.getElementById('complaint-warranty')?.value || 'UNDER_WARRANTY',
+    note: (document.getElementById('complaint-note')?.value || '').trim(),
+    image_data: document.getElementById('complaint-image-data')?.value || ''
   };
 
   if (payload.status === 'RESOLVED' && !payload.resolved_date && typeof getTodayDateStr === 'function') {

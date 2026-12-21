@@ -80,6 +80,10 @@ function resolveRemoteBaseUrl() {
     const arg = (process.argv || []).find(a => /^--remote=/i.test(String(a || '')));
     let raw = arg ? String(arg).slice('--remote='.length).trim() : String(process.env.AYKAR_REMOTE_URL || '').trim();
     if (!raw) {
+      const localCfg = path.join(__dirname, 'remote_url.txt');
+      if (fs.existsSync(localCfg)) raw = fs.readFileSync(localCfg, 'utf8').trim();
+    }
+    if (!raw) {
       const cfgFile = path.join(app.getPath('userData'), 'remote_url.txt');
       if (fs.existsSync(cfgFile)) raw = fs.readFileSync(cfgFile, 'utf8').trim();
     }

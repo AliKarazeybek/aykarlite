@@ -103,9 +103,31 @@ function getRemoteUrl() {
   return '';
 }
 
+function findElectronExe() {
+  const candidate = path.join(APP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe');
+  return fs.existsSync(candidate) ? candidate : '';
+}
+
 function launchBrowser(targetUrl) {
+  const electronExe = findElectronExe();
+  if (electronExe) {
+    const args = [APP_DIR];
+    if (targetUrl && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(targetUrl)) {
+      args.push(`--remote=${targetUrl}`);
+    }
+    const child = spawn(electronExe, args, {
+      cwd: APP_DIR,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false
+    });
+    child.unref();
+    return;
+  }
   const browser = findBrowser();
-  const child = spawn(browser, [`--app=${targetUrl || URL}`, '--window-size=1440,900'], {
+  const profileDir = path.join(process.env.LOCALAPPDATA || APP_DIR, 'AykarLite', 'AppProfile');
+  try { fs.mkdirSync(profileDir, { recursive: true }); } catch (_) {}
+  const child = spawn(browser, [`--app=${targetUrl || URL}`, `--user-data-dir=${profileDir}`, '--window-size=1440,900'], {
     cwd: APP_DIR,
     detached: true,
     stdio: 'ignore',
