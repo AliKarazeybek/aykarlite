@@ -3661,6 +3661,22 @@ function refreshCurrentView() {
   else if (currentView === 'settings-documents') { loadDocumentSettings(); }
   else if (currentView === 'settings-system') { loadBackupStatus(); loadSystemHealthCheck(false); checkAppUpdates(false); loadManagerPinStatus(); }
   else if (currentView === 'settings-audit') { loadAuditLogs(); }
+
+  // Sync mobile bottom navigation active tab & TR/EN labels
+  const mbn = document.getElementById('mobile-bottom-nav');
+  if (mbn) {
+    const isTr = currentLang === 'tr';
+    const setL = (id, t) => { const el = document.getElementById(id); if (el) el.textContent = t; };
+    setL('mbn-lbl-dashboard', isTr ? 'Özet' : 'Dashboard');
+    setL('mbn-lbl-sales', isTr ? 'Satışlar' : 'Sales');
+    setL('mbn-lbl-delivery', isTr ? 'Teslimat' : 'Delivery');
+    setL('mbn-lbl-daily', isTr ? 'Gün Sonu' : 'Daily');
+    setL('mbn-lbl-menu', isTr ? 'Menü' : 'Menu');
+    mbn.querySelectorAll('.mbn-item').forEach(btn => {
+      const v = btn.getAttribute('data-mbn-view');
+      btn.classList.toggle('active', v === currentView);
+    });
+  }
 }
 
 function showAppDialog({ message, title, type = 'delete', confirmText, cancelText, showCancel = true }) {
@@ -7481,9 +7497,46 @@ if (document.getElementById('offers-date-end')) {
 }
 
 let offerBuilderItems = [];
+let editingOfferBuilderIdx = -1;
+
+function updateOfferEntryCommitButton() {
+  const btn = document.getElementById('btn-offer-entry-commit');
+  if (!btn) return;
+  if (editingOfferBuilderIdx >= 0 && editingOfferBuilderIdx < offerBuilderItems.length) {
+    btn.textContent = currentLang === 'tr' ? '✓ Güncelle' : '✓ Update';
+    btn.style.background = '#2563eb';
+    btn.style.borderColor = '#2563eb';
+  } else {
+    btn.textContent = currentLang === 'tr' ? '+ Ekle' : '+ Add';
+    btn.style.background = '#16a34a';
+    btn.style.borderColor = '#16a34a';
+  }
+}
+
+function editOfferBuilderItem(idx) {
+  const it = offerBuilderItems[idx];
+  if (!it) return;
+  editingOfferBuilderIdx = idx;
+  const nameEl = document.getElementById('offer-entry-name');
+  const qtyEl = document.getElementById('offer-entry-qty');
+  const priceEl = document.getElementById('offer-entry-price');
+  const locEl = document.getElementById('offer-entry-location');
+  if (nameEl) nameEl.value = it.name || '';
+  if (qtyEl) qtyEl.value = String(it.qty || 1);
+  if (priceEl) priceEl.value = it.price > 0 ? formatMoneyInput(Math.round(it.price)) : '';
+  if (locEl) locEl.value = it.location || '';
+  updateOfferEntryCommitButton();
+  renderOfferBuilderList(false);
+  if (nameEl) {
+    nameEl.focus();
+    try { nameEl.setSelectionRange(nameEl.value.length, nameEl.value.length); } catch (_) {}
+  }
+}
 
 function renderOfferItemRowsFromString(itemsStr) {
+  editingOfferBuilderIdx = -1;
   offerBuilderItems = parseProSaleItemString(itemsStr);
+  updateOfferEntryCommitButton();
   renderOfferBuilderList(false);
 }
 
@@ -7506,19 +7559,26 @@ function commitOfferEntryItem(silent = false) {
   const price = parseMoneyInput(priceEl ? priceEl.value : '');
   const location = locEl ? locEl.value.trim() : '';
   const isGift = !(price > 0);
-
-  offerBuilderItems.push({
+  const itemObj = {
     name,
     qty,
     price: price > 0 ? price : 0,
     location,
     isGift
-  });
+  };
+
+  if (editingOfferBuilderIdx >= 0 && editingOfferBuilderIdx < offerBuilderItems.length) {
+    offerBuilderItems[editingOfferBuilderIdx] = itemObj;
+    editingOfferBuilderIdx = -1;
+  } else {
+    offerBuilderItems.push(itemObj);
+  }
 
   nameEl.value = '';
   if (qtyEl) qtyEl.value = '1';
   if (priceEl) priceEl.value = '';
   if (locEl) locEl.value = '';
+  updateOfferEntryCommitButton();
   if (!silent) nameEl.focus();
 
   renderOfferBuilderList(true);
@@ -7526,6 +7586,12 @@ function commitOfferEntryItem(silent = false) {
 
 function removeOfferBuilderItem(idx) {
   offerBuilderItems.splice(idx, 1);
+  if (editingOfferBuilderIdx === idx) {
+    editingOfferBuilderIdx = -1;
+    updateOfferEntryCommitButton();
+  } else if (editingOfferBuilderIdx > idx) {
+    editingOfferBuilderIdx--;
+  }
   renderOfferBuilderList(true);
 }
 
@@ -7535,7 +7601,9 @@ function renderOfferBuilderList(recalcTotal = false) {
     if (offerBuilderItems.length === 0) {
       wrap.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted); text-align:center; padding:8px 4px; border-top:1px dashed var(--border-color);">${currentLang === 'tr' ? 'Henüz ürün eklenmedi. Yukarıdan yazıp + Ekle butonuna basın.' : 'No items added yet. Enter an item above and click + Add.'}</div>`;
     } else {
+      const editHint = currentLang === 'tr' ? 'Düzenlemek için satıra tıklayın' : 'Click row to edit';
       wrap.innerHTML = offerBuilderItems.map((it, idx) => {
+        const isEditing = idx === editingOfferBuilderIdx;
         const lineTotal = (it.price || 0) * (it.qty || 1);
         const priceDisplay = it.price > 0
           ? `<span style="font-weight:700; color:var(--text-main); white-space:nowrap;">${formatNaira(lineTotal)}</span>`
@@ -7543,17 +7611,20 @@ function renderOfferBuilderList(recalcTotal = false) {
         const locBadge = it.location
           ? `<span style="font-size:10.5px; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.12); padding:1px 6px; border-radius:4px; white-space:nowrap;">${escapeHtml(it.location)}</span>`
           : '';
+        const rowBg = isEditing ? 'rgba(37, 99, 235, 0.14)' : 'var(--bg-card)';
+        const rowBorder = isEditing ? 'var(--accent-blue)' : 'var(--border-color)';
         return `
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:var(--bg-card); border:1px solid var(--border-color); border-radius:6px; font-size:12px;">
+          <div onclick="editOfferBuilderItem(${idx})" title="${editHint}" style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; background:${rowBg}; border:1px solid ${rowBorder}; border-radius:6px; font-size:12px; cursor:pointer; transition:border-color 0.15s, background 0.15s;">
             <div style="display:flex; align-items:center; gap:7px; min-width:0; flex:1;">
-              <span style="font-weight:800; color:var(--text-muted); font-size:11px;">${idx + 1}.</span>
+              <span style="font-weight:800; color:${isEditing ? 'var(--accent-blue)' : 'var(--text-muted)'}; font-size:11px;">${idx + 1}.</span>
               <span style="font-weight:700; color:var(--text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(it.name)}</span>
               <span style="font-weight:700; color:var(--accent-blue); font-size:11px; white-space:nowrap;">×${it.qty}</span>
               ${locBadge}
             </div>
-            <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+            <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
               ${priceDisplay}
-              <button type="button" onclick="removeOfferBuilderItem(${idx})" title="×" style="border:none; background:transparent; color:var(--accent-red); font-weight:800; font-size:15px; cursor:pointer; padding:0 4px; line-height:1;">×</button>
+              <button type="button" onclick="event.stopPropagation(); editOfferBuilderItem(${idx})" title="${currentLang === 'tr' ? 'Ürünü Düzenle' : 'Edit Item'}" style="border:1px solid rgba(59,130,246,0.35); background:${isEditing ? 'rgba(59,130,246,0.22)' : 'rgba(59,130,246,0.1)'}; color:#60a5fa; border-radius:5px; font-size:12px; cursor:pointer; padding:2px 6px; line-height:1.2;">✏️</button>
+              <button type="button" onclick="event.stopPropagation(); removeOfferBuilderItem(${idx})" title="${currentLang === 'tr' ? 'Ürünü Sil' : 'Remove Item'}" style="border:1px solid rgba(239,68,68,0.3); background:rgba(239,68,68,0.08); color:var(--accent-red); border-radius:5px; font-weight:800; font-size:13px; cursor:pointer; padding:2px 6px; line-height:1.1;">×</button>
             </div>
           </div>
         `;
@@ -11478,7 +11549,57 @@ async function loadProductDemand() {
   }
 }
 
+function getProductDemandExportQuery() {
+  const month = (document.getElementById('pd-month')?.value || '').trim();
+  const search = (document.getElementById('pd-search')?.value || '').trim();
+  const sort = (document.getElementById('pd-sort')?.value || 'demand').trim();
+  const lang = currentLang === 'tr' ? 'tr' : 'en';
+  const p = new URLSearchParams();
+  if (month) p.set('month', month);
+  if (search) p.set('search', search);
+  if (sort) p.set('sort', sort);
+  p.set('lang', lang);
+  return p.toString();
+}
+
+function exportProductDemandExcel() {
+  triggerExcelDownload(`/api/product-demand/excel?${getProductDemandExportQuery()}`);
+}
+
+async function downloadProductDemandPdf() {
+  const lang = currentLang === 'tr' ? 'tr' : 'en';
+  const url = `/api/product-demand/pdf?${getProductDemandExportQuery()}`;
+  try {
+    await runWithDownloadProgress(async ({ setProgress, setMessage }) => {
+      setMessage(lang === 'tr' ? 'Ürün talebi PDF hazırlanıyor...' : 'Preparing Product Demand PDF...');
+      setProgress(45);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('PDF download failed');
+      const blob = await res.blob();
+      setProgress(90);
+      const cd = res.headers.get('content-disposition') || '';
+      const m = cd.match(/filename="?([^"]+)"?/i);
+      const fileName = m ? m[1] : 'Product_Demand.pdf';
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      setProgress(100);
+      return { success: true, message: lang === 'tr' ? `İndirildi: ${fileName}` : `Downloaded: ${fileName}` };
+    }, { title: lang === 'tr' ? 'PDF İndiriliyor' : 'Downloading PDF' });
+  } catch (err) {
+    showToast((lang === 'tr' ? 'PDF hatası: ' : 'PDF error: ') + err.message, 'error');
+  }
+}
+
 function renderProductDemandTable() {
+  const isTr = currentLang === 'tr';
+  const pdfBtn = document.getElementById('btn-pd-pdf');
+  const xlsBtn = document.getElementById('btn-pd-excel');
+  if (pdfBtn) pdfBtn.textContent = isTr ? '📄 PDF İndir' : '📄 Download PDF';
+  if (xlsBtn) xlsBtn.textContent = isTr ? '📊 Excel İndir' : '📊 Download Excel';
   const tbody = document.getElementById('pd-tbody');
   if (!tbody) return;
   const q = ((document.getElementById('pd-search') || {}).value || '').trim().toLowerCase();

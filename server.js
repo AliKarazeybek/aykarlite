@@ -3349,6 +3349,8 @@ app.get('/api/complaints/:id/form-excel', async (req, res) => {
 });
 
 
+
+
 app.delete('/api/complaints/:id', (req, res) => {
   try {
     const id = parseInt(req.params.id, 10);
@@ -7141,6 +7143,8 @@ app.get('/api/warehouse-check/excel', async (req, res) => {
   }
 });
 
+
+
 // =========================================================================
 // PR & CUSTOMER OUTREACH ENDPOINTS
 // =========================================================================
@@ -7785,6 +7789,214 @@ app.get('/api/product-demand', (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
+function getFilteredProductDemandData(reqQuery) {
+  const now = new Date();
+  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const monthKey = /^\d{4}-\d{2}$/.test(String(reqQuery.month || '')) ? String(reqQuery.month) : defaultMonth;
+  const search = String(reqQuery.search || '').trim().toLowerCase();
+  const sort = String(reqQuery.sort || 'demand').trim().toLowerCase();
+  const payload = buildProductDemandPayload(monthKey);
+  let rows = Array.isArray(payload.products) ? payload.products.slice() : [];
+  if (search) rows = rows.filter(r => String(r.name || '').toLowerCase().includes(search));
+  rows.sort((a, b) => {
+    if (sort === 'qty') return (b.sold_qty || 0) - (a.sold_qty || 0) || (b.sold_revenue || 0) - (a.sold_revenue || 0);
+    if (sort === 'revenue') return (b.sold_revenue || 0) - (a.sold_revenue || 0) || (b.sold_qty || 0) - (a.sold_qty || 0);
+    if (sort === 'followup') return (b.followup_mentions || 0) - (a.followup_mentions || 0) || (b.sold_qty || 0) - (a.sold_qty || 0);
+    return (b.demand_score || 0) - (a.demand_score || 0) || (b.sold_qty || 0) - (a.sold_qty || 0);
+  });
+  return { monthKey, payload, rows };
+}
+
+app.get('/api/product-demand/pdf', (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const { monthKey, payload, rows } = getFilteredProductDemandData(req.query);
+    const storeName = getStoreNameSafe().toUpperCase();
+    const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fmtN = (v) => (Number(v) || 0) > 0 ? '₦ ' + Math.round(Number(v)).toLocaleString('en-US') : '-';
+    const sum = payload.summary || {};
+    const totQty = rows.reduce((a, r) => a + (Number(r.sold_qty) || 0), 0);
+    const totRev = rows.reduce((a, r) => a + (Number(r.sold_revenue) || 0), 0);
+    const totFu = rows.reduce((a, r) => a + (Number(r.followup_mentions) || 0), 0);
+    const totPrevQty = rows.reduce((a, r) => a + (Number(r.prev_sold_qty) || 0), 0);
+
+    const bodyRows = rows.length === 0
+      ? `<tr><td colspan="9" style="text-align:center;padding:18px;color:#64748b;">${isTr ? 'Veri bulunamadı.' : 'No product data found.'}</td></tr>`
+      : rows.map((r, i) => {
+        const delta = (Number(r.sold_qty) || 0) - (Number(r.prev_sold_qty) || 0);
+        let trend = '•', trendCol = '#64748b';
+        if (delta > 0) { trend = `▲ +${delta}`; trendCol = '#059669'; }
+        else if (delta < 0) { trend = `▼ ${delta}`; trendCol = '#dc2626'; }
+        else if ((Number(r.sold_qty) || 0) > 0 || (Number(r.prev_sold_qty) || 0) > 0) { trend = '▬ 0'; }
+        return `<tr>
+          <td style="text-align:center;color:#64748b;font-weight:700;">${i + 1}</td>
+          <td style="font-weight:700;">${esc(r.name)}</td>
+          <td style="text-align:center;font-weight:700;color:${(r.sold_qty || 0) > 0 ? '#059669' : '#64748b'};">${r.sold_qty || 0}</td>
+          <td style="text-align:right;font-weight:700;">${(r.sold_revenue || 0) > 0 ? '₦ ' + Math.round(r.sold_revenue).toLocaleString('en-US') : '₦ 0'}</td>
+          <td style="text-align:right;color:#334155;">${fmtN(r.avg_price)}</td>
+          <td style="text-align:center;font-weight:700;color:${(r.followup_mentions || 0) > 0 ? '#d97706' : '#64748b'};">${r.followup_mentions || 0}</td>
+          <td style="text-align:center;color:#475569;">${r.prev_sold_qty || 0}</td>
+          <td style="text-align:right;color:#475569;">${fmtN(r.prev_avg_price)}</td>
+          <td style="text-align:center;font-weight:700;color:${trendCol};">${trend}</td>
+        </tr>`;
+      }).join('');
+
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(storeName)} - Product Demand (${esc(monthKey)})</title>
+    <style>
+      @page { size: A4 landscape; margin: 8mm; }
+      * { box-sizing: border-box; }
+      body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10px; color: #0f172a; margin: 0; }
+      .hdr { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #1e3a8a; padding-bottom: 6px; margin-bottom: 8px; }
+      .hdr h1 { font-size: 14px; margin: 0; color: #0f172a; }
+      .hdr .meta { font-size: 10px; color: #475569; font-weight: 600; }
+      .kpis { display: flex; gap: 10px; margin-bottom: 10px; }
+      .kpi { flex: 1; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 10px; }
+      .kpi .lbl { font-size: 8.5px; color: #64748b; font-weight: 700; text-transform: uppercase; }
+      .kpi .val { font-size: 13px; font-weight: 800; color: #0f172a; margin-top: 2px; }
+      table { width: 100%; border-collapse: collapse; }
+      th { background: #0f172a; color: #ffffff; padding: 6px 6px; font-size: 9px; font-weight: 700; text-transform: uppercase; border: 1px solid #1e293b; }
+      td { border: 1px solid #e2e8f0; padding: 5px 6px; }
+      tr:nth-child(even) td { background: #f8fafc; }
+      tr.tot-row td { background: #eff6ff !important; font-weight: 800; border-top: 2px solid #1e3a8a; }
+      tr { page-break-inside: avoid; }
+    </style></head><body>
+    <div class="hdr">
+      <h1>${esc(storeName)} — ${isTr ? 'ÜRÜN TALEBİ & SATIŞ ANALİZİ' : 'PRODUCT DEMAND & SALES ANALYSIS'} (${esc(monthKey)})</h1>
+      <div class="meta">${isTr ? 'Tarih' : 'Generated'}: ${esc(new Date().toLocaleDateString('tr-TR'))}</div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">${isTr ? 'SATILAN ADET' : 'UNITS SOLD'}</div><div class="val" style="color:#059669;">${totQty}</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'SATIŞ CİROSU' : 'SALES REVENUE'}</div><div class="val" style="color:#059669;">₦ ${Math.round(totRev).toLocaleString('en-US')}</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'ÜRÜN ÇEŞİDİ' : 'PRODUCT MODELS'}</div><div class="val" style="color:#2563eb;">${rows.length}</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'FOLLOW-UP TALEP' : 'FOLLOW-UP INTEREST'}</div><div class="val" style="color:#d97706;">${totFu}</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'EN ÇOK TALEP' : 'TOP DEMAND'}</div><div class="val" style="color:#7c3aed;font-size:11px;">${esc((sum.top_demand_name) || (rows[0] && rows[0].name) || '-')}</div></div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:4%;">#</th>
+          <th style="text-align:left;width:28%;">${isTr ? 'ÜRÜN / MODEL' : 'PRODUCT / MODEL'}</th>
+          <th style="width:9%;">${isTr ? 'BU AY ADET' : 'THIS MONTH QTY'}</th>
+          <th style="text-align:right;width:13%;">${isTr ? 'BU AY CİRO' : 'THIS MONTH REVENUE'}</th>
+          <th style="text-align:right;width:12%;">${isTr ? 'ORT. FİYAT' : 'AVG PRICE'}</th>
+          <th style="width:8%;">FOLLOW-UP</th>
+          <th style="width:9%;">${isTr ? 'GEÇEN AY ADET' : 'LAST MONTH QTY'}</th>
+          <th style="text-align:right;width:11%;">${isTr ? 'GEÇEN AY ORT.' : 'LAST MONTH AVG'}</th>
+          <th style="width:6%;">TREND</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${bodyRows}
+        <tr class="tot-row">
+          <td></td>
+          <td>${isTr ? 'TOPLAM' : 'TOTAL'} (${rows.length})</td>
+          <td style="text-align:center;">${totQty}</td>
+          <td style="text-align:right;">₦ ${Math.round(totRev).toLocaleString('en-US')}</td>
+          <td></td>
+          <td style="text-align:center;">${totFu}</td>
+          <td style="text-align:center;">${totPrevQty}</td>
+          <td></td>
+          <td></td>
+        </tr>
+      </tbody>
+    </table>
+    </body></html>`;
+
+    const safeStore = getStoreNameSafe().replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const fileName = `${safeStore}_Product_Demand_${monthKey}.pdf`;
+    const { pdfPath } = pdfClipboardService.renderHtmlToPdfFile(html, fileName);
+    res.download(pdfPath, fileName);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/product-demand/excel', async (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const { monthKey, rows } = getFilteredProductDemandData(req.query);
+    const storeName = getStoreNameSafe().toUpperCase();
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Product Demand', {
+      pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+    });
+    ws.columns = [
+      { width: 6 }, { width: 34 }, { width: 14 }, { width: 18 },
+      { width: 16 }, { width: 12 }, { width: 15 }, { width: 16 }, { width: 11 }
+    ];
+    const thin = { top: { style: 'thin' }, bottom: { style: 'thin' }, left: { style: 'thin' }, right: { style: 'thin' } };
+
+    ws.mergeCells('A1:I1');
+    ws.getCell('A1').value = `${storeName} — ${isTr ? 'ÜRÜN TALEBİ & SATIŞ ANALİZİ' : 'PRODUCT DEMAND & SALES ANALYSIS'} (${monthKey})`;
+    ws.getCell('A1').font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
+    ws.getRow(1).height = 24;
+
+    const headers = isTr
+      ? ['#', 'ÜRÜN / MODEL', 'BU AY ADET', 'BU AY CİRO', 'ORT. FİYAT', 'FOLLOW-UP', 'GEÇEN AY ADET', 'GEÇEN AY ORT.', 'TREND']
+      : ['#', 'PRODUCT / MODEL', 'THIS MONTH QTY', 'THIS MONTH REVENUE', 'AVG PRICE', 'FOLLOW-UP', 'LAST MONTH QTY', 'LAST MONTH AVG', 'TREND'];
+    const hdr = ws.addRow(headers);
+    hdr.height = 22;
+    hdr.eachCell(cell => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+      cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+      cell.border = thin;
+    });
+
+    let totQty = 0, totRev = 0, totFu = 0, totPrevQty = 0;
+    rows.forEach((r, idx) => {
+      const qty = Number(r.sold_qty) || 0;
+      const rev = Number(r.sold_revenue) || 0;
+      const avg = Number(r.avg_price) || 0;
+      const fu = Number(r.followup_mentions) || 0;
+      const pQty = Number(r.prev_sold_qty) || 0;
+      const pAvg = Number(r.prev_avg_price) || 0;
+      totQty += qty; totRev += rev; totFu += fu; totPrevQty += pQty;
+      const delta = qty - pQty;
+      const trend = delta > 0 ? `+${delta}` : (delta < 0 ? `${delta}` : (qty > 0 || pQty > 0 ? '0' : '-'));
+
+      const row = ws.addRow([idx + 1, r.name || '', qty, rev, avg || null, fu, pQty, pAvg || null, trend]);
+      row.eachCell((cell, colNum) => {
+        cell.border = thin;
+        cell.font = { size: 10, bold: colNum === 2 || colNum === 4 };
+        cell.alignment = {
+          horizontal: colNum === 2 ? 'left' : ([4, 5, 8].includes(colNum) ? 'right' : 'center'),
+          vertical: 'middle'
+        };
+        if ([4, 5, 8].includes(colNum) && cell.value != null) cell.numFmt = '₦#,##0';
+        if (colNum === 9) {
+          cell.font = { size: 10, bold: true, color: { argb: delta > 0 ? 'FF059669' : (delta < 0 ? 'FFDC2626' : 'FF64748B') } };
+        }
+      });
+    });
+
+    const totRow = ws.addRow(['', `${isTr ? 'TOPLAM' : 'TOTAL'} (${rows.length})`, totQty, totRev, '', totFu, totPrevQty, '', '']);
+    totRow.height = 22;
+    totRow.eachCell((cell, colNum) => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+      cell.font = { bold: true, size: 10, color: { argb: 'FF0F172A' } };
+      cell.border = thin;
+      cell.alignment = { horizontal: colNum === 2 ? 'left' : (colNum === 4 ? 'right' : 'center'), vertical: 'middle' };
+      if (colNum === 4) cell.numFmt = '₦#,##0';
+    });
+
+    const safeStore = getStoreNameSafe().replace(/[^a-zA-Z0-9_-]+/g, '_');
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeStore}_Product_Demand_${monthKey}.xlsx"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+
 
 app.post('/api/staff/evaluation', (req, res) => {
   try {

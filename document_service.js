@@ -131,7 +131,7 @@ function getStoreProfile(db) {
     docFooterNote: map.doc_footer_note || '',
     docVatRate: (map.doc_vat_rate !== undefined && map.doc_vat_rate !== null && map.doc_vat_rate !== '') ? Math.max(0, parseFloat(map.doc_vat_rate) || 0) : 0,
     docShowLogo: toBool(map.doc_show_logo, true),
-    docShowPayments: toBool(map.doc_show_payments, true),
+    docShowPayments: toBool(map.doc_show_payments, false),
     docShowSignatures: toBool(map.doc_show_signatures, true),
     docShowWaybillChecks: toBool(map.doc_show_waybill_checks, true)
   };
@@ -568,10 +568,51 @@ function sharedBaseCss(accentColor, accentBg) {
   `;
 }
 
+function loadStructuredSaleItems(db, sale) {
+  if (db && sale && sale.id) {
+    try {
+      const dbRows = db.prepare('SELECT name, qty, unit_price FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC').all(sale.id);
+      if (Array.isArray(dbRows) && dbRows.length > 0) {
+        return dbRows.map(r => {
+          const nm = String(r.name || '').trim();
+          const qty = Math.max(1, parseInt(r.qty, 10) || 1);
+          const up = (r.unit_price !== null && r.unit_price !== undefined && Number(r.unit_price) >= 0) ? Number(r.unit_price) : null;
+          const isGift = /\bgift\b|\bhediye\b|\bfree\b/i.test(nm) && (up === 0 || up === null);
+          const unitPrice = isGift ? 0 : (up !== null && up > 0 ? up : null);
+          return {
+            name: nm,
+            qty,
+            unitPrice,
+            lineTotal: unitPrice !== null ? unitPrice * qty : null,
+            isGift
+          };
+        });
+      }
+    } catch (_) {}
+  }
+  const parsed = parseItemsToLines(sale && sale.items, db);
+  // Also normalize leading "2x ITEM" when parsed qty remained 1
+  return parsed.map(it => {
+    const m = String(it.name || '').match(/^(\d+)\s*[xX×]\s+(.+)$/);
+    if (m && it.qty === 1) {
+      const q = Math.max(1, parseInt(m[1], 10) || 1);
+      const cleanName = m[2].trim();
+      const unitPrice = it.unitPrice;
+      return {
+        ...it,
+        name: cleanName,
+        qty: q,
+        lineTotal: unitPrice !== null ? unitPrice * q : it.lineTotal
+      };
+    }
+    return it;
+  });
+}
+
 function generateInvoiceHtml(db, sale, payments, lang = 'tr', autoPrint = false) {
   const isTr = lang === 'tr';
   const store = getStoreProfile(db);
-  const items = parseItemsToLines(sale.items, db);
+  const items = loadStructuredSaleItems(db, sale);
   const total = parseFloat(sale.total_amount) || 0;
   const paid = parseFloat(sale.paid_amount) || 0;
   const balance = parseFloat(sale.balance) || Math.max(0, total - paid);
@@ -586,8 +627,12 @@ function generateInvoiceHtml(db, sale, payments, lang = 'tr', autoPrint = false)
   const hasAnyItemPrice = items.some(it => it.unitPrice !== null && it.unitPrice > 0);
   const isCompactTable = items.length > 7;
   const vatRate = Number(store.docVatRate) || 0;
-  const subtotalAmount = vatRate > 0 ? Math.round(total / (1 + vatRate / 100)) : total;
-  const vatAmount = vatRate > 0 ? Math.max(0, Math.round(total - subtotalAmount)) : 0;
+  const explicitDiscount = Math.max(0, parseFloat(sale.discount_amount) || 0);
+  const linesSum = items.reduce((s, it) => s + (it.lineTotal !== null ? Number(it.lineTotal) : 0), 0);
+  const inferredDiscount = (explicitDiscount === 0 && hasAnyItemPrice && linesSum > total + 0.5) ? Math.round(linesSum - total) : explicitDiscount;
+  const netBeforeVat = vatRate > 0 ? Math.round(total / (1 + vatRate / 100)) : total;
+  const vatAmount = vatRate > 0 ? Math.max(0, Math.round(total - netBeforeVat)) : 0;
+  const subtotalAmount = inferredDiscount > 0 ? (netBeforeVat + inferredDiscount) : netBeforeVat;
   const wordsText = amountToWords(total, isTr);
 
   const itemRowsHtml = items.length > 0
@@ -815,17 +860,20 @@ function generateInvoiceHtml(db, sale, payments, lang = 'tr', autoPrint = false)
           ${payHistoryHtml}
         </div>` : ''}
         <div class="totals-box" style="${store.docShowPayments ? '' : 'max-width: 340px; margin-left: auto; width: 100%;'}">
-          ${vatRate > 0 ? `
           <div class="tot-line">
             <span style="color:#64748b; font-weight:600;">${isTr ? 'Ara Toplam' : 'Subtotal'}</span>
             <strong style="color:#334155;">${fmtMoney(subtotalAmount)}</strong>
           </div>
           <div class="tot-line">
-            <span style="color:#64748b; font-weight:600;">${isTr ? `KDV (%${vatRate})` : `VAT (${vatRate}%)`}</span>
-            <strong style="color:#334155;">${fmtMoney(vatAmount)}</strong>
-          </div>` : ''}
+            <span style="color:#64748b; font-weight:600;">${isTr ? 'İndirim (Discount)' : 'Discount'}</span>
+            <strong style="color:${inferredDiscount > 0 ? '#dc2626' : '#64748b'};">${inferredDiscount > 0 ? '-' + fmtMoney(inferredDiscount) : fmtMoney(0)}</strong>
+          </div>
           <div class="tot-line">
-            <span style="color:#0f172a; font-weight:800;">${vatRate > 0 ? (isTr ? 'Genel Toplam' : 'Grand Total') : (isTr ? 'Toplam Tutar' : 'Total Amount')}</span>
+            <span style="color:#64748b; font-weight:600;">${vatRate > 0 ? (isTr ? `KDV (%${vatRate})` : `VAT (${vatRate}%)`) : (isTr ? 'KDV (VAT)' : 'VAT / Tax')}</span>
+            <strong style="color:#334155;">${fmtMoney(vatAmount)}</strong>
+          </div>
+          <div class="tot-line">
+            <span style="color:#0f172a; font-weight:800;">${isTr ? 'Genel Toplam' : 'Total Amount'}</span>
             <strong style="color:#0f172a;">${fmtMoney(total)}</strong>
           </div>
           <div class="tot-line">
