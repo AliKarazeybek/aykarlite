@@ -2309,6 +2309,7 @@ function applyLanguage(lang) {
   else if (currentViewId === 'product-eval') loadProductEvaluation();
   else if (currentViewId === 'product-demand') loadProductDemand();
   else if (currentViewId === 'stock') loadStock();
+  if (typeof updateChristmasHolidayBanner === 'function') updateChristmasHolidayBanner();
 }
 
 function setAppLanguage(lang) {
@@ -2350,6 +2351,44 @@ function setAppTheme(theme) {
   showToast(currentLang === 'en' ? (theme === 'dark' ? 'Dark Mode Enabled 🌙' : 'Light Mode Enabled ☀️') : (theme === 'dark' ? 'Gece Modu Aktif 🌙' : 'Gündüz Modu Aktif ☀️'), 'info');
 }
 
+function updateChristmasHolidayBanner() {
+  try {
+    const ribbon = document.getElementById('christmas-holiday-ribbon');
+    const txtEl = document.getElementById('christmas-holiday-text');
+    const topBadge = document.querySelector('.festive-header-banner');
+    const now = new Date();
+    const m = now.getMonth();
+    const d = now.getDate();
+    const isDec25 = (m === 11 && d === 25);
+    const isDec26 = (m === 11 && d === 26);
+    const isTr = currentLang === 'tr';
+    const festiveOn = document.body.classList.contains('festive-christmas');
+
+    if ((isDec25 || isDec26) && festiveOn && !window._xmasRibbonDismissed) {
+      if (txtEl) {
+        if (isDec25) {
+          txtEl.textContent = isTr
+            ? '🎄 Merry Christmas! Tüm ekibimize ve değerli müşterilerimize huzur, sağlık ve mutluluk dolu bir bayram dileriz! 🎁'
+            : '🎄 Merry Christmas! Wishing our team and valued customers peace, joy, and a wonderful holiday! 🎁';
+        } else {
+          txtEl.textContent = isTr
+            ? '🎁 Happy Boxing Day! Tüm ekibimize keyifli, huzurlu ve bereketli bir tatil dileriz! 🎄'
+            : '🎁 Happy Boxing Day! Wishing everyone continued joy, peace, and a blessed holiday! 🎄';
+        }
+      }
+      if (ribbon) ribbon.style.display = 'flex';
+    } else if (ribbon) {
+      ribbon.style.display = 'none';
+    }
+
+    if (topBadge) {
+      if (isDec25) topBadge.textContent = '🎄 Merry Christmas! 🎁';
+      else if (isDec26) topBadge.textContent = '🎁 Happy Boxing Day! 🎄';
+      else topBadge.textContent = isTr ? '🎄 Mutlu Yıllar 2027 ❄️' : '🎄 Happy New Year 2027 ❄️';
+    }
+  } catch (_) {}
+}
+
 function applyFestiveTheme(enabled) {
   const isOn = Boolean(enabled);
   document.body.classList.toggle('festive-christmas', isOn);
@@ -2358,6 +2397,7 @@ function applyFestiveTheme(enabled) {
   const offBtn = document.getElementById('set-festive-off');
   if (onBtn) onBtn.className = isOn ? 'btn-primary' : 'btn-secondary';
   if (offBtn) offBtn.className = isOn ? 'btn-secondary' : 'btn-primary';
+  updateChristmasHolidayBanner();
 }
 
 function setAppFestive(enabled) {
@@ -2383,6 +2423,7 @@ function setAppFestive(enabled) {
   } catch (_) {
     applyFestiveTheme(true);
   }
+  setInterval(updateChristmasHolidayBanner, 60000);
 })();
 
 function updatePageTitle() {
