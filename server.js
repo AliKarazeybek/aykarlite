@@ -305,9 +305,12 @@ app.use('/api', (req, res, next) => {
 });
 app.get('/api/brand/mobile-icon.png', (req, res) => {
   try {
-    const row = db.prepare("SELECT value FROM settings WHERE key = 'store_logo'").get();
-    if (row && row.value) {
-      const m = String(row.value).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    const rows = db.prepare("SELECT key, value FROM settings WHERE key IN ('store_logo_image', 'doc_logo_image', 'store_logo')").all();
+    const byKey = new Map(rows.map(r => [r.key, r.value]));
+    const candidates = [byKey.get('store_logo_image'), byKey.get('doc_logo_image'), byKey.get('store_logo')];
+    for (const val of candidates) {
+      if (!val) continue;
+      const m = String(val).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
       if (m) {
         res.setHeader('Content-Type', m[1]);
         res.setHeader('Cache-Control', 'no-cache');
@@ -8649,7 +8652,7 @@ app.post('/api/attendance/override', (req, res) => {
     if (!empNo || !/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) {
       return res.status(400).json({ error: 'Valid staff and date range (YYYY-MM-DD) required.' });
     }
-    const allowed = new Set(['AUTO', 'DAY_OFF', 'OFFICIAL_DUTY', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'MANUAL_OUT']);
+    const allowed = new Set(['AUTO', 'DAY_OFF', 'HOLIDAY', 'OFFICIAL_DUTY', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'MANUAL_OUT']);
     if (!allowed.has(status)) {
       return res.status(400).json({ error: 'Invalid override status.' });
     }
@@ -8692,6 +8695,84 @@ app.post('/api/attendance/override', (req, res) => {
     } catch (_) {}
     broadcast('ATTENDANCE_UPDATED', { empNo, startIso, endIso, status });
     res.json({ ok: true, count: dates.length, status });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/attendance/special-days', (req, res) => {
+  try {
+    const rows = db.prepare('SELECT * FROM attendance_special_days ORDER BY special_date DESC LIMIT 100').all();
+    res.json({ ok: true, items: rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/attendance/special-days', (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const b = req.body || {};
+    const specialDate = String(b.specialDate || '').trim();
+    const dayType = String(b.dayType || 'HOLIDAY_SHIFT').trim().toUpperCase();
+    const shiftStart = /^\d{2}:\d{2}$/.test(String(b.shiftStart || '').trim()) ? String(b.shiftStart).trim() : '12:00';
+    const shiftEnd = /^\d{2}:\d{2}$/.test(String(b.shiftEnd || '').trim()) ? String(b.shiftEnd).trim() : '17:00';
+    const graceMins = Math.max(0, Math.min(120, parseInt(b.graceMins, 10) || 0));
+    const note = String(b.note || '').trim();
+    const clearOverrides = Boolean(b.clearOverrides);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(specialDate)) {
+      return res.status(400).json({ error: 'Valid date (YYYY-MM-DD) required.' });
+    }
+    if (!['FULL_HOLIDAY', 'HOLIDAY_SHIFT'].includes(dayType)) {
+      return res.status(400).json({ error: 'Invalid special day type.' });
+    }
+    db.prepare(`
+      INSERT INTO attendance_special_days (special_date, day_type, shift_start, shift_end, grace_mins, note)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(special_date) DO UPDATE SET
+        day_type = excluded.day_type,
+        shift_start = excluded.shift_start,
+        shift_end = excluded.shift_end,
+        grace_mins = excluded.grace_mins,
+        note = excluded.note,
+        created_at = datetime('now', 'localtime')
+    `).run(specialDate, dayType, shiftStart, shiftEnd, graceMins, note);
+
+    if (clearOverrides) {
+      db.prepare('DELETE FROM attendance_overrides WHERE override_date = ?').run(specialDate);
+    }
+
+    try {
+      db.prepare('INSERT INTO audit_log (action, module, target_id, details, user_name) VALUES (?, ?, ?, ?, ?)').run(
+        'UPDATE',
+        'Attendance Special Day',
+        specialDate,
+        `${specialDate} | ${dayType}${dayType === 'HOLIDAY_SHIFT' ? ` (${shiftStart}-${shiftEnd}, +${graceMins}m)` : ''}${note ? ` — ${note}` : ''}`,
+        'Admin'
+      );
+    } catch (_) {}
+
+    broadcast('ATTENDANCE_UPDATED', { specialDate, dayType });
+    res.json({ ok: true, specialDate, dayType });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/attendance/special-days/:date', (req, res) => {
+  if (!isLocalClientReq(req)) {
+    return res.status(403).json({ error: 'Restricted to Main Terminal PC.' });
+  }
+  try {
+    const specialDate = String(req.params.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(specialDate)) {
+      return res.status(400).json({ error: 'Invalid date.' });
+    }
+    db.prepare('DELETE FROM attendance_special_days WHERE special_date = ?').run(specialDate);
+    broadcast('ATTENDANCE_UPDATED', { specialDate, deleted: true });
+    res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

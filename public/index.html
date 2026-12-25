@@ -22,7 +22,7 @@
   <div id="boot-intro" aria-hidden="true">
     <div class="boot-mark" aria-hidden="true">
       <i class="boot-ring"></i>
-      <img class="boot-mark-img" src="/api/brand/mobile-icon.png" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+      <img class="boot-mark-img" src="/api/brand/mobile-icon.png?v=2" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
       <b style="display:none;"></b>
     </div>
     <div class="boot-intro-line" id="boot-intro-name"></div>
@@ -2330,6 +2330,7 @@
               <input type="file" id="att-import-file" accept=".xlsx,.csv" style="display:none;" onchange="handleImportAttendanceFile(this)">
               <button type="button" class="btn-secondary host-only-section" onclick="document.getElementById('att-import-file').click()" style="padding: 6px 12px; font-size: 12px; font-weight: 700; border-color: rgba(59, 130, 246, 0.45); color: #60a5fa;">📥 <span data-i18n="att_btn_import">Excel / CSV İçe Aktar</span></button>
               <button type="button" class="btn-secondary" onclick="exportAttendanceExcel()" style="padding: 6px 12px; font-size: 12px; font-weight: 700; border-color: rgba(16, 185, 129, 0.4); color: var(--accent-green);"><span data-i18n="btn_export_excel">📊 Excel (.xlsx)</span></button>
+              <button type="button" class="btn-secondary host-only-section" onclick="openSpecialDayModal()" style="padding: 6px 12px; font-size: 12px; font-weight: 700; border-color: rgba(245, 158, 11, 0.45); color: #f59e0b;">📅 <span data-i18n="att_btn_special_day">Özel Gün / Tatil</span></button>
               <button type="button" class="btn-secondary host-only-section" onclick="openHikvisionSettingsModal()" style="padding: 6px 12px; font-size: 12px; font-weight: 700;">⚙️ <span data-i18n="att_btn_settings">Cihaz Ayarları</span></button>
             </div>
           </div>
@@ -4198,6 +4199,7 @@
               <option value="OFFICIAL_DUTY">Official Duty / Field Work (Dış Görev / Müşteri Evi)</option>
               <option value="MANUAL_OUT">Check-Out Fix (Unutulan Çıkış Saati Tamamla)</option>
               <option value="DAY_OFF">Day Off (Haftalık İzin)</option>
+              <option value="HOLIDAY">Public Holiday (Resmi Tatil)</option>
               <option value="ANNUAL_LEAVE">Annual Leave (Yıllık İzin)</option>
               <option value="SICK_LEAVE">Sick Leave (Hastalık / Rapor)</option>
               <option value="EXCUSED">Excused (Mazeretli / Geç Kalma Affı)</option>
@@ -4215,6 +4217,60 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn-secondary" onclick="closeModal('modal-attendance-override')" data-i18n="cancel">Vazgeç</button>
+          <button type="submit" class="btn-primary" data-i18n="save_changes">Kaydet</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: SPECIAL DAY / PUBLIC HOLIDAY SCHEDULE -->
+  <div class="modal-overlay" id="modal-att-special-day" style="z-index: 10049;">
+    <div class="modal-box" style="max-width: 500px; width: 92vw;">
+      <div class="modal-header">
+        <div class="modal-title" data-i18n="att_sp_title">📅 Özel Gün / Resmi Tatil Vardiyası</div>
+        <button type="button" class="modal-close" onclick="closeModal('modal-att-special-day')">&times;</button>
+      </div>
+      <form id="form-att-special-day" onsubmit="handleSaveSpecialDay(event)">
+        <div class="modal-body" style="display: flex; flex-direction: column; gap: 12px;">
+          <div style="display: grid; grid-template-columns: 1fr 1.3fr; gap: 10px;">
+            <div class="form-group">
+              <label class="form-label" data-i18n="att_sp_date">Tarih *</label>
+              <input type="date" id="att-sp-date" class="form-input" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" data-i18n="att_sp_type">Çalışma Şekli *</label>
+              <select id="att-sp-type" class="form-select" onchange="toggleSpecialDayShiftFields()" required></select>
+            </div>
+          </div>
+          <div id="att-sp-shift-wrap" style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
+            <div class="form-group">
+              <label class="form-label" data-i18n="att_sp_start">Başlangıç *</label>
+              <input type="time" id="att-sp-start" class="form-input" value="12:00">
+            </div>
+            <div class="form-group">
+              <label class="form-label" data-i18n="att_sp_end">Bitiş</label>
+              <input type="time" id="att-sp-end" class="form-input" value="17:00">
+            </div>
+            <div class="form-group">
+              <label class="form-label" data-i18n="att_sp_grace">Tolerans (dk)</label>
+              <input type="number" id="att-sp-grace" class="form-input" value="15" min="0" max="120">
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" data-i18n="att_sp_note">Tatil / Özel Gün Adı *</label>
+            <input type="text" id="att-sp-note" class="form-input" data-i18n-placeholder="att_sp_note_ph" placeholder="Örn: Christmas Day — Public Holiday" autocomplete="off" required>
+          </div>
+          <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); cursor: pointer;">
+            <input type="checkbox" id="att-sp-clear-ov" checked>
+            <span data-i18n="att_sp_clear_ov">Bu tarihteki eski tekil mazeret kayıtlarını temizle (önerilen)</span>
+          </label>
+          <div style="border-top: 1px solid var(--border-color); padding-top: 10px;">
+            <div style="font-size: 11.5px; font-weight: 800; color: var(--text-muted); margin-bottom: 6px;" data-i18n="att_sp_saved_list">Kayıtlı Özel Günler</div>
+            <div id="att-sp-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto;"></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" onclick="closeModal('modal-att-special-day')" data-i18n="cancel">Vazgeç</button>
           <button type="submit" class="btn-primary" data-i18n="save_changes">Kaydet</button>
         </div>
       </form>
@@ -4280,6 +4336,6 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="app.js?v=8.67"></script>
+  <script src="app.js?v=8.70"></script>
 </body>
 </html>

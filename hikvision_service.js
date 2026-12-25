@@ -695,10 +695,23 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
     }
   } catch (_) {}
 
+  // Load company-wide special days / public holidays for the period
+  const specialDayMap = new Map();
+  try {
+    const spRows = db.prepare(`
+      SELECT * FROM attendance_special_days
+      WHERE special_date >= ? AND special_date <= ?
+    `).all(startIso, endIso);
+    for (const sp of spRows) {
+      if (sp.special_date) specialDayMap.set(String(sp.special_date).trim(), sp);
+    }
+  } catch (_) {}
+
   for (const dStr of effectiveDates) {
     const dObj = new Date(`${dStr}T12:00:00`);
     const dow = dObj.getDay();
     const isSunday = dow === 0;
+    const spDay = specialDayMap.get(dStr) || null;
     const wk = getIsoWeekKey(dStr);
     let prevSunStr = '';
     if (!isSunday) {
@@ -711,7 +724,7 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
       const sum = summaryMap.get(emp.key);
       const ov = overrideMap.get(`EMP:${emp.empNo}|${dStr}`) || (emp.staffId ? overrideMap.get(`STAFF:${emp.staffId}|${dStr}`) : null);
 
-      if (ov && ['DAY_OFF', 'ANNUAL_LEAVE', 'SICK_LEAVE'].includes(ov.status)) {
+      if (ov && ['DAY_OFF', 'HOLIDAY', 'ANNUAL_LEAVE', 'SICK_LEAVE'].includes(ov.status)) {
         sum.offDays += 1;
         daily.push({
           date: dStr,
@@ -751,6 +764,25 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
             status: ov.status,
             overrideNote: ov.note || '',
             authorizedBy: ov.authorized_by || ''
+          });
+          continue;
+        }
+        if (spDay) {
+          sum.offDays += 1;
+          daily.push({
+            date: dStr,
+            empNo: emp.empNo,
+            staffId: emp.staffId,
+            name: emp.name,
+            role: emp.role,
+            avatar: emp.avatar || '',
+            firstIn: '-',
+            lastOut: '-',
+            workHours: 0,
+            lateMins: 0,
+            punchCount: 0,
+            status: 'HOLIDAY',
+            overrideNote: spDay.note || 'Public Holiday'
           });
           continue;
         }
@@ -794,9 +826,17 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
         continue;
       }
 
-      const dayStartMins = isSunday
-        ? sunStartMins
-        : (lateShiftWeeks.has(`${emp.key}|${wk}`) ? 600 : shiftStartMins);
+      const spShiftStartMins = (spDay && spDay.day_type === 'HOLIDAY_SHIFT')
+        ? (parseTimeToMins(spDay.shift_start) ?? sunStartMins)
+        : null;
+      const dayStartMins = spShiftStartMins !== null
+        ? spShiftStartMins
+        : (isSunday
+          ? sunStartMins
+          : (lateShiftWeeks.has(`${emp.key}|${wk}`) ? 600 : shiftStartMins));
+      const dayGraceMins = (spDay && spDay.day_type === 'HOLIDAY_SHIFT' && spDay.grace_mins !== null && spDay.grace_mins !== undefined && spDay.grace_mins !== '')
+        ? Math.max(0, Number(spDay.grace_mins) || 0)
+        : graceMins;
 
       sum.presentDays += 1;
       const firstTime = punches[0].punch_time.slice(11, 16);
@@ -830,8 +870,9 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
 
       let lateMins = 0;
       const isExcusedPunch = Boolean(ov && (ov.status === 'OFFICIAL_DUTY' || ov.status === 'EXCUSED'));
-      if (!isExcusedPunch && inMins !== null && inMins > (dayStartMins + graceMins)) {
-        lateMins = inMins - (dayStartMins + graceMins);
+      const isFullHolidayPunch = Boolean(spDay && spDay.day_type === 'FULL_HOLIDAY');
+      if (!isExcusedPunch && !isFullHolidayPunch && inMins !== null && inMins > (dayStartMins + dayGraceMins)) {
+        lateMins = inMins - (dayStartMins + dayGraceMins);
         sum.lateDays += 1;
         sum.lateMins += lateMins;
       } else {
@@ -841,6 +882,9 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
       const status = isExcusedPunch
         ? ov.status
         : (lateMins > 0 ? 'LATE' : (usedManualOut ? 'MANUAL_OUT' : (lastTime === '-' ? 'NO_OUT' : 'ON_TIME')));
+      const rowNote = (ov && ov.note)
+        ? ov.note
+        : (spDay && spDay.note ? `${spDay.note}${spDay.day_type === 'HOLIDAY_SHIFT' && spDay.shift_start ? ` (${spDay.shift_start}${spDay.shift_end ? '-' + spDay.shift_end : ''})` : ''}` : '');
       const row = {
         date: dStr,
         empNo: emp.empNo,
@@ -855,7 +899,7 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
         punchCount: punches.length,
         status,
         manualOutTime: manualOutTime,
-        overrideNote: ov ? (ov.note || '') : '',
+        overrideNote: rowNote,
         authorizedBy: ov ? (ov.authorized_by || '') : ''
       };
       daily.push(row);
@@ -872,7 +916,7 @@ function buildAttendanceReport(db, startIso, endIso, cfg) {
   const todayRows = daily.filter(r => r.date === todayIso);
   const kpis = {
     totalStaff: empList.length,
-    presentToday: todayRows.filter(r => r.status !== 'ABSENT').length,
+    presentToday: todayRows.filter(r => !['ABSENT', 'DAY_OFF', 'HOLIDAY', 'ANNUAL_LEAVE', 'SICK_LEAVE'].includes(r.status)).length,
     lateToday: todayRows.filter(r => r.status === 'LATE').length,
     absentToday: todayRows.filter(r => r.status === 'ABSENT').length
   };
@@ -929,10 +973,12 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
     if (st === 'LATE') return isTr ? 'Geç Kaldı' : 'Late';
     if (st === 'NO_OUT') return isTr ? 'Çıkış Yok' : 'No Check-Out';
     if (st === 'DAY_OFF') return isTr ? 'İzinli' : 'Day Off';
+    if (st === 'HOLIDAY') return isTr ? 'Resmi Tatil' : 'Public Holiday';
     if (st === 'OFFICIAL_DUTY') return isTr ? 'Dış Görev' : 'Official Duty';
     if (st === 'ANNUAL_LEAVE') return isTr ? 'Yıllık İzin' : 'Annual Leave';
     if (st === 'SICK_LEAVE') return isTr ? 'Raporlu' : 'Sick Leave';
     if (st === 'EXCUSED') return isTr ? 'Mazeretli' : 'Excused';
+    if (st === 'MANUAL_OUT') return isTr ? 'Çıkış Tamamlandı' : 'Check-Out Fixed';
     return isTr ? 'Gelmedi' : 'Absent';
   };
   const markOffDayCells = (row, col) => {
@@ -981,20 +1027,20 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
 
   // 2. Daily Attendance
   const ws2 = wb.addWorksheet(isTr ? 'Gunluk Giris Cikis' : 'Daily Attendance', { views: [{ state: 'frozen', ySplit: 1 }] });
-  ws2.columns = [{ width: 13 }, { width: 10 }, { width: 22 }, { width: 12 }, { width: 12 }, { width: 14 }, { width: 12 }, { width: 16 }];
+  ws2.columns = [{ width: 13 }, { width: 10 }, { width: 22 }, { width: 12 }, { width: 12 }, { width: 14 }, { width: 12 }, { width: 16 }, { width: 32 }];
   const h2 = ws2.getRow(1);
   (isTr
-    ? ['TARİH', 'ID', 'PERSONEL', 'İLK GİRİŞ', 'SON ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ (DK)', 'DURUM']
-    : ['DATE', 'EMP ID', 'STAFF NAME', 'FIRST IN', 'LAST OUT', 'HOURS', 'LATE (MIN)', 'STATUS']
+    ? ['TARİH', 'ID', 'PERSONEL', 'İLK GİRİŞ', 'SON ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ (DK)', 'DURUM', 'NOT / AÇIKLAMA']
+    : ['DATE', 'EMP ID', 'STAFF NAME', 'FIRST IN', 'LAST OUT', 'HOURS', 'LATE (MIN)', 'STATUS', 'NOTE / REASON']
   ).forEach((t, i) => { h2.getCell(i + 1).value = t; });
   styleHeader(h2);
   rep.daily.forEach((d, idx) => {
-    const r = ws2.addRow([d.date, d.empNo, d.name, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status)]);
+    const r = ws2.addRow([d.date, d.empNo, d.name, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status), d.overrideNote || '']);
     styleRow(r, idx);
     r.getCell(6).numFmt = hrFmt;
     r.getCell(7).numFmt = minFmt;
     if (d.status === 'LATE') markLateCells(r, [4, 7, 8]);
-    else if (d.status === 'DAY_OFF') markOffDayCells(r, 8);
+    else if (d.status === 'DAY_OFF' || d.status === 'HOLIDAY') markOffDayCells(r, 8);
   });
 
   // 3. Late & Absent
@@ -1002,17 +1048,17 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
   ws3.columns = ws2.columns;
   const h3 = ws3.getRow(1);
   (isTr
-    ? ['TARİH', 'ID', 'PERSONEL', 'İLK GİRİŞ', 'SON ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ (DK)', 'DURUM']
-    : ['DATE', 'EMP ID', 'STAFF NAME', 'FIRST IN', 'LAST OUT', 'HOURS', 'LATE (MIN)', 'STATUS']
+    ? ['TARİH', 'ID', 'PERSONEL', 'İLK GİRİŞ', 'SON ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ (DK)', 'DURUM', 'NOT / AÇIKLAMA']
+    : ['DATE', 'EMP ID', 'STAFF NAME', 'FIRST IN', 'LAST OUT', 'HOURS', 'LATE (MIN)', 'STATUS', 'NOTE / REASON']
   ).forEach((t, i) => { h3.getCell(i + 1).value = t; });
   styleHeader(h3, 'FFDC2626');
   rep.exceptions.forEach((d, idx) => {
-    const r = ws3.addRow([d.date, d.empNo, d.name, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status)]);
+    const r = ws3.addRow([d.date, d.empNo, d.name, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status), d.overrideNote || '']);
     styleRow(r, idx);
     r.getCell(6).numFmt = hrFmt;
     r.getCell(7).numFmt = minFmt;
     if (d.status === 'LATE') markLateCells(r, [4, 7, 8]);
-    else if (d.status === 'DAY_OFF') markOffDayCells(r, 8);
+    else if (d.status === 'DAY_OFF' || d.status === 'HOLIDAY') markOffDayCells(r, 8);
   });
 
   // 4+. Individual numbered staff sheets (1 - SHOLA, 2 - FAITH, ...) with clean HR profile header
@@ -1021,12 +1067,12 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
     const safeName = String(emp.name || 'Staff').replace(/[\\/*?:[\]]/g, '').trim().slice(0, 22);
     const sheetTitle = `${sIdx + 1} - ${safeName}`.slice(0, 31);
     const wsInd = wb.addWorksheet(sheetTitle, { views: [{ state: 'frozen', ySplit: 5, activeCell: 'A6' }] });
-    wsInd.columns = [{ width: 15 }, { width: 13 }, { width: 13 }, { width: 14 }, { width: 13 }, { width: 17 }];
+    wsInd.columns = [{ width: 15 }, { width: 13 }, { width: 13 }, { width: 14 }, { width: 13 }, { width: 17 }, { width: 32 }];
 
     // Profile card header rows 1..4
     for (let hr = 1; hr <= 4; hr++) {
       wsInd.getRow(hr).height = 20;
-      for (let hc = 1; hc <= 6; hc++) {
+      for (let hc = 1; hc <= 7; hc++) {
         const c = wsInd.getRow(hr).getCell(hc);
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
         if (hr === 4) {
@@ -1035,10 +1081,10 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
       }
     }
     wsInd.mergeCells('A1:A4');
-    wsInd.mergeCells('B1:F1');
-    wsInd.mergeCells('B2:F2');
-    wsInd.mergeCells('B3:F3');
-    wsInd.mergeCells('B4:F4');
+    wsInd.mergeCells('B1:G1');
+    wsInd.mergeCells('B2:G2');
+    wsInd.mergeCells('B3:G3');
+    wsInd.mergeCells('B4:G4');
 
     const cName = wsInd.getCell('B1');
     cName.value = String(emp.name || '').toUpperCase();
@@ -1079,18 +1125,18 @@ async function generateAttendanceExcel(db, startIso, endIso, cfg, lang = 'en') {
 
     const hi = wsInd.getRow(5);
     (isTr
-      ? ['TARİH', 'İLK GİRİŞ', 'SON ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ (DK)', 'DURUM']
-      : ['DATE', 'FIRST IN', 'LAST OUT', 'HOURS', 'LATE (MIN)', 'STATUS']
+      ? ['TARİH', 'İLK GİRİŞ', 'SON ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ (DK)', 'DURUM', 'NOT / AÇIKLAMA']
+      : ['DATE', 'FIRST IN', 'LAST OUT', 'HOURS', 'LATE (MIN)', 'STATUS', 'NOTE / REASON']
     ).forEach((t, i) => { hi.getCell(i + 1).value = t; });
     styleHeader(hi, 'FF334155');
     const empRows = rep.daily.filter(d => d.empNo === emp.empNo && d.name === emp.name);
     empRows.forEach((d, idx) => {
-      const r = wsInd.addRow([d.date, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status)]);
+      const r = wsInd.addRow([d.date, d.firstIn, d.lastOut, d.workHours, d.lateMins, statusLabel(d.status), d.overrideNote || '']);
       styleRow(r, idx);
       r.getCell(4).numFmt = hrFmt;
       r.getCell(5).numFmt = minFmt;
       if (d.status === 'LATE') markLateCells(r, [2, 5, 6]);
-      else if (d.status === 'DAY_OFF') markOffDayCells(r, 6);
+      else if (d.status === 'DAY_OFF' || d.status === 'HOLIDAY') markOffDayCells(r, 6);
       r.eachCell({ includeEmpty: true }, (c) => { c.protection = { locked: false }; });
     });
     // Lock only header & profile photo objects; data rows remain directly editable

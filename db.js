@@ -407,6 +407,16 @@ function initDatabase() {
       created_at TEXT DEFAULT (datetime('now', 'localtime')),
       UNIQUE(emp_no, override_date)
     );
+    CREATE TABLE IF NOT EXISTS attendance_special_days (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      special_date TEXT NOT NULL UNIQUE,
+      day_type TEXT NOT NULL DEFAULT 'HOLIDAY_SHIFT',
+      shift_start TEXT DEFAULT '12:00',
+      shift_end TEXT DEFAULT '17:00',
+      grace_mins INTEGER DEFAULT 15,
+      note TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   try {

@@ -58,6 +58,7 @@ const translations = {
     att_kpi_late: "BUGÜN GEÇ",
     att_kpi_absent: "GELMEYEN",
     att_btn_sync: "Cihazdan Çek",
+    att_btn_special_day: "Özel Gün / Tatil",
     att_btn_settings: "Cihaz Ayarları",
     att_tab_summary: "Aylık Özet",
     att_tab_daily: "Günlük Giriş / Çıkış",
@@ -253,8 +254,19 @@ const translations = {
     att_ov_start: "Başlangıç Tarihi *",
     att_ov_end: "Bitiş Tarihi *",
     att_ov_status: "Durum *",
+    att_ov_out_time: "Çıkış Saati (Opsiyonel / Unutulan Çıkış)",
     att_ov_note: "Mazeret / Görev Notu",
     att_ov_note_ph: "Örn: Lokogoma kurulum devamı, Pazar çalıştı Çarşamba izinli...",
+    att_sp_title: "📅 Özel Gün / Resmi Tatil Vardiyası",
+    att_sp_date: "Tarih *",
+    att_sp_type: "Çalışma Şekli *",
+    att_sp_start: "Başlangıç *",
+    att_sp_end: "Bitiş",
+    att_sp_grace: "Tolerans (dk)",
+    att_sp_note: "Tatil / Özel Gün Adı *",
+    att_sp_note_ph: "Örn: Christmas Day — Public Holiday",
+    att_sp_clear_ov: "Bu tarihteki eski tekil mazeret kayıtlarını temizle (önerilen)",
+    att_sp_saved_list: "Kayıtlı Özel Günler",
     settings_client_title: "🖥️ 2. Bilgisayar / Ana Terminale Bağlan",
     settings_client_desc: "Bu bilgisayarı mağazadaki Ana Terminal PC'ye tek tıkla bağlayın (ayrı veritabanı açılmaz).",
     btn_scan_terminals: "🔍 Ana Terminali Otomatik Bul",
@@ -902,6 +914,7 @@ const translations = {
     att_kpi_late: "LATE TODAY",
     att_kpi_absent: "ABSENT TODAY",
     att_btn_sync: "Sync Device",
+    att_btn_special_day: "Special Day / Holiday",
     att_btn_settings: "Device Settings",
     att_tab_summary: "Monthly Summary",
     att_tab_daily: "Daily Check-In / Out",
@@ -1097,8 +1110,19 @@ const translations = {
     att_ov_start: "Start Date *",
     att_ov_end: "End Date *",
     att_ov_status: "Status *",
+    att_ov_out_time: "Check-Out Time (Optional / Forgotten Exit)",
     att_ov_note: "Excuse / Duty Note",
     att_ov_note_ph: "e.g. Leftover installation at customer house, Sunday rotation Day Off...",
+    att_sp_title: "📅 Special Day / Public Holiday Shift",
+    att_sp_date: "Date *",
+    att_sp_type: "Schedule Type *",
+    att_sp_start: "Start Time *",
+    att_sp_end: "End Time",
+    att_sp_grace: "Grace (min)",
+    att_sp_note: "Holiday / Event Name *",
+    att_sp_note_ph: "e.g. Christmas Day — Public Holiday",
+    att_sp_clear_ov: "Clear existing individual excuses on this date (recommended)",
+    att_sp_saved_list: "Saved Special Days",
     settings_client_title: "🖥️ 2nd PC / Connect to Main Terminal",
     settings_client_desc: "Connect this PC to your store's Main Terminal PC in 1 click (shares live database).",
     btn_scan_terminals: "🔍 Auto-Find Main Terminal PC",
@@ -2364,7 +2388,7 @@ function updateChristmasHolidayBanner() {
     const isTr = currentLang === 'tr';
     const festiveOn = document.body.classList.contains('festive-christmas');
 
-    if ((isDec25 || isDec26) && festiveOn && !window._xmasRibbonDismissed) {
+    if ((isDec25 || isDec26) && !window._xmasRibbonDismissed) {
       if (txtEl) {
         if (isDec25) {
           txtEl.textContent = isTr
@@ -15074,6 +15098,7 @@ function renderAttendanceStatusBadge(st, note = '') {
   if (st === 'LATE') return `<span style="color:#d97706; font-weight:800;">⏰ ${isTr ? 'Geç Kaldı' : 'Late'}</span>`;
   if (st === 'NO_OUT') return `<span style="color:#0284c7; font-weight:800;">● ${isTr ? 'Çıkış Yok' : 'No Out'}</span>`;
   if (st === 'DAY_OFF') return `<span style="color:#0284c7; font-weight:800;">🏖️ ${isTr ? 'İzinli' : 'Day Off'}</span>${noteHtml}`;
+  if (st === 'HOLIDAY') return `<span style="color:#0284c7; font-weight:800;">🎉 ${isTr ? 'Resmi Tatil' : 'Public Holiday'}</span>${noteHtml}`;
   if (st === 'OFFICIAL_DUTY') return `<span style="color:#10b981; font-weight:800;">🛠️ ${isTr ? 'Dış Görev' : 'Official Duty'}</span>${noteHtml}`;
   if (st === 'ANNUAL_LEAVE') return `<span style="color:#6366f1; font-weight:800;">✈️ ${isTr ? 'Yıllık İzin' : 'Annual Leave'}</span>${noteHtml}`;
   if (st === 'SICK_LEAVE') return `<span style="color:#8b5cf6; font-weight:800;">🏥 ${isTr ? 'Raporlu' : 'Sick Leave'}</span>${noteHtml}`;
@@ -15272,6 +15297,7 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
           ['OFFICIAL_DUTY', 'Dış Görev / Müşteri Evi İşi'],
           ['MANUAL_OUT', 'Unutulan Çıkış Saatini Tamamla'],
           ['DAY_OFF', 'Haftalık İzin (Day Off)'],
+          ['HOLIDAY', 'Resmi Tatil (Public Holiday)'],
           ['ANNUAL_LEAVE', 'Yıllık İzin'],
           ['SICK_LEAVE', 'Hastalık / Raporlu'],
           ['EXCUSED', 'Mazeretli (Geç Kalma / Devamsızlık Affı)'],
@@ -15281,6 +15307,7 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
           ['OFFICIAL_DUTY', 'Official Duty / Field Work'],
           ['MANUAL_OUT', 'Fix Forgotten Check-Out Time'],
           ['DAY_OFF', 'Day Off (Weekly Rest)'],
+          ['HOLIDAY', 'Public Holiday'],
           ['ANNUAL_LEAVE', 'Annual Leave'],
           ['SICK_LEAVE', 'Sick Leave'],
           ['EXCUSED', 'Excused (Late / Absence Waived)'],
@@ -15288,7 +15315,7 @@ function openAttendanceOverrideModal(staffId, empNo, encName, dateIso = '', curS
         ];
     ovSel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
   }
-  const validOpts = ['OFFICIAL_DUTY', 'MANUAL_OUT', 'DAY_OFF', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'AUTO'];
+  const validOpts = ['OFFICIAL_DUTY', 'MANUAL_OUT', 'DAY_OFF', 'HOLIDAY', 'ANNUAL_LEAVE', 'SICK_LEAVE', 'EXCUSED', 'AUTO'];
   const initialStatus = curStatus === 'NO_OUT'
     ? 'MANUAL_OUT'
     : (validOpts.includes(curStatus) ? curStatus : 'DAY_OFF');
@@ -15334,6 +15361,112 @@ async function handleSaveAttendanceOverride(e) {
     loadAttendance();
   } catch (err) {
     showResultModal({ status: 'error', title: isTr ? 'Hata' : 'Error', message: err.message, autoCloseMs: 0 });
+  }
+}
+
+function toggleSpecialDayShiftFields() {
+  const type = document.getElementById('att-sp-type')?.value || 'HOLIDAY_SHIFT';
+  const wrap = document.getElementById('att-sp-shift-wrap');
+  if (wrap) wrap.style.display = type === 'HOLIDAY_SHIFT' ? 'grid' : 'none';
+}
+
+async function loadSpecialDaysList() {
+  const box = document.getElementById('att-sp-list');
+  if (!box) return;
+  const isTr = currentLang === 'tr';
+  try {
+    const res = await fetch('/api/attendance/special-days');
+    const d = await res.json().catch(() => ({}));
+    const items = (d && d.items) || [];
+    if (!items.length) {
+      box.innerHTML = `<div style="font-size:11.5px; color:var(--text-muted);">${isTr ? 'Henüz kayıtlı özel gün yok.' : 'No special days configured yet.'}</div>`;
+      return;
+    }
+    box.innerHTML = items.map(it => {
+      const label = it.day_type === 'FULL_HOLIDAY'
+        ? (isTr ? 'Tam Tatil' : 'Full Holiday')
+        : `${it.shift_start || '12:00'}–${it.shift_end || '17:00'} (+${Number(it.grace_mins || 0)} ${isTr ? 'dk' : 'm'})`;
+      return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 9px; border-radius:7px; background:var(--bg-main); border:1px solid var(--border-color); font-size:11.5px;">
+        <div><strong>${escapeHtml(it.special_date)}</strong> · <span style="color:#f59e0b; font-weight:700;">${escapeHtml(label)}</span>${it.note ? ` — <span style="color:var(--text-muted);">${escapeHtml(it.note)}</span>` : ''}</div>
+        <button type="button" onclick="deleteSpecialDay('${escapeHtml(it.special_date)}')" title="${isTr ? 'Sil' : 'Delete'}" style="background:transparent; border:none; color:var(--accent-red); font-weight:800; font-size:14px; cursor:pointer; padding:0 4px;">&times;</button>
+      </div>`;
+    }).join('');
+  } catch (_) {
+    box.innerHTML = '';
+  }
+}
+
+function openSpecialDayModal() {
+  const isTr = currentLang === 'tr';
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const dEl = document.getElementById('att-sp-date');
+  if (dEl) dEl.value = document.getElementById('att-end-date')?.value || todayIso;
+
+  const sel = document.getElementById('att-sp-type');
+  if (sel) {
+    sel.innerHTML = isTr
+      ? '<option value="HOLIDAY_SHIFT">Özel Mesai Saati (Tatil / Yarım Gün)</option><option value="FULL_HOLIDAY">Tam Resmi Tatil (Mağaza Kapalı)</option>'
+      : '<option value="HOLIDAY_SHIFT">Custom Shift Hours (Holiday / Special Day)</option><option value="FULL_HOLIDAY">Full Public Holiday (Store Closed)</option>';
+    sel.value = 'HOLIDAY_SHIFT';
+  }
+  const cfg = (cachedAttendanceData && cachedAttendanceData.config) || {};
+  const sEl = document.getElementById('att-sp-start');
+  const eEl = document.getElementById('att-sp-end');
+  const gEl = document.getElementById('att-sp-grace');
+  const nEl = document.getElementById('att-sp-note');
+  if (sEl) sEl.value = cfg.sunStart || cfg.shiftStart || '10:00';
+  if (eEl) eEl.value = cfg.sunEnd || cfg.shiftEnd || '17:00';
+  if (gEl) gEl.value = String(cfg.graceMins !== undefined ? cfg.graceMins : 15);
+  if (nEl) nEl.value = '';
+  toggleSpecialDayShiftFields();
+  loadSpecialDaysList();
+  openModal('modal-att-special-day');
+}
+
+async function handleSaveSpecialDay(e) {
+  e.preventDefault();
+  const isTr = currentLang === 'tr';
+  const payload = {
+    specialDate: document.getElementById('att-sp-date')?.value || '',
+    dayType: document.getElementById('att-sp-type')?.value || 'HOLIDAY_SHIFT',
+    shiftStart: document.getElementById('att-sp-start')?.value || '12:00',
+    shiftEnd: document.getElementById('att-sp-end')?.value || '17:00',
+    graceMins: parseInt(document.getElementById('att-sp-grace')?.value || '15', 10) || 0,
+    note: document.getElementById('att-sp-note')?.value.trim() || '',
+    clearOverrides: Boolean(document.getElementById('att-sp-clear-ov')?.checked)
+  };
+  try {
+    const res = await fetch('/api/attendance/special-days', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.ok) throw new Error(d.error || `HTTP ${res.status}`);
+    closeModal('modal-att-special-day');
+    showResultModal({
+      status: 'success',
+      title: isTr ? 'Kaydedildi' : 'Saved',
+      message: isTr ? `${payload.specialDate} özel gün ayarı uygulandı.` : `Special day schedule saved for ${payload.specialDate}.`
+    });
+    loadAttendance();
+  } catch (err) {
+    showResultModal({ status: 'error', title: isTr ? 'Hata' : 'Error', message: err.message, autoCloseMs: 0 });
+  }
+}
+
+async function deleteSpecialDay(dateIso) {
+  const isTr = currentLang === 'tr';
+  try {
+    const res = await fetch(`/api/attendance/special-days/${encodeURIComponent(dateIso)}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    await loadSpecialDaysList();
+    loadAttendance();
+    showToast(isTr ? `${dateIso} silindi.` : `Removed ${dateIso}.`, 'info');
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
