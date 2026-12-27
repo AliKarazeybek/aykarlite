@@ -631,11 +631,11 @@ const translations = {
     settings_theme_desc: "Açık ve koyu tema arasında geçiş yapın.",
     theme_light_btn: "☀️ Gündüz (Açık)",
     theme_dark_btn: "🌙 Gece (Koyu)",
-    settings_festive_title: "🎄 Yılbaşı / Christmas Süslemesi",
-    settings_festive_desc: "Logo Noel şapkası, çam ağacı ve üst yılbaşı ışıklarını açıp kapatın.",
-    festive_on_btn: "🎄 Açık",
+    settings_festive_title: "✨ Yılbaşı Teması",
+    settings_festive_desc: "Kar efekti ve Yeni Yıl 2027 üst şeridini açıp kapatın.",
+    festive_on_btn: "✨ Açık",
     festive_off_btn: "Kapalı",
-    festive_banner: "🎄 Mutlu Yıllar 2027 ❄️",
+    festive_banner: "✨ Mutlu Yıllar 2027 ❄️",
     settings_store_title: "Mağaza & Şube Kimliği",
     settings_store_desc: "Sol üstteki logo, pencere başlığı ve Windows görev çubuğu simgesi mağazanızın baş harfine göre anında güncellenir.",
     btn_save_store_settings: "💾 Mağaza Adını Kaydet",
@@ -1487,11 +1487,11 @@ const translations = {
     settings_theme_desc: "Switch between light and dark visual themes.",
     theme_light_btn: "☀️ Light Mode",
     theme_dark_btn: "🌙 Dark Mode",
-    settings_festive_title: "🎄 Christmas / New Year Decor",
-    settings_festive_desc: "Toggle the logo Santa hat, tree and top festive fairy lights.",
-    festive_on_btn: "🎄 On",
+    settings_festive_title: "✨ New Year Theme",
+    settings_festive_desc: "Toggle snowfall effect and Happy New Year 2027 header.",
+    festive_on_btn: "✨ On",
     festive_off_btn: "Off",
-    festive_banner: "🎄 Happy New Year 2027 ❄️",
+    festive_banner: "✨ Happy New Year 2027 ❄️",
     settings_store_title: "Store & Branch Identity",
     settings_store_desc: "Top-left logo, window title and taskbar icon update live according to store initials.",
     btn_save_store_settings: "💾 Save Store Settings",
@@ -2377,38 +2377,10 @@ function setAppTheme(theme) {
 
 function updateChristmasHolidayBanner() {
   try {
-    const ribbon = document.getElementById('christmas-holiday-ribbon');
-    const txtEl = document.getElementById('christmas-holiday-text');
     const topBadge = document.querySelector('.festive-header-banner');
-    const now = new Date();
-    const m = now.getMonth();
-    const d = now.getDate();
-    const isDec25 = (m === 11 && d === 25);
-    const isDec26 = (m === 11 && d === 26);
     const isTr = currentLang === 'tr';
-    const festiveOn = document.body.classList.contains('festive-christmas');
-
-    if ((isDec25 || isDec26) && !window._xmasRibbonDismissed) {
-      if (txtEl) {
-        if (isDec25) {
-          txtEl.textContent = isTr
-            ? '🎄 Merry Christmas! Tüm ekibimize ve değerli müşterilerimize huzur, sağlık ve mutluluk dolu bir bayram dileriz! 🎁'
-            : '🎄 Merry Christmas! Wishing our team and valued customers peace, joy, and a wonderful holiday! 🎁';
-        } else {
-          txtEl.textContent = isTr
-            ? '🎁 Happy Boxing Day! Tüm ekibimize keyifli, huzurlu ve bereketli bir tatil dileriz! 🎄'
-            : '🎁 Happy Boxing Day! Wishing everyone continued joy, peace, and a blessed holiday! 🎄';
-        }
-      }
-      if (ribbon) ribbon.style.display = 'flex';
-    } else if (ribbon) {
-      ribbon.style.display = 'none';
-    }
-
     if (topBadge) {
-      if (isDec25) topBadge.textContent = '🎄 Merry Christmas! 🎁';
-      else if (isDec26) topBadge.textContent = '🎁 Happy Boxing Day! 🎄';
-      else topBadge.textContent = isTr ? '🎄 Mutlu Yıllar 2027 ❄️' : '🎄 Happy New Year 2027 ❄️';
+      topBadge.textContent = isTr ? '✨ Mutlu Yıllar 2027 ❄️' : '✨ Happy New Year 2027 ❄️';
     }
   } catch (_) {}
 }
@@ -2434,8 +2406,8 @@ function setAppFestive(enabled) {
   }).catch(() => {});
   showToast(
     currentLang === 'en'
-      ? (isOn ? 'Christmas decorations enabled 🎄' : 'Christmas decorations hidden')
-      : (isOn ? 'Yılbaşı süslemesi açıldı 🎄' : 'Yılbaşı süslemesi kapatıldı'),
+      ? (isOn ? 'New Year theme enabled ✨' : 'New Year theme hidden')
+      : (isOn ? 'Yılbaşı teması açıldı ✨' : 'Yılbaşı teması kapatıldı'),
     'info'
   );
 }
