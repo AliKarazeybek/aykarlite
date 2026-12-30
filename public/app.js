@@ -2494,6 +2494,57 @@ function updateChristmasHolidayBanner() {
   } catch (_) {}
 }
 
+function updateNewYearCountdown() {
+  try {
+    const pill = document.getElementById('new-year-countdown-pill');
+    if (!pill) return;
+    if (!document.body.classList.contains('festive-christmas')) {
+      pill.style.display = 'none';
+      return;
+    }
+    const now = new Date();
+    const target = new Date(2027, 0, 1, 0, 0, 0, 0);
+    const endCelebrate = new Date(2027, 0, 5, 0, 0, 0, 0);
+    const isTr = currentLang === 'tr';
+
+    if (now >= endCelebrate) {
+      pill.style.display = 'none';
+      return;
+    }
+    pill.style.display = '';
+
+    const diffMs = target.getTime() - now.getTime();
+    if (diffMs <= 0) {
+      pill.textContent = isTr ? '🎉 Hoş Geldin 2027! ✨' : '🎉 Welcome 2027! ✨';
+      pill.style.background = 'rgba(251, 191, 36, 0.18)';
+      pill.style.borderColor = 'rgba(251, 191, 36, 0.55)';
+      pill.style.color = '#fbbf24';
+      return;
+    }
+
+    const totalSec = Math.floor(diffMs / 1000);
+    const days = Math.floor(totalSec / 86400);
+    const hours = Math.floor((totalSec % 86400) / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const p = (n) => String(n).padStart(2, '0');
+    const timeStr = days > 0
+      ? `${days}${isTr ? 'g' : 'd'} ${p(hours)}:${p(mins)}:${p(secs)}`
+      : `${p(hours)}:${p(mins)}:${p(secs)}`;
+    pill.textContent = `⏳ ${timeStr}`;
+
+    if (days === 0 && hours === 0) {
+      pill.style.background = 'rgba(251, 191, 36, 0.18)';
+      pill.style.borderColor = 'rgba(251, 191, 36, 0.55)';
+      pill.style.color = '#fbbf24';
+    } else {
+      pill.style.background = 'rgba(56, 189, 248, 0.14)';
+      pill.style.borderColor = 'rgba(56, 189, 248, 0.4)';
+      pill.style.color = '#38bdf8';
+    }
+  } catch (_) {}
+}
+
 function applyFestiveTheme(enabled) {
   const isOn = Boolean(enabled);
   document.body.classList.toggle('festive-christmas', isOn);
@@ -2503,6 +2554,7 @@ function applyFestiveTheme(enabled) {
   if (onBtn) onBtn.className = isOn ? 'btn-primary' : 'btn-secondary';
   if (offBtn) offBtn.className = isOn ? 'btn-secondary' : 'btn-primary';
   updateChristmasHolidayBanner();
+  updateNewYearCountdown();
 }
 
 function setAppFestive(enabled) {
@@ -2529,6 +2581,7 @@ function setAppFestive(enabled) {
     applyFestiveTheme(true);
   }
   setInterval(updateChristmasHolidayBanner, 60000);
+  setInterval(updateNewYearCountdown, 1000);
 })();
 
 function updatePageTitle() {
