@@ -174,8 +174,8 @@ function attachSaleLineItems(sales) {
   const ids = list.map((s) => s.id).filter(Boolean);
   if (!ids.length) {
     return Array.isArray(sales)
-      ? list.map((s) => ({ ...s, line_items: [] }))
-      : { ...sales, line_items: [] };
+      ? list.map((s) => ({ ...s, line_items: [], is_delivered: false, delivered_date: '', source_locations: '' }))
+      : { ...sales, line_items: [], is_delivered: false, delivered_date: '', source_locations: '' };
   }
   const placeholders = ids.map(() => '?').join(',');
   const rows = db.prepare(
@@ -196,7 +196,74 @@ function attachSaleLineItems(sales) {
       has_image: r.has_image ? 1 : 0
     });
   }
-  const mapped = list.map((s) => ({ ...s, line_items: bySale.get(s.id) || [] }));
+
+  // Real delivery truth from deliveries table (exclude partial deliveries)
+  const deliveredByReceipt = new Map();
+  try {
+    const delivRows = db.prepare(`
+      SELECT UPPER(TRIM(receipt_no)) AS rn, delivery_date, status
+      FROM deliveries
+      WHERE receipt_no IS NOT NULL AND TRIM(receipt_no) != ''
+        AND (
+          UPPER(COALESCE(status, '')) LIKE '%DELIVER%'
+          OR UPPER(COALESCE(status, '')) LIKE '%GİTTİ%'
+          OR UPPER(COALESCE(status, '')) LIKE '%GITTI%'
+          OR UPPER(COALESCE(status, '')) LIKE '%TESLİM%'
+          OR UPPER(COALESCE(status, '')) LIKE '%TESLIM%'
+        )
+        AND UPPER(COALESCE(status, '')) NOT LIKE '%PARTIAL%'
+        AND UPPER(COALESCE(status, '')) NOT LIKE '%PARÇA%'
+      ORDER BY id DESC
+    `).all();
+    for (const d of delivRows) {
+      if (d.rn && !deliveredByReceipt.has(d.rn)) {
+        deliveredByReceipt.set(d.rn, d.delivery_date || '');
+      }
+    }
+  } catch (_) {}
+
+  // Secondary source fallback from warehouse_reservations when older delivered sale has empty item locations
+  const resStatusBySale = new Map();
+  try {
+    const resRows = db.prepare(`SELECT sale_id, product_status FROM warehouse_reservations WHERE sale_id IN (${placeholders})`).all(...ids);
+    for (const rr of resRows) {
+      if (rr.sale_id && rr.product_status) resStatusBySale.set(rr.sale_id, String(rr.product_status).trim());
+    }
+  } catch (_) {}
+
+  const DELIVERED_TOKENS = new Set(['DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ']);
+  const NON_SOURCE_TOKENS = new Set(['DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ', 'PENDING', 'BEKLEMEDE', 'CANCELLED', 'İPTAL', 'IPTAL', '']);
+
+  const mapped = list.map((s) => {
+    const items = bySale.get(s.id) || [];
+    const uniqueLocs = Array.from(new Set(
+      items
+        .map((it) => String(it.location || '').trim())
+        .filter((loc) => loc && !warehouseFormService.isServiceFeeLocation(loc))
+    ));
+    const rawStU = String(s.status || '').trim().toUpperCase();
+    const rnU = String(s.receipt_no || '').trim().toUpperCase();
+    const hasDelivRow = rnU ? deliveredByReceipt.has(rnU) : false;
+    const isDelivered = !Number(s.is_cancelled) && (hasDelivRow || DELIVERED_TOKENS.has(rawStU));
+    const deliveredDate = hasDelivRow ? (deliveredByReceipt.get(rnU) || '') : '';
+
+    let sourceLocs = uniqueLocs.join(', ');
+    if (!sourceLocs && !NON_SOURCE_TOKENS.has(rawStU)) {
+      sourceLocs = String(s.status || '').trim();
+    }
+    if (!sourceLocs && resStatusBySale.has(s.id)) {
+      const wrSt = resStatusBySale.get(s.id);
+      if (!NON_SOURCE_TOKENS.has(wrSt.toUpperCase())) sourceLocs = wrSt;
+    }
+
+    return {
+      ...s,
+      line_items: items,
+      is_delivered: isDelivered,
+      delivered_date: deliveredDate,
+      source_locations: sourceLocs
+    };
+  });
   return Array.isArray(sales) ? mapped : mapped[0];
 }
 
@@ -205,6 +272,20 @@ function buildSalesListQuery(filters = {}) {
   const { search, staff, status, startDate, endDate } = filters;
   let query = 'SELECT * FROM sales WHERE COALESCE(is_cancelled, 0) = 0';
   const params = [];
+
+  const deliveredSubquery = `UPPER(TRIM(receipt_no)) IN (
+    SELECT UPPER(TRIM(receipt_no)) FROM deliveries
+    WHERE receipt_no IS NOT NULL AND TRIM(receipt_no) != ''
+      AND (
+        UPPER(COALESCE(status, '')) LIKE '%DELIVER%'
+        OR UPPER(COALESCE(status, '')) LIKE '%GİTTİ%'
+        OR UPPER(COALESCE(status, '')) LIKE '%GITTI%'
+        OR UPPER(COALESCE(status, '')) LIKE '%TESLİM%'
+        OR UPPER(COALESCE(status, '')) LIKE '%TESLIM%'
+      )
+      AND UPPER(COALESCE(status, '')) NOT LIKE '%PARTIAL%'
+      AND UPPER(COALESCE(status, '')) NOT LIKE '%PARÇA%'
+  )`;
 
   if (search) {
     query += ' AND (receipt_no LIKE ? OR customer_name LIKE ? OR phone LIKE ? OR items LIKE ?)';
@@ -221,9 +302,9 @@ function buildSalesListQuery(filters = {}) {
     } else if (status === 'PAID_IN_FULL') {
       query += ' AND balance <= 0';
     } else if (status === 'DELIVERED') {
-      query += " AND UPPER(TRIM(status)) IN ('DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ')";
+      query += ` AND (UPPER(TRIM(status)) IN ('DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ') OR ${deliveredSubquery})`;
     } else if (status === 'PENDING_DELIVERY') {
-      query += " AND UPPER(TRIM(status)) NOT IN ('DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ')";
+      query += ` AND UPPER(TRIM(status)) NOT IN ('DELIVERED', 'TESLİM EDİLDİ', 'TESLIM EDILDI', 'GITTI', 'GİTTİ') AND NOT (${deliveredSubquery})`;
     } else {
       query += ' AND UPPER(TRIM(status)) = ?';
       params.push(String(status).trim().toUpperCase());
@@ -1350,12 +1431,12 @@ function runSystemHealthCheck() {
     issues.push({ severity: 'critical', code: 'DB_CORRUPT', repairable: false, message_tr: e.message, message_en: e.message });
   }
 
-  // 2. Sales math check (total - paid == balance, no negative balance)
+  // 2. Sales math check (total - paid - discount == balance, no negative balance)
   const badMath = db.prepare(`
-    SELECT receipt_no, customer_name, total_amount, paid_amount, balance
+    SELECT receipt_no, customer_name, total_amount, paid_amount, COALESCE(discount_amount, 0) AS discount_amount, balance
     FROM sales
     WHERE COALESCE(is_cancelled, 0) = 0
-      AND (ABS((total_amount - paid_amount) - balance) > 0.5 OR balance < -0.5)
+      AND (ABS((total_amount - paid_amount - COALESCE(discount_amount, 0)) - balance) > 0.5 OR balance < -0.5)
   `).all();
   checks.push({ id: 'sales_math', ok: badMath.length === 0, label_tr: 'Satış & Bakiye Matematiği', label_en: 'Sales & Balance Math', detail: badMath.length === 0 ? 'OK' : `${badMath.length} kayıt` });
   badMath.slice(0, 5).forEach(r => {
@@ -1496,9 +1577,9 @@ function repairSafeDataDrift() {
   runInTransaction(() => {
     const fixedBal = db.prepare(`
       UPDATE sales
-      SET balance = MAX(0, COALESCE(total_amount, 0) - COALESCE(paid_amount, 0))
+      SET balance = MAX(0, COALESCE(total_amount, 0) - COALESCE(paid_amount, 0) - COALESCE(discount_amount, 0))
       WHERE COALESCE(is_cancelled, 0) = 0
-        AND (ABS((COALESCE(total_amount, 0) - COALESCE(paid_amount, 0)) - COALESCE(balance, 0)) > 0.5 OR balance < 0)
+        AND (ABS((COALESCE(total_amount, 0) - COALESCE(paid_amount, 0) - COALESCE(discount_amount, 0)) - COALESCE(balance, 0)) > 0.5 OR balance < 0)
     `).run();
     if (fixedBal.changes > 0) repaired.push(`sales.balance (${fixedBal.changes})`);
 
@@ -2172,9 +2253,32 @@ app.get('/api/sales/print-html', (req, res) => {
   }
 });
 
+function normalizePromisedDateStr(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  let y = 0, m = 0, d = 0;
+  let match = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (match) {
+    y = parseInt(match[1], 10);
+    m = parseInt(match[2], 10);
+    d = parseInt(match[3], 10);
+  } else {
+    match = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (!match) return s;
+    d = parseInt(match[1], 10);
+    m = parseInt(match[2], 10);
+    y = parseInt(match[3], 10);
+  }
+  if (!y || m < 1 || m > 12 || d < 1) return '';
+  const maxDay = new Date(y, m, 0).getDate();
+  const clampedDay = Math.min(d, maxDay);
+  return `${String(clampedDay).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+}
+
 app.post('/api/sales', (req, res) => {
   try {
-    const { receipt_no, date, customer_name, phone, total_amount, paid_amount, payment_method, status, sales_staff, notes } = req.body;
+    const { receipt_no, date, customer_name, phone, total_amount, paid_amount, discount_amount, coupon_note, payment_method, status, sales_staff, notes, promised_delivery_date } = req.body;
+    const normPromised = normalizePromisedDateStr(promised_delivery_date);
     const normReceipt = (receipt_no || '').toUpperCase().trim();
     if (!normReceipt) {
       return res.status(400).json({ error: 'Receipt number is required.' });
@@ -2195,13 +2299,15 @@ app.post('/api/sales', (req, res) => {
     const itemsSummary = buildSaleItemsSummaryText(lineItems);
 
     const total = parseFloat(total_amount) || 0;
+    const discount = Math.max(0, parseFloat(discount_amount) || 0);
+    const couponNote = String(coupon_note || '').trim();
     const paid = parseFloat(paid_amount) || 0;
-    const balance = total - paid;
+    const balance = total - paid - discount;
 
     const { newSale, newSaleWithLines, anyDeducted } = runInTransaction(() => {
       const stmt = db.prepare(`
-        INSERT INTO sales (receipt_no, date, customer_name, phone, total_amount, paid_amount, balance, payment_method, status, sales_staff, items, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO sales (receipt_no, date, customer_name, phone, total_amount, paid_amount, discount_amount, coupon_note, balance, payment_method, status, sales_staff, items, notes, promised_delivery_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       stmt.run(
@@ -2211,12 +2317,15 @@ app.post('/api/sales', (req, res) => {
         phone || '',
         total,
         paid,
+        discount,
+        couponNote,
         balance,
         payment_method || '',
         status || '',
         sales_staff || '',
         itemsSummary,
-        notes || ''
+        notes || '',
+        normPromised
       );
 
       const created = db.prepare('SELECT * FROM sales WHERE receipt_no = ?').get(normReceipt);
@@ -2256,6 +2365,14 @@ app.post('/api/sales', (req, res) => {
       console.warn('[Reservations/Production] auto-create warning:', re.message);
     }
 
+    // Auto-sync sale into Daily Customer Follow-up (converts same-day walk-in to Sold or creates new Sold row)
+    try {
+      const fuSync = syncSaleToCustomerFollowup(newSaleWithLines);
+      if (fuSync) broadcast('CUSTOMER_FOLLOWUP_UPDATED', fuSync.row || { sale_id: newSale.id, action: fuSync.action });
+    } catch (fe) {
+      console.warn('[CustomerFollowup] auto-sync warning:', fe.message);
+    }
+
     broadcast('SALE_CREATED', newSaleWithLines);
     res.status(201).json(newSaleWithLines);
   } catch (err) {
@@ -2266,7 +2383,7 @@ app.post('/api/sales', (req, res) => {
 app.put('/api/sales/:id', (req, res) => {
   try {
     const id = req.params.id;
-    const { receipt_no, date, customer_name, phone, total_amount, paid_amount, payment_method, status, sales_staff, notes } = req.body;
+    const { receipt_no, date, customer_name, phone, total_amount, paid_amount, discount_amount, coupon_note, payment_method, status, sales_staff, notes, promised_delivery_date } = req.body;
     const normReceipt = (receipt_no || '').toUpperCase().trim();
     const duplicate = db.prepare('SELECT id, receipt_no, customer_name, date FROM sales WHERE UPPER(TRIM(receipt_no)) = ? AND id != ?').get(normReceipt, id);
     if (duplicate) {
@@ -2283,18 +2400,27 @@ app.put('/api/sales/:id', (req, res) => {
     }
     const itemsSummary = buildSaleItemsSummaryText(lineItems);
 
-    const total = parseFloat(total_amount) || 0;
-    const paid = parseFloat(paid_amount) || 0;
-    const balance = total - paid;
-
     const existingSale = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+    const total = parseFloat(total_amount) || 0;
+    const discount = discount_amount !== undefined
+      ? Math.max(0, parseFloat(discount_amount) || 0)
+      : Math.max(0, parseFloat(existingSale && existingSale.discount_amount) || 0);
+    const couponNote = coupon_note !== undefined
+      ? String(coupon_note || '').trim()
+      : String((existingSale && existingSale.coupon_note) || '').trim();
+    const paid = parseFloat(paid_amount) || 0;
+    const balance = total - paid - discount;
+    const nextPromised = promised_delivery_date !== undefined
+      ? normalizePromisedDateStr(promised_delivery_date)
+      : (existingSale ? String(existingSale.promised_delivery_date || '').trim() : '');
 
+    let waSaleTag = 'UPDATED';
     const updated = runInTransaction(() => {
       db.prepare(`
         UPDATE sales SET
-          receipt_no = ?, date = ?, customer_name = ?, phone = ?, total_amount = ?, paid_amount = ?, balance = ?, payment_method = ?, status = ?, sales_staff = ?, items = ?, notes = ?
+          receipt_no = ?, date = ?, customer_name = ?, phone = ?, total_amount = ?, paid_amount = ?, discount_amount = ?, coupon_note = ?, balance = ?, payment_method = ?, status = ?, sales_staff = ?, items = ?, notes = ?, promised_delivery_date = ?
         WHERE id = ?
-      `).run(normReceipt, date, customer_name, phone, total, paid, balance, payment_method || '', status || '', sales_staff || '', itemsSummary, notes, id);
+      `).run(normReceipt, date, customer_name, phone, total, paid, discount, couponNote, balance, payment_method || '', status || '', sales_staff || '', itemsSummary, notes, nextPromised, id);
 
       // Auto-detect Sales Upgrade / Downgrade / Balance Payment when editing after 15 mins from initial creation
       if (existingSale) {
@@ -2307,7 +2433,7 @@ app.put('/api/sales/:id', (req, res) => {
           const dt = new Date(String(existingSale.created_at).replace(' ', 'T'));
           if (!isNaN(dt.getTime())) ageMins = (Date.now() - dt.getTime()) / 60000;
         }
-        if (ageMins >= 15 && paidDelta > 0) {
+        if (ageMins >= 15 && paidDelta > 5) {
           const autoTag = totalDelta > 0 ? 'SALES UPGRADE' : (totalDelta < 0 ? 'SALES DOWNGRADE' : '');
           const todayStr = getTodayStr();
           db.prepare(`
@@ -2315,6 +2441,11 @@ app.put('/api/sales/:id', (req, res) => {
             VALUES (?, ?, ?, ?, ?, ?, ?)
           `).run(existingSale.id, normReceipt || existingSale.receipt_no, customer_name || existingSale.customer_name, todayStr, paidDelta, payment_method || existingSale.payment_method || '', autoTag);
         }
+        waSaleTag = (ageMins >= 15 && totalDelta > 0)
+          ? 'SALES UPGRADE'
+          : (ageMins >= 15 && totalDelta < 0)
+            ? 'SALES DOWNGRADE'
+            : 'UPDATED';
       }
 
       replaceSaleItems(parseInt(id, 10), lineItems);
@@ -2326,8 +2457,14 @@ app.put('/api/sales/:id', (req, res) => {
       const prodRec = warehouseFormService.syncSaleToProduction(db, updated);
       if (prodRec) broadcast('PRODUCTION_UPDATED', { id: prodRec.id, sale_id: updated.id });
     } catch (_) {}
+    try {
+      const fuSync = syncSaleToCustomerFollowup(updated);
+      if (fuSync) broadcast('CUSTOMER_FOLLOWUP_UPDATED', fuSync.row || { sale_id: updated.id, action: fuSync.action });
+    } catch (fe) {
+      console.warn('[CustomerFollowup] update-sync warning:', fe.message);
+    }
     broadcast('SALE_UPDATED', updated);
-    res.json(updated);
+    res.json({ ...updated, _wa_tag: waSaleTag });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -2337,14 +2474,17 @@ app.put('/api/sales/:id', (req, res) => {
 app.delete('/api/sales/:id', (req, res) => {
   try {
     const id = req.params.id;
+    let fuDeleteSync = null;
     const existing = runInTransaction(() => {
       const ex = db.prepare('SELECT * FROM sales WHERE id = ?').get(id);
       try { db.prepare('DELETE FROM sale_items WHERE sale_id = ?').run(id); } catch (_) {}
       db.prepare('DELETE FROM sales WHERE id = ?').run(id);
       try { db.prepare('DELETE FROM warehouse_reservations WHERE sale_id = ?').run(id); } catch (_) {}
       try { db.prepare('DELETE FROM production_forms WHERE sale_id = ?').run(id); } catch (_) {}
+      try { fuDeleteSync = removeOrRevertFollowupForDeletedSale(id); } catch (_) {}
       return ex;
     });
+    if (fuDeleteSync) broadcast('CUSTOMER_FOLLOWUP_UPDATED', fuDeleteSync.row || { deleted_sale_id: id });
     broadcast('RESERVATIONS_UPDATED', { deleted_sale_id: id });
     broadcast('SALE_DELETED', { id, existing });
     res.json({ success: true });
@@ -3775,10 +3915,110 @@ app.post('/api/system/reload', (req, res) => {
   broadcast('FORCE_RELOAD', {});
   res.json({ ok: true, message: 'Reload signal broadcasted' });
 });
+// Cached async check for REAL installed WhatsApp Desktop (never blocks requests & ignores stale empty registry keys!)
+let _waDesktopInstalledCache = false;
+function refreshWhatsAppDesktopCacheAsync() {
+  if (process.platform !== 'win32') return;
+  try {
+    const localApp = process.env.LOCALAPPDATA || '';
+    if (localApp && fs.existsSync(path.join(localApp, 'WhatsApp', 'WhatsApp.exe'))) {
+      _waDesktopInstalledCache = true;
+      return;
+    }
+    const child = spawn('powershell.exe', [
+      '-NoProfile', '-Command',
+      "$p = Get-AppxPackage -Name '*WhatsApp*' -ErrorAction SilentlyContinue | Where-Object { $_.InstallLocation -and ((Test-Path (Join-Path $_.InstallLocation 'WhatsApp.exe')) -or (Test-Path (Join-Path $_.InstallLocation 'WhatsApp.Root.exe'))) }; if ($p) { 'YES' } else { 'NO' }"
+    ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    let out = '';
+    child.stdout.on('data', d => { out += d.toString(); });
+    child.on('close', () => { _waDesktopInstalledCache = out.trim().includes('YES'); });
+    child.on('error', () => { _waDesktopInstalledCache = false; });
+  } catch (_) {
+    _waDesktopInstalledCache = false;
+  }
+}
+refreshWhatsAppDesktopCacheAsync();
+
+app.post('/api/system/open-whatsapp', (req, res) => {
+  try {
+    const targetUrl = _waDesktopInstalledCache ? 'whatsapp://' : 'https://web.whatsapp.com/';
+    if (process.platform === 'win32' && isLocalClientReq(req)) {
+      const child = spawn('cmd.exe', ['/c', 'start', '', targetUrl], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.unref();
+      return res.json({ ok: true, target: _waDesktopInstalledCache ? 'desktop' : 'web' });
+    }
+    res.json({ ok: true, target: 'web', url: 'https://web.whatsapp.com/' });
+  } catch (err) {
+    res.json({ ok: false, target: 'web', url: 'https://web.whatsapp.com/', error: err.message });
+  }
+});
 app.get('/api/system/reload', (req, res) => {
   broadcast('FORCE_RELOAD', {});
   res.json({ ok: true, message: 'Reload signal broadcasted' });
 });
+
+function normDispatchDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return getTodayStr();
+  let y = 0, m = 0, d = 0;
+  let match = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (match) {
+    y = parseInt(match[1], 10); m = parseInt(match[2], 10); d = parseInt(match[3], 10);
+  } else {
+    match = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (!match) return getTodayStr();
+    d = parseInt(match[1], 10); m = parseInt(match[2], 10); y = parseInt(match[3], 10);
+  }
+  if (!y || m < 1 || m > 12 || d < 1) return getTodayStr();
+  const maxDay = new Date(y, m, 0).getDate();
+  return `${String(Math.min(d, maxDay)).padStart(2, '0')}.${String(m).padStart(2, '0')}.${y}`;
+}
+
+function getYesterdayStr() {
+  const dt = new Date();
+  dt.setDate(dt.getDate() - 1);
+  return `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}.${dt.getFullYear()}`;
+}
+
+function getDispatchRow(dateStr) {
+  const d = normDispatchDate(dateStr);
+  try {
+    const row = db.prepare('SELECT * FROM daily_report_dispatch WHERE report_date = ?').get(d);
+    if (row) return row;
+  } catch (_) {}
+  return {
+    report_date: d,
+    closing_sent_at: '', closing_method: '', closing_by: '',
+    followup_sent_at: '', followup_method: '', followup_by: ''
+  };
+}
+
+function markReportDispatched(dateStr, kind, method, actorName = '') {
+  try {
+    const d = normDispatchDate(dateStr);
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const stamp = `${now.toISOString().slice(0, 10)} ${hhmm}`;
+    const cur = getDispatchRow(d);
+    const closingAt = (kind === 'closing' || kind === 'both') ? (cur.closing_sent_at || stamp) : cur.closing_sent_at;
+    const closingM = (kind === 'closing' || kind === 'both') ? (method || cur.closing_method || 'MANUAL') : cur.closing_method;
+    const closingBy = (kind === 'closing' || kind === 'both') ? (actorName || cur.closing_by || '') : cur.closing_by;
+    const fuAt = (kind === 'followup' || kind === 'both') ? (cur.followup_sent_at || stamp) : cur.followup_sent_at;
+    const fuM = (kind === 'followup' || kind === 'both') ? (method || cur.followup_method || 'MANUAL') : cur.followup_method;
+    const fuBy = (kind === 'followup' || kind === 'both') ? (actorName || cur.followup_by || '') : cur.followup_by;
+    db.prepare(`
+      INSERT OR REPLACE INTO daily_report_dispatch
+        (report_date, closing_sent_at, closing_method, closing_by, followup_sent_at, followup_method, followup_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(d, closingAt || '', closingM || '', closingBy || '', fuAt || '', fuM || '', fuBy || '');
+    const updated = getDispatchRow(d);
+    broadcast('REPORT_DISPATCH_UPDATED', updated);
+    return updated;
+  } catch (err) {
+    console.warn('[ReportDispatch] mark warning:', err.message);
+    return null;
+  }
+}
 
 app.get('/api/daily-report/print-html', (req, res) => {
   try {
@@ -3788,6 +4028,10 @@ app.get('/api/daily-report/print-html', (req, res) => {
     const lang = req.query.lang || 'en';
     const autoPrint = req.query.autoprint !== '0';
     const html = dailyReportService.generateReportPrintHtml(data, lang, autoPrint);
+    const isSingleDay = !endDate || normDispatchDate(endDate) === normDispatchDate(reportDate);
+    if (isSingleDay && req.query.notrack !== '1') {
+      markReportDispatched(reportDate, 'closing', autoPrint ? 'PRINT' : 'DOWNLOAD_PDF', isLocalClientReq(req) ? 'Main Terminal' : 'Remote PC');
+    }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(html);
   } catch (err) {
@@ -3829,6 +4073,10 @@ app.post('/api/daily-report/copy-pdf', (req, res) => {
 
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    const isSingleDay = !endDate || normDispatchDate(endDate) === normDispatchDate(reportDate);
+    if (isSingleDay) {
+      markReportDispatched(reportDate, 'closing', 'COPY_PDF', isLocalClientReq(req) ? 'Main Terminal' : 'Remote PC');
+    }
     res.json({
       success: true,
       fileName,
@@ -3928,12 +4176,21 @@ app.get('/api/settings', (req, res) => {
       store_phone: '',
       store_email: '',
       store_address: '',
-      monthly_sales_target: 0
+      monthly_sales_target: 0,
+      report_remind_enabled: 'on',
+      report_open_time: '08:00',
+      report_close_time: '19:00',
+      report_remind_before_mins: 15,
+      report_morning_deadline: '10:00',
+      report_remind_scope: 'host'
     };
     rows.forEach(r => { 
       if (r.key === 'monthly_sales_target') {
         const parsed = parseFloat(r.value);
         settings[r.key] = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+      } else if (r.key === 'report_remind_before_mins') {
+        const parsed = parseInt(r.value, 10);
+        settings[r.key] = Number.isFinite(parsed) && parsed >= 0 ? parsed : 15;
       } else {
         settings[r.key] = r.value; 
       }
@@ -4555,15 +4812,24 @@ function buildCustomersSummary() {
   });
 
   const map = new Map();
+  const phoneToKey = new Map();
+  const nameToKeys = new Map();
   const normKey = (name) => (name || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  const normPhoneKey = (phone) => {
+    const d = String(phone || '').replace(/\D/g, '');
+    if (d.length >= 10) return d.slice(-10);
+    return d.length >= 7 ? d : '';
+  };
 
   sales.forEach(s => {
-    const key = normKey(s.customer_name);
-    if (!key) return;
+    const nameKey = normKey(s.customer_name);
+    const phoneKey = normPhoneKey(s.phone);
+    if (!nameKey && !phoneKey) return;
+    const key = phoneKey ? `P:${phoneKey}` : `N:${nameKey}`;
     if (!map.has(key)) {
       map.set(key, {
         key,
-        customer_name: (s.customer_name || '').trim(),
+        customer_name: (s.customer_name || '').trim() || s.phone,
         phone: (s.phone || '').trim(),
         order_count: 0,
         unpaid_count: 0,
@@ -4576,6 +4842,14 @@ function buildCustomersSummary() {
         offers: [],
         complaints: []
       });
+      if (phoneKey) phoneToKey.set(phoneKey, key);
+      if (nameKey) {
+        if (!nameToKeys.has(nameKey)) nameToKeys.set(nameKey, new Set());
+        nameToKeys.get(nameKey).add(key);
+      }
+    } else if (nameKey) {
+      if (!nameToKeys.has(nameKey)) nameToKeys.set(nameKey, new Set());
+      nameToKeys.get(nameKey).add(key);
     }
     const c = map.get(key);
     if (!c.phone && s.phone) c.phone = s.phone.trim();
@@ -4625,14 +4899,25 @@ function buildCustomersSummary() {
     });
   });
 
+  const findCustomerKey = (name, phone) => {
+    const pKey = normPhoneKey(phone);
+    if (pKey && phoneToKey.has(pKey)) return phoneToKey.get(pKey);
+    const nKey = normKey(name);
+    if (nKey && nameToKeys.has(nKey)) {
+      const ks = nameToKeys.get(nKey);
+      if (ks.size === 1) return Array.from(ks)[0];
+    }
+    return null;
+  };
+
   offers.forEach(o => {
-    const key = normKey(o.customer_name);
-    if (map.has(key)) map.get(key).offers.push(o);
+    const key = findCustomerKey(o.customer_name, o.phone);
+    if (key && map.has(key)) map.get(key).offers.push(o);
   });
 
   complaints.forEach(comp => {
-    const key = normKey(comp.customer_name);
-    if (map.has(key)) map.get(key).complaints.push(comp);
+    const key = findCustomerKey(comp.customer_name, comp.phone);
+    if (key && map.has(key)) map.get(key).complaints.push(comp);
   });
 
   return Array.from(map.values())
@@ -4680,6 +4965,174 @@ app.get('/api/customers', (req, res) => {
     res.json(list);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// VIP CUSTOMERS (AUTO FROM SALES + MANUAL / HISTORICAL VIPs)
+// ============================================================
+function normVipPhoneKey(phone) {
+  const d = String(phone || '').replace(/\D/g, '');
+  if (d.length >= 10) return d.slice(-10);
+  return d.length >= 7 ? d : '';
+}
+
+app.get('/api/vip-customers', (req, res) => {
+  try {
+    const autoList = buildCustomersSummary();
+    let manualRows = [];
+    try {
+      manualRows = db.prepare('SELECT * FROM vip_manual_customers ORDER BY total_spent DESC, id DESC').all();
+    } catch (_) {}
+
+    const combinedMap = new Map();
+    const phoneToKey = new Map();
+    const normName = (n) => String(n || '').trim().toUpperCase().replace(/\s+/g, ' ');
+
+    autoList.forEach(c => {
+      const pKey = normVipPhoneKey(c.phone);
+      const entry = {
+        key: c.key,
+        customer_name: c.customer_name,
+        phone: c.phone || '',
+        order_count: Number(c.order_count) || 0,
+        total_spent: Number(c.total_spent) || 0,
+        auto_spent: Number(c.total_spent) || 0,
+        manual_spent: 0,
+        total_paid: Number(c.total_paid) || 0,
+        total_balance: Number(c.total_balance) || 0,
+        last_order_date: c.last_order_date || '-',
+        staff: c.staff || '',
+        receipts: Array.isArray(c.receipts) ? c.receipts : [],
+        notes: '',
+        source: 'AUTO',
+        manual_id: null,
+        has_sales: true
+      };
+      combinedMap.set(c.key, entry);
+      if (pKey) phoneToKey.set(pKey, c.key);
+    });
+
+    manualRows.forEach(m => {
+      const pKey = normVipPhoneKey(m.phone);
+      const mName = String(m.customer_name || '').trim();
+      const mSpent = Math.max(0, parseFloat(m.total_spent) || 0);
+      const mOrders = Math.max(1, parseInt(m.order_count, 10) || 1);
+      const matchKey = pKey && phoneToKey.has(pKey)
+        ? phoneToKey.get(pKey)
+        : Array.from(combinedMap.values()).find(e => e.has_sales && normName(e.customer_name) === normName(mName))?.key;
+
+      if (matchKey && combinedMap.has(matchKey)) {
+        const entry = combinedMap.get(matchKey);
+        entry.manual_spent += mSpent;
+        entry.total_spent += mSpent;
+        entry.order_count += mOrders;
+        entry.source = 'COMBINED';
+        entry.manual_id = m.id;
+        entry.manual_record = m;
+        if (!entry.phone && m.phone) entry.phone = m.phone;
+        if (!entry.staff && m.sales_staff) entry.staff = m.sales_staff;
+        if (m.notes) entry.notes = entry.notes ? `${entry.notes} | ${m.notes}` : m.notes;
+      } else {
+        const mk = `M:${m.id}`;
+        combinedMap.set(mk, {
+          key: mk,
+          customer_name: mName,
+          phone: String(m.phone || '').trim(),
+          order_count: mOrders,
+          total_spent: mSpent,
+          auto_spent: 0,
+          manual_spent: mSpent,
+          total_paid: mSpent,
+          total_balance: 0,
+          last_order_date: String(m.last_order_date || '').trim() || '-',
+          staff: String(m.sales_staff || '').trim(),
+          receipts: [],
+          notes: String(m.notes || '').trim(),
+          source: 'MANUAL',
+          manual_id: m.id,
+          manual_record: m,
+          has_sales: false
+        });
+      }
+    });
+
+    const result = Array.from(combinedMap.values())
+      .filter(c => c.total_spent >= 20000000 || c.source === 'MANUAL')
+      .sort((a, b) => (b.total_spent - a.total_spent) || String(a.customer_name || '').localeCompare(String(b.customer_name || '')));
+
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/vip-customers', (req, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.customer_name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Customer name is required.' });
+    const totalSpent = Math.max(0, parseFloat(b.total_spent) || 0);
+    if (totalSpent <= 0) return res.status(400).json({ error: 'Total spend must be greater than 0.' });
+    const info = db.prepare(`
+      INSERT INTO vip_manual_customers (customer_name, phone, total_spent, order_count, last_order_date, sales_staff, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      name,
+      String(b.phone || '').trim(),
+      totalSpent,
+      Math.max(1, parseInt(b.order_count, 10) || 1),
+      String(b.last_order_date || '').trim(),
+      String(b.sales_staff || '').trim(),
+      String(b.notes || '').trim()
+    );
+    const created = db.prepare('SELECT * FROM vip_manual_customers WHERE id = ?').get(info.lastInsertRowid);
+    broadcast('VIP_UPDATED', { id: created.id });
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/vip-customers/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const existing = db.prepare('SELECT * FROM vip_manual_customers WHERE id = ?').get(id);
+    if (!existing) return res.status(404).json({ error: 'VIP customer record not found.' });
+    const b = req.body || {};
+    const name = b.customer_name !== undefined ? String(b.customer_name || '').trim() : existing.customer_name;
+    if (!name) return res.status(400).json({ error: 'Customer name is required.' });
+    const totalSpent = b.total_spent !== undefined ? Math.max(0, parseFloat(b.total_spent) || 0) : existing.total_spent;
+    db.prepare(`
+      UPDATE vip_manual_customers
+      SET customer_name = ?, phone = ?, total_spent = ?, order_count = ?, last_order_date = ?, sales_staff = ?, notes = ?
+      WHERE id = ?
+    `).run(
+      name,
+      b.phone !== undefined ? String(b.phone || '').trim() : existing.phone,
+      totalSpent,
+      b.order_count !== undefined ? Math.max(1, parseInt(b.order_count, 10) || 1) : existing.order_count,
+      b.last_order_date !== undefined ? String(b.last_order_date || '').trim() : existing.last_order_date,
+      b.sales_staff !== undefined ? String(b.sales_staff || '').trim() : existing.sales_staff,
+      b.notes !== undefined ? String(b.notes || '').trim() : existing.notes,
+      id
+    );
+    const updated = db.prepare('SELECT * FROM vip_manual_customers WHERE id = ?').get(id);
+    broadcast('VIP_UPDATED', { id });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/vip-customers/:id', (req, res) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    db.prepare('DELETE FROM vip_manual_customers WHERE id = ?').run(id);
+    broadcast('VIP_UPDATED', { deleted: id });
+    res.json({ success: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -4867,7 +5320,8 @@ app.post('/api/sales/:id/payments', (req, res) => {
     if (amount <= 0) return res.status(400).json({ error: 'Payment amount must be greater than 0' });
 
     // Block payment if sale has 0 remaining balance or amount exceeds remaining balance
-    const currentRemaining = Math.max(0, (parseFloat(sale.total_amount) || 0) - (parseFloat(sale.paid_amount) || 0));
+    const saleDiscount = Math.max(0, parseFloat(sale.discount_amount) || 0);
+    const currentRemaining = Math.max(0, (parseFloat(sale.total_amount) || 0) - (parseFloat(sale.paid_amount) || 0) - saleDiscount);
     if (currentRemaining <= 0.01) {
       return res.status(400).json({
         code: 'ZERO_BALANCE',
@@ -4895,7 +5349,7 @@ app.post('/api/sales/:id/payments', (req, res) => {
       `).run(sale.id, sale.receipt_no, sale.customer_name, paymentDate, amount, paymentMethod, notes);
 
       const newPaid = (parseFloat(sale.paid_amount) || 0) + amount;
-      const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+      const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid - saleDiscount);
 
       db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
 
@@ -4934,7 +5388,7 @@ app.put('/api/sale-payments/:paymentId', (req, res) => {
       if (sale) {
         const diff = newAmount - (parseFloat(existing.amount) || 0);
         const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) + diff);
-        const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+        const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid - Math.max(0, parseFloat(sale.discount_amount) || 0));
         db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
       }
 
@@ -4961,7 +5415,7 @@ app.delete('/api/sale-payments/:paymentId', (req, res) => {
 
       if (sale) {
         const newPaid = Math.max(0, (parseFloat(sale.paid_amount) || 0) - (parseFloat(existing.amount) || 0));
-        const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid);
+        const newBalance = Math.max(0, (parseFloat(sale.total_amount) || 0) - newPaid - Math.max(0, parseFloat(sale.discount_amount) || 0));
         db.prepare('UPDATE sales SET paid_amount = ?, balance = ? WHERE id = ?').run(newPaid, newBalance, sale.id);
       }
 
@@ -6513,13 +6967,19 @@ app.post('/api/system/apply-update', async (req, res) => {
 // OPERATIONS -> DELIVERY & BALANCE (Carry-Over + Follow-up Messages)
 // ============================================================
 function parseDmyDate(str) {
-  const parts = String(str || '').trim().split('.');
+  const parts = String(str || '').trim().split(/[./-]/);
   if (parts.length !== 3) return null;
-  const d = parseInt(parts[0], 10);
-  const m = parseInt(parts[1], 10) - 1;
-  const y = parseInt(parts[2], 10);
+  let d = parseInt(parts[0], 10);
+  let m = parseInt(parts[1], 10) - 1;
+  let y = parseInt(parts[2], 10);
+  if (parts[0].length === 4) {
+    y = parseInt(parts[0], 10);
+    m = parseInt(parts[1], 10) - 1;
+    d = parseInt(parts[2], 10);
+  }
   if (!y || isNaN(m) || isNaN(d)) return null;
-  return new Date(y, m, d);
+  const maxDay = new Date(y, m + 1, 0).getDate();
+  return new Date(y, m, Math.min(d, maxDay));
 }
 
 function formatDmyDate(dt) {
@@ -6723,6 +7183,10 @@ app.patch('/api/sales/:id/cancel-toggle', (req, res) => {
       const prodRec = warehouseFormService.syncSaleToProduction(db, updated);
       if (prodRec) broadcast('PRODUCTION_UPDATED', { id: prodRec.id, sale_id: updated.id });
     } catch (_) {}
+    try {
+      const fuSync = syncSaleToCustomerFollowup(attachSaleLineItems(updated));
+      if (fuSync) broadcast('CUSTOMER_FOLLOWUP_UPDATED', fuSync.row || { sale_id: updated.id, action: fuSync.action });
+    } catch (_) {}
     broadcast('SALE_UPDATED', updated);
     res.json(updated);
   } catch (err) {
@@ -6856,18 +7320,16 @@ app.get('/api/delivery-balance/print-html', (req, res) => {
 // =========================================================================
 function extractLocationTokens(statusStr, itemLocations) {
   const set = new Set();
-  String(statusStr || '')
-    .split(/[\/,&|+]+/)
-    .map(t => t.trim().toUpperCase())
-    .filter(Boolean)
-    .forEach(t => set.add(t));
-  (itemLocations || []).forEach(loc => {
-    String(loc || '')
-      .split(/[\/,&|+]+/)
+  const pushFrom = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s || warehouseFormService.isServiceFeeLocation(s)) return;
+    s.split(/[\/,&|+]+/)
       .map(t => t.trim().toUpperCase())
-      .filter(Boolean)
+      .filter(t => t && !warehouseFormService.isServiceFeeLocation(t))
       .forEach(t => set.add(t));
-  });
+  };
+  pushFrom(statusStr);
+  (itemLocations || []).forEach(pushFrom);
   return Array.from(set);
 }
 
@@ -6893,7 +7355,9 @@ function buildWarehouseCheckRows(locationFilter, searchFilter) {
     }
 
     // Build clean NO-PRICE items list (from sale_items if present, else sales.items stripped of @price)
-    const siRows = db.prepare('SELECT name, qty, location FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC').all(r.id);
+    const siRows = db.prepare('SELECT name, qty, location FROM sale_items WHERE sale_id = ? ORDER BY sort_order ASC, id ASC')
+      .all(r.id)
+      .filter(it => !warehouseFormService.isNonPhysicalChargeLine(it.name, it.location));
     let itemsText = '';
     if (siRows.length > 0) {
       itemsText = siRows.map(it => {
@@ -7499,84 +7963,1636 @@ app.get('/api/staff/evaluation', (req, res) => {
   }
 });
 
+// =========================================================================
+// STAFF PROFILE & PERFORMANCE REPORT CARD (HOST PC ONLY)
+// =========================================================================
+function parseHhMmToMins(hhmm) {
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = parseInt(m[1], 10);
+  const min = parseInt(m[2], 10);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
+}
+
+function minsToHhMm(totalMins) {
+  if (!Number.isFinite(totalMins)) return '-';
+  const rounded = Math.round(totalMins);
+  const h = Math.floor(rounded / 60) % 24;
+  const m = rounded % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function enumerateMonthKeys(startIso, endIso) {
+  const out = [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startIso) || !/^\d{4}-\d{2}-\d{2}$/.test(endIso)) return out;
+  let [y, m] = startIso.slice(0, 7).split('-').map(Number);
+  const [ey, em] = endIso.slice(0, 7).split('-').map(Number);
+  let guard = 0;
+  while ((y < ey || (y === ey && m <= em)) && guard < 120) {
+    out.push(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+    guard += 1;
+  }
+  return out;
+}
+
+function resolveStaffDetailPeriod(reqQuery) {
+  const q = reqQuery || {};
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const rawPeriod = String(q.period || '1m').trim().toLowerCase();
+
+  let startIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  let endIso = todayIso;
+  let code = '1m';
+
+  if (rawPeriod === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(String(q.startDate || '')) && /^\d{4}-\d{2}-\d{2}$/.test(String(q.endDate || ''))) {
+    startIso = String(q.startDate);
+    endIso = String(q.endDate);
+    if (startIso > endIso) { const t = startIso; startIso = endIso; endIso = t; }
+    code = 'custom';
+  } else if (rawPeriod === '3m' || rawPeriod === '6m' || rawPeriod === '12m') {
+    const monthsBack = rawPeriod === '3m' ? 2 : (rawPeriod === '6m' ? 5 : 11);
+    const d = new Date(now.getFullYear(), now.getMonth() - monthsBack, 1);
+    startIso = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
+    endIso = todayIso;
+    code = rawPeriod;
+  } else if (rawPeriod === 'all') {
+    code = 'all';
+    const candidates = [];
+    const checkMin = (sql) => {
+      try {
+        const r = db.prepare(sql).get();
+        if (r && r.d && /^\d{4}-\d{2}-\d{2}$/.test(r.d)) candidates.push(r.d);
+      } catch (_) {}
+    };
+    checkMin("SELECT MIN(substr(date,7,4)||'-'||substr(date,4,2)||'-'||substr(date,1,2)) AS d FROM sales WHERE length(date) = 10");
+    checkMin("SELECT MIN(substr(date,7,4)||'-'||substr(date,4,2)||'-'||substr(date,1,2)) AS d FROM customer_followups WHERE length(date) = 10");
+    checkMin("SELECT MIN(punch_date) AS d FROM attendance_logs WHERE length(punch_date) = 10");
+    if (candidates.length) {
+      candidates.sort();
+      startIso = `${candidates[0].slice(0, 7)}-01`;
+    }
+    endIso = todayIso;
+  } else {
+    // Default: current / latest month (1m)
+    code = '1m';
+    startIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+    endIso = todayIso;
+  }
+
+  return {
+    code,
+    startIso,
+    endIso,
+    startDmy: isoToDmyServer(startIso),
+    endDmy: isoToDmyServer(endIso),
+    monthKeys: enumerateMonthKeys(startIso, endIso)
+  };
+}
+
+function classifyFollowupLostTheme(notSoldReason, explanation) {
+  const rawReason = String(notSoldReason || '').trim();
+  const rawExpl = String(explanation || '').trim();
+  const combined = `${rawReason} ${rawExpl}`.toLowerCase();
+  if (!combined.trim()) return null;
+
+  const isReturnPromise = /\b(will be back|come back|coming back|get back|call back|tomorrow|next week|next tomorrow|on monday|on tuesday|on wednesday|on thursday|on friday|on saturday|dönecek|gelecek|yarın)\b/i.test(rawExpl);
+
+  if (/\b(budget|price|expensive|cost|discount|money|afford|too high|high price|fiyat|bütçe|pahalı|indirim)\b/i.test(combined)) {
+    return { key: 'budget_price', label_tr: 'Fiyat / Bütçe İtirazı', label_en: 'Price / Budget Objection', isReturnPromise };
+  }
+  if (/\b(wife|husband|spouse|family|children|kids|partner|boss|manager|architect|mother|father|sister|brother|eş|aile|çocuk|danış)\b/i.test(combined)) {
+    return { key: 'family_approval', label_tr: 'Eş / Aile / Karar Ortağı Onayı', label_en: 'Spouse / Family / Partner Approval', isReturnPromise };
+  }
+  if (/\b(production|factory|delivery|lead time|color|colour|fabric|size|measure|custom|stock|available|üretim|fabrika|teslimat|renk|ölçü|stok)\b/i.test(combined)) {
+    return { key: 'production_delivery', label_tr: 'Üretim / Teslimat / Özel Sipariş', label_en: 'Production / Delivery / Custom Spec', isReturnPromise };
+  }
+  if (/\b(construction|building|house|renovation|site|not ready|moving|inşaat|ev hazır)\b/i.test(combined)) {
+    return { key: 'construction', label_tr: 'İnşaat / Ev Hazır Değil', label_en: 'Construction / Home Not Ready', isReturnPromise };
+  }
+  if (isReturnPromise) {
+    return { key: 'return_visit', label_tr: 'Tekrar Gelecek / Geri Dönecek', label_en: 'Promised Return / Callback', isReturnPromise: true };
+  }
+  if (/\b(just looking|looking around|browsing|window|survey|bakınıyor|sadece bak)\b/i.test(combined)) {
+    return { key: 'just_looking', label_tr: 'Sadece İnceleme / Gezme', label_en: 'Just Browsing / Looking Around', isReturnPromise: false };
+  }
+  if (/\b(undecided|thinking|think about|compare|decide|kararsız|düşün)\b/i.test(combined)) {
+    return { key: 'undecided', label_tr: 'Kararsız / Düşünüyor', label_en: 'Undecided / Comparing Options', isReturnPromise: false };
+  }
+  if (rawReason && !/^other[-\s]*specify/i.test(rawReason)) {
+    return { key: `raw:${rawReason.toLowerCase()}`, label_tr: rawReason, label_en: rawReason, isReturnPromise };
+  }
+  return { key: 'other_note', label_tr: 'Diğer (Açıklamalı Not)', label_en: 'Other (With Custom Note)', isReturnPromise };
+}
+
+function buildStaffSystemAssessment(ctx) {
+  const {
+    profile, period, kpis, attendance, reasons, monthlyTrend, outreachStats, postSaleFeedback
+  } = ctx;
+
+  const fmtN = (v) => `₦ ${Math.round(Number(v) || 0).toLocaleString('en-US')}`;
+  const cards = [];
+  const narrTr = [];
+  const narrEn = [];
+
+  // Weighted score components (normalized cleanly to 0..100 even when attendance data is missing)
+  let scoreNum = 0;
+  let scoreDen = 0;
+
+  // 1. Sales & Conversion Assessment (weight: 35)
+  const att = kpis.attended_customers || 0;
+  const sc = kpis.sales_count || 0;
+  const conv = Number(kpis.conversion_pct) || 0;
+  const storeConv = Number(kpis.store_conversion_pct) || 0;
+  const convDiff = Number((conv - storeConv).toFixed(1));
+  const attShare = Number(kpis.attended_share_pct) || 0;
+
+  if (att === 0 && sc === 0) {
+    cards.push({
+      id: 'conversion',
+      status: 'info',
+      title_tr: 'Satış & Müşteri Dönüşümü',
+      title_en: 'Sales & Customer Conversion',
+      body_tr: 'Bu dönemde henüz kayıtlı müşteri ziyareti veya satış verisi bulunmuyor.',
+      body_en: 'No customer visits or sales recorded yet for this selected period.'
+    });
+    narrTr.push(`${profile.name} için seçili dönemde (${period.startDmy} – ${period.endDmy}) henüz kayıtlı müşteri veya satış verisi bulunmuyor.`);
+    narrEn.push(`No customer visits or sales have been recorded for ${profile.name} during ${period.startDmy} – ${period.endDmy}.`);
+  } else {
+    let convPts = 70;
+    if (conv >= Math.max(35, storeConv + 3)) convPts = 95;
+    else if (conv >= Math.max(28, storeConv - 1)) convPts = 82;
+    else if (conv >= Math.max(20, storeConv - 6)) convPts = 64;
+    else convPts = 42;
+    scoreNum += convPts * 35;
+    scoreDen += 35;
+
+    let status = 'good';
+    let commentTr = '';
+    let commentEn = '';
+    if (conv >= Math.max(30, storeConv)) {
+      status = 'good';
+      commentTr = `Dönüşüm performansı mağaza ortalamasının (%${storeConv}) ${convDiff >= 0 ? `+${convDiff} puan üzerinde` : 'seviyesinde'} — güçlü kapanış becerisi gösteriyor.`;
+      commentEn = `Conversion is ${convDiff >= 0 ? `+${convDiff} pts above` : 'aligned with'} the store average (${storeConv}%) — showing strong closing ability.`;
+    } else if (attShare >= 25 && conv < storeConv - 3) {
+      status = 'bad';
+      commentTr = `Mağaza trafiğinin büyük kısmıyla (%${attShare}) ilgilenmesine rağmen dönüşüm oranı mağaza ortalamasının (%${storeConv}) ${Math.abs(convDiff)} puan gerisinde. İtiraz karşılama ve satış kapama odaklı koçluk yüksek ek ciro getirir.`;
+      commentEn = `Handles a high share of store traffic (${attShare}%), yet conversion trails the store average (${storeConv}%) by ${Math.abs(convDiff)} pts. Focused closing and objection-handling coaching offers strong revenue upside.`;
+    } else {
+      status = 'warn';
+      commentTr = `Dönüşüm oranı mağaza ortalamasının (%${storeConv}) ${Math.abs(convDiff)} puan altında. Takip aramaları ve müşteri ihtiyaç analizinin güçlendirilmesi önerilir.`;
+      commentEn = `Conversion is ${Math.abs(convDiff)} pts below the store average (${storeConv}%). Strengthening needs discovery and post-visit follow-up is recommended.`;
+    }
+
+    cards.push({
+      id: 'conversion',
+      status,
+      title_tr: 'Satış & Müşteri Dönüşümü',
+      title_en: 'Sales & Customer Conversion',
+      body_tr: `Seçili dönemde ${att} müşteriyle ilgilendi (mağaza payı %${attShare}) ve ${sc} satışı kapatarak %${conv} dönüşüm yakaladı. ${commentTr}`,
+      body_en: `Attended ${att} customers (${attShare}% store share) and closed ${sc} sales for a ${conv}% conversion rate. ${commentEn}`
+    });
+
+    const rev = Number(kpis.sales_total) || 0;
+    const revShare = Number(kpis.revenue_share_pct) || 0;
+    narrTr.push(`${profile.name} seçili dönemde ${att} müşteriyle ilgilenip ${sc} satışı (%${conv} dönüşüm; mağaza ort. %${storeConv}) kapattı ve ${fmtN(rev)} ciro (%${revShare} mağaza payı) üretti.`);
+    narrEn.push(`During this period, ${profile.name} attended ${att} customers, closed ${sc} sales (${conv}% conversion vs. ${storeConv}% store average), and generated ${fmtN(rev)} in revenue (${revShare}% store share).`);
+  }
+
+  // 2. Revenue & Average Ticket Assessment (weight: 25)
+  const rev = Number(kpis.sales_total) || 0;
+  const revShare = Number(kpis.revenue_share_pct) || 0;
+  const avgTicket = Number(kpis.avg_ticket) || 0;
+  const storeAvgTicket = Number(kpis.store_avg_ticket) || 0;
+  const ticketDiffPct = storeAvgTicket > 0 ? Math.round(((avgTicket - storeAvgTicket) / storeAvgTicket) * 100) : 0;
+
+  if (sc > 0) {
+    let revPts = 72;
+    if (ticketDiffPct >= 15) revPts = 95;
+    else if (ticketDiffPct >= -5) revPts = 80;
+    else if (ticketDiffPct >= -25) revPts = 65;
+    else revPts = 52;
+    scoreNum += revPts * 25;
+    scoreDen += 25;
+
+    let status = ticketDiffPct >= 5 ? 'good' : (ticketDiffPct <= -20 ? 'warn' : 'info');
+    let noteTr = '';
+    let noteEn = '';
+    if (ticketDiffPct >= 10) {
+      noteTr = `Satış başına ortalama sepeti (${fmtN(avgTicket)}) mağaza ortalamasının (${fmtN(storeAvgTicket)}) %${ticketDiffPct} üzerinde — yüksek tutarlı/komple set satışlarında başarılı.`;
+      noteEn = `Average ticket (${fmtN(avgTicket)}) is ${ticketDiffPct}% above the store average (${fmtN(storeAvgTicket)}) — excels at high-value and full-set orders.`;
+      narrTr.push(`Satış başına ${fmtN(avgTicket)} ortalama sepet tutarıyla mağaza ortalamasının %${ticketDiffPct} üzerinde yüksek tutarlı satışlar yapıyor.`);
+      narrEn.push(`With an average ticket of ${fmtN(avgTicket)} (+${ticketDiffPct}% above store average), ${profile.name} performs strongly on high-value orders.`);
+    } else if (ticketDiffPct <= -15) {
+      noteTr = `Ortalama satış fişi (${fmtN(avgTicket)}) mağaza ortalamasının (${fmtN(storeAvgTicket)}) %${Math.abs(ticketDiffPct)} altında. Ek ürün / set tamamlama (upsell) odaklı yönlendirme ile ciro ciddi oranda artırılabilir.`;
+      noteEn = `Average ticket (${fmtN(avgTicket)}) is ${Math.abs(ticketDiffPct)}% below the store average (${fmtN(storeAvgTicket)}). Cross-selling and full-set upselling can significantly boost revenue.`;
+      narrTr.push(`Ortalama sepet tutarı (${fmtN(avgTicket)}) mağaza ortalamasının %${Math.abs(ticketDiffPct)} altında kaldığı için ek ürün ve komple set önerileriyle ciro büyütülebilir.`);
+      narrEn.push(`Because the average ticket (${fmtN(avgTicket)}) is ${Math.abs(ticketDiffPct)}% below store average, cross-selling and full-set upselling offer clear revenue upside.`);
+    } else {
+      noteTr = `Ortalama satış tutarı (${fmtN(avgTicket)}) mağaza ortalamasına (${fmtN(storeAvgTicket)}) paralel seyrediyor.`;
+      noteEn = `Average order value (${fmtN(avgTicket)}) is in line with the store average (${fmtN(storeAvgTicket)}).`;
+    }
+    cards.push({
+      id: 'revenue',
+      status,
+      title_tr: 'Ciro & Ortalama Sepet Gücü',
+      title_en: 'Revenue & Average Ticket Strength',
+      body_tr: `Toplam ${fmtN(rev)} ciro üretti (mağaza cirosunun %${revShare}'i). ${noteTr}`,
+      body_en: `Generated ${fmtN(rev)} in total revenue (${revShare}% of store revenue). ${noteEn}`
+    });
+  }
+
+  // 3. Follow-up Discipline & Deep Explanation Theme Analysis (weight: 20)
+  const fuTot = kpis.followup_total || 0;
+  const fuNotSold = kpis.followup_not_sold || 0;
+  const fuQual = Number(kpis.followup_quality_pct) || 0;
+  const topTheme = (reasons && reasons.lost_themes && reasons.lost_themes[0]) || null;
+  const secondTheme = (reasons && reasons.lost_themes && reasons.lost_themes[1]) || null;
+  const returnPromises = (reasons && reasons.return_promises_count) || 0;
+
+  if (fuTot > 0 || sc > 0) {
+    let fuPts = 70;
+    let status = 'good';
+    let detailTr = '';
+    let detailEn = '';
+
+    if (fuTot === 0 && sc > 0) {
+      fuPts = 40;
+      status = 'bad';
+      detailTr = `Bu dönemde ${sc} satış olmasına rağmen hiç Daily Follow-up kaydı girilmemiş. Ziyaretçi takibinin düzenli işlenmesi gerekiyor.`;
+      detailEn = `${sc} sales recorded but zero Daily Follow-up logs entered. Consistent walk-in logging is required.`;
+    } else if (sc >= 4 && fuNotSold === 0) {
+      fuPts = 55;
+      status = 'warn';
+      detailTr = `Sadece satış olan müşteriler kayıtlı, hiç 'Not Sold' walk-in kaydı yok. Satın almayan ziyaretçilerin de Daily Follow-up'a düzenli kaydedilmesi gerekiyor.`;
+      detailEn = `Only sold clients are logged with zero 'Not Sold' walk-ins. Unconverted visitors should also be logged consistently in Daily Follow-up.`;
+    } else {
+      if (fuQual >= 80) { fuPts = 92; status = 'good'; }
+      else if (fuQual >= 55) { fuPts = 74; status = 'info'; }
+      else { fuPts = 55; status = 'warn'; }
+
+      detailTr = `Toplam ${fuTot} takip kaydında (${fuNotSold} satılmayan) detay/açıklama doldurma disiplini %${fuQual}.`;
+      detailEn = `Documentation completeness across ${fuTot} follow-up entries (${fuNotSold} not sold) is ${fuQual}%.`;
+      if (topTheme) {
+        detailTr += ` Yazılan açıklamalar ve nedenler incelendiğinde en sık kayıp teması: "${topTheme.label_tr}" (${topTheme.count} kez / %${topTheme.pct})${secondTheme ? `, ardından "${secondTheme.label_tr}" (${secondTheme.count} kez)` : ''}.`;
+        detailEn += ` Analysis of written notes and reasons shows "${topTheme.label_en}" as the top lost-sale theme (${topTheme.count}x / ${topTheme.pct}%)${secondTheme ? `, followed by "${secondTheme.label_en}" (${secondTheme.count}x)` : ''}.`;
+        narrTr.push(`Follow-up açıklamalarına göre kaybedilen müşterilerde en sık neden "${topTheme.label_tr}" (%${topTheme.pct})${returnPromises > 0 ? `; ayrıca "geri döneceğim" diyen ${returnPromises} sıcak müşteri takip edilmeli` : ''}.`);
+        narrEn.push(`Follow-up notes highlight "${topTheme.label_en}" (${topTheme.pct}%) as the main lost-deal reason${returnPromises > 0 ? `, with ${returnPromises} warm lead(s) promising a return visit that should be called back` : ''}.`);
+      }
+      if (returnPromises > 0) {
+        detailTr += ` Ayrıca ${returnPromises} müşteri açıklamada "tekrar geleceğim / geri döneceğim" belirtmiş — bu sıcak müşterilere geri arama yapılmalı.`;
+        detailEn += ` Also, ${returnPromises} client note(s) explicitly mention returning or getting back — warm callback follow-up is recommended.`;
+      }
+    }
+    scoreNum += fuPts * 20;
+    scoreDen += 20;
+    cards.push({
+      id: 'followup',
+      status,
+      title_tr: 'Follow-up Disiplini & Yazılan Not Analizi',
+      title_en: 'Follow-up Discipline & Written Note Analysis',
+      body_tr: detailTr,
+      body_en: detailEn
+    });
+  }
+
+  // 4. Quotes / Offers Callbacks & PR Customer Outreach
+  const os = outreachStats || { open_offers: 0, total_offers: 0, overdue_offers: [], pr_contacted: 0, pr_pending: 0, sale_followup_calls: 0 };
+  const overdueCnt = (os.overdue_offers || []).length;
+  if (os.total_offers > 0 || os.pr_contacted > 0 || os.pr_pending > 0 || os.sale_followup_calls > 0 || overdueCnt > 0) {
+    const status = overdueCnt > 0 ? 'warn' : ((os.pr_contacted + os.sale_followup_calls) > 0 ? 'good' : 'info');
+    const overdueNames = (os.overdue_offers || []).slice(0, 3).map((x) => `${x.customer_name} (${x.call_date})`).join(', ');
+    let tr = `Dönemde ${os.total_offers} teklif (${os.open_offers} açık), ${os.pr_contacted} PR geri araması ve ${os.sale_followup_calls} satış sonrası takip kaydı bulunuyor.`;
+    let en = `Logged ${os.total_offers} quote(s) (${os.open_offers} open), ${os.pr_contacted} PR outreach contact(s), and ${os.sale_followup_calls} post-sale follow-up(s) in this period.`;
+    if (overdueCnt > 0) {
+      tr += ` Dikkat: Arama tarihi geçmiş ${overdueCnt} açık teklif bekliyor: ${overdueNames}.`;
+      en += ` Attention: ${overdueCnt} open quote(s) have overdue callback dates: ${overdueNames}.`;
+      narrTr.push(`Teklif tarafında arama tarihi geçmiş ${overdueCnt} açık müşteri (${overdueNames}) bekliyor.`);
+      narrEn.push(`In Quotes, ${overdueCnt} open quote(s) have overdue callback dates (${overdueNames}).`);
+    }
+    cards.push({
+      id: 'outreach',
+      status,
+      title_tr: 'Teklifler & Müşteri Geri Arama Takibi',
+      title_en: 'Quotes & Customer Callback Follow-up',
+      body_tr: tr,
+      body_en: en
+    });
+  } else if (fuNotSold >= 5) {
+    cards.push({
+      id: 'outreach',
+      status: 'warn',
+      title_tr: 'Teklifler & Müşteri Geri Arama Takibi',
+      title_en: 'Quotes & Customer Callback Follow-up',
+      body_tr: `${fuNotSold} satılmayan walk-in müşteriye rağmen bu dönemde hiç Teklif (Offer) veya PR geri arama kaydı işlenmemiş. Kararsız müşterilerin teklif/PR takibine alınması dönüşümü artırır.`,
+      body_en: `Despite ${fuNotSold} unconverted walk-ins, zero Quotes or PR callback entries were logged in this period. Adding undecided clients to quote/PR follow-up will lift conversion.`
+    });
+  }
+
+  // 5. Post-Sale Customer Feedback & Complaints (Deliveries + Complaints)
+  const psf = postSaleFeedback || { delivery_count: 0, negative_notes: [], positive_count: 0, complaints: [] };
+  const negCnt = (psf.negative_notes || []).length;
+  const compCnt = (psf.complaints || []).length;
+  if (negCnt > 0 || compCnt > 0 || psf.positive_count > 0) {
+    const status = (negCnt > 0 || compCnt > 0) ? 'warn' : 'good';
+    const sampleIssues = [
+      ...(psf.negative_notes || []).slice(0, 2).map((x) => `${x.receipt_no}: ${String(x.text || '').slice(0, 75)}`),
+      ...(psf.complaints || []).slice(0, 2).map((x) => `${x.receipt_no || x.customer_name}: ${String(x.complaint || '').slice(0, 75)}`)
+    ].slice(0, 3);
+    let tr = '';
+    let en = '';
+    if (negCnt > 0 || compCnt > 0) {
+      tr = `Satış/teslimat sonrası ${negCnt + compCnt} adet müşteri şikayeti veya aksaklık notu tespit edildi (${sampleIssues.join(' | ')}). Sipariş detay/renk kontrolüne özen gösterilmeli.`;
+      en = `${negCnt + compCnt} post-sale customer issue/complaint record(s) detected (${sampleIssues.join(' | ')}). Extra care on order specifications and delivery coordination is advised.`;
+      narrTr.push(`Teslimat/şikayet kayıtlarında satış sonrası ${negCnt + compCnt} aksaklık notu bulunuyor — sipariş teyit detaylarına dikkat edilmeli.`);
+      narrEn.push(`Post-sale logs show ${negCnt + compCnt} delivery/complaint issue(s) requiring closer order verification.`);
+    } else {
+      tr = `Teslimat kayıtlarında ${psf.positive_count} olumlu müşteri geri bildirimi bulunuyor; hiç şikayet kaydı yok.`;
+      en = `Deliveries show ${psf.positive_count} positive customer feedback note(s) with zero complaints.`;
+    }
+    cards.push({
+      id: 'feedback',
+      status,
+      title_tr: 'Satış Sonrası Müşteri Geri Bildirimi',
+      title_en: 'Post-Sale Customer Feedback & Complaints',
+      body_tr: tr,
+      body_en: en
+    });
+  }
+
+  // 6. Attendance & Punctuality (Hikvision) (weight: 20 when data exists)
+  if (attendance && attendance.has_data && (attendance.present_days > 0 || attendance.absent_days > 0)) {
+    const pres = attendance.present_days || 0;
+    const lateD = attendance.late_days || 0;
+    const lateM = attendance.late_mins || 0;
+    const absD = attendance.absent_days || 0;
+    const onTimePct = Number(attendance.on_time_pct) || 0;
+    const avgIn = attendance.avg_in_time || '-';
+    const avgOut = attendance.avg_out_time || '-';
+
+    let attPts = 95;
+    if (onTimePct >= 90 && absD <= 1) attPts = 96;
+    else if (onTimePct >= 75 && absD <= 2) attPts = 80;
+    else if (onTimePct >= 55 && absD <= 4) attPts = 62;
+    else attPts = 42;
+    scoreNum += attPts * 20;
+    scoreDen += 20;
+
+    const status = (onTimePct >= 85 && absD <= 1) ? 'good' : ((onTimePct >= 65 && absD <= 3) ? 'warn' : 'bad');
+    let bodyTr = `${pres} iş gününde giriş yaptı; zamanında gelme oranı %${onTimePct} (${lateD} gün geç, toplam ${lateM} dk · ${absD} gün devamsız). Ortalama giriş: ${avgIn}, ortalama çıkış: ${avgOut}.`;
+    let bodyEn = `Present ${pres} workdays with ${onTimePct}% on-time rate (${lateD} late days / ${lateM} mins total · ${absD} absent days). Avg check-in: ${avgIn}, avg check-out: ${avgOut}.`;
+    if (attendance.missing_out_days >= 3) {
+      bodyTr += ` Dikkat: ${attendance.missing_out_days} gün çıkış parmak izi okutulmamış.`;
+      bodyEn += ` Note: ${attendance.missing_out_days} day(s) missing check-out scan.`;
+    }
+    cards.push({
+      id: 'attendance',
+      status,
+      title_tr: 'İşe Giriş / Çıkış & Devamlılık',
+      title_en: 'Attendance, Check-In/Out & Punctuality',
+      body_tr: bodyTr,
+      body_en: bodyEn
+    });
+    narrTr.push(`Parmak izi kayıtlarına göre ${pres} günde %${onTimePct} zamanında giriş yaptı (ort. ${avgIn} – ${avgOut}${lateD > 0 ? `, ${lateD} gün geç` : ''}${absD > 0 ? `, ${absD} gün devamsız` : ''}).`);
+    narrEn.push(`Biometric attendance records ${onTimePct}% on-time arrival across ${pres} workdays (avg. ${avgIn} – ${avgOut}${lateD > 0 ? `, ${lateD} late` : ''}${absD > 0 ? `, ${absD} absent` : ''}).`);
+  } else {
+    cards.push({
+      id: 'attendance',
+      status: 'info',
+      title_tr: 'İşe Giriş / Çıkış & Devamlılık',
+      title_en: 'Attendance, Check-In/Out & Punctuality',
+      body_tr: 'Seçili dönem için bu personele ait biyometrik devam kaydı bulunmuyor.',
+      body_en: 'No biometric attendance records found for this staff member in the selected period.'
+    });
+  }
+
+  // 7. Multi-month Trend (when >= 2 active months exist in monthlyTrend)
+  const activeMonths = (monthlyTrend || []).filter((m) => m.sales_count > 0 || m.attended > 0);
+  if (activeMonths.length >= 2) {
+    const prevM = activeMonths[activeMonths.length - 2];
+    const lastM = activeMonths[activeMonths.length - 1];
+    const revDelta = lastM.sales_total - prevM.sales_total;
+    const revPct = prevM.sales_total > 0 ? Math.round((revDelta / prevM.sales_total) * 100) : 0;
+    const convDelta = Number((lastM.conversion_pct - prevM.conversion_pct).toFixed(1));
+    const status = (revDelta >= 0 && convDelta >= -2) ? 'good' : (revDelta < 0 && convDelta < -5 ? 'bad' : 'warn');
+    cards.push({
+      id: 'trend',
+      status,
+      title_tr: 'Aylık Gelişim Trendi',
+      title_en: 'Month-over-Month Trend',
+      body_tr: `${prevM.month_key} → ${lastM.month_key} karşılaştırmasında ciro ${fmtN(prevM.sales_total)} → ${fmtN(lastM.sales_total)} (${revDelta >= 0 ? '+' : ''}${revPct}%), dönüşüm %${prevM.conversion_pct} → %${lastM.conversion_pct} (${convDelta >= 0 ? '+' : ''}${convDelta} puan) değişti.`,
+      body_en: `From ${prevM.month_key} to ${lastM.month_key}, revenue moved ${fmtN(prevM.sales_total)} → ${fmtN(lastM.sales_total)} (${revDelta >= 0 ? '+' : ''}${revPct}%) and conversion moved ${prevM.conversion_pct}% → ${lastM.conversion_pct}% (${convDelta >= 0 ? '+' : ''}${convDelta} pts).`
+    });
+  }
+
+  // 8. Actionable Coaching Focus
+  const focusTr = [];
+  const focusEn = [];
+  if (att > 0 && conv < storeConv - 3) {
+    focusTr.push('müşteri itiraz yönetimi ve satış kapama pratiği');
+    focusEn.push('objection handling and closing technique coaching');
+  }
+  if (sc > 0 && ticketDiffPct <= -15) {
+    focusTr.push('komple set / tamamlayıcı ürün (upsell) önerileri');
+    focusEn.push('full-set and complementary item upselling');
+  }
+  if (topTheme && topTheme.key === 'budget_price' && topTheme.pct >= 35) {
+    focusTr.push('fiyat/bütçe itirazlarında ürün kalitesi ve alternatif sunumu');
+    focusEn.push('value framing and alternative options for price/budget objections');
+  }
+  if (overdueCnt > 0 || returnPromises >= 2) {
+    focusTr.push('geciken teklifler ve "geri döneceğim" diyen sıcak müşterilerin aranması');
+    focusEn.push('calling back overdue quotes and warm returning leads');
+  }
+  if (fuTot > 0 && fuQual < 70) {
+    focusTr.push('Daily Follow-up kayıtlarında sebep & ürün detaylarının eksiksiz girilmesi');
+    focusEn.push('more thorough Daily Follow-up notes and lost-reason logging');
+  }
+  if (attendance && attendance.has_data && (attendance.late_days >= 3 || attendance.absent_days >= 2)) {
+    focusTr.push('mesai başlangıç dakikliğinin iyileştirilmesi');
+    focusEn.push('improving morning check-in punctuality');
+  }
+  if (negCnt > 0 || compCnt > 0) {
+    focusTr.push('sipariş renk/detay teyidinde daha dikkatli kontrol');
+    focusEn.push('tighter verification of order specs and colors before dispatch');
+  }
+
+  const finalScore = scoreDen > 0 ? Math.round(scoreNum / scoreDen) : 0;
+  let gradeTr = 'Veri Bekleniyor';
+  let gradeEn = 'Insufficient Data';
+  let gradeColor = '#64748b';
+  if (scoreDen > 0) {
+    if (finalScore >= 86) { gradeTr = 'Çok Güçlü'; gradeEn = 'Excellent'; gradeColor = '#16a34a'; }
+    else if (finalScore >= 74) { gradeTr = 'İyi / Dengeli'; gradeEn = 'Strong'; gradeColor = '#2563eb'; }
+    else if (finalScore >= 60) { gradeTr = 'Geliştirilebilir'; gradeEn = 'Needs Coaching'; gradeColor = '#d97706'; }
+    else { gradeTr = 'Yakın Takip Gerekli'; gradeEn = 'Needs Attention'; gradeColor = '#dc2626'; }
+  }
+
+  if (scoreDen > 0) {
+    cards.push({
+      id: 'action',
+      status: focusTr.length === 0 ? 'good' : 'info',
+      title_tr: 'Sistem Yönetici Özeti & Öneri',
+      title_en: 'System Summary & Coaching Focus',
+      body_tr: focusTr.length > 0
+        ? `Öncelikli gelişim alanları: ${focusTr.join('; ')}.`
+        : `${profile.name} seçili dönemde satış dönüşümü, sepet tutarı ve operasyon disiplininde dengeli ve güçlü bir performans sergiliyor — mevcut standardın korunması önerilir.`,
+      body_en: focusEn.length > 0
+        ? `Priority coaching focus: ${focusEn.join('; ')}.`
+        : `${profile.name} demonstrates balanced, strong performance across conversion, ticket size, and operational discipline — maintain current standard.`
+    });
+  }
+
+  return {
+    score: finalScore,
+    has_score: scoreDen > 0,
+    grade_tr: gradeTr,
+    grade_en: gradeEn,
+    grade_color: gradeColor,
+    narrative_tr: narrTr.join(' '),
+    narrative_en: narrEn.join(' '),
+    cards
+  };
+}
+
+function buildStaffProfileDetail(staffNameRaw, reqQuery) {
+  const targetRaw = String(staffNameRaw || '').trim();
+  const targetUpper = targetRaw.toUpperCase();
+  if (!targetUpper) throw new Error('Staff name is required');
+
+  const period = resolveStaffDetailPeriod(reqQuery);
+  const { startIso, endIso, monthKeys } = period;
+
+  const staffRow = db.prepare('SELECT * FROM staff WHERE UPPER(TRIM(name)) = ? LIMIT 1').get(targetUpper);
+  const allStaffRows = db.prepare('SELECT id, name, role, active FROM staff ORDER BY active DESC, id ASC').all();
+
+  const profile = staffRow
+    ? {
+        id: staffRow.id,
+        name: staffRow.name,
+        role: staffRow.role || 'Sales Representative',
+        active: Number(staffRow.active) === 1,
+        phone: staffRow.phone || '',
+        email: staffRow.email || '',
+        address: staffRow.address || '',
+        start_date: staffRow.start_date || '',
+        avatar: staffRow.avatar || '',
+        hik_employee_no: staffRow.hik_employee_no || '',
+        off_day: (staffRow.off_day !== null && staffRow.off_day !== undefined && staffRow.off_day !== '') ? Number(staffRow.off_day) : null
+      }
+    : {
+        id: null,
+        name: targetRaw,
+        role: 'Sales Representative',
+        active: true,
+        phone: '',
+        email: '',
+        address: '',
+        start_date: '',
+        avatar: '',
+        hik_employee_no: '',
+        off_day: null
+      };
+
+  // Store-wide totals in the selected period for fair benchmarking
+  const storeEval = buildStaffEvaluationData({ startDate: startIso, endDate: endIso });
+  const storeSummary = storeEval.summary || { totalSalesCount: 0, storeSalesTotal: 0, totalAttended: 0, overallConversionPct: 0 };
+  const storeAvgTicket = storeSummary.totalSalesCount > 0
+    ? Math.round(storeSummary.storeSalesTotal / storeSummary.totalSalesCount)
+    : 0;
+  const selfEval = (storeEval.staffEvaluations || []).find(
+    (x) => String(x.staff_name || '').trim().toUpperCase() === targetUpper
+  );
+
+  // Sales for this rep in period
+  const allSalesRaw = db.prepare(`
+    SELECT * FROM sales
+    WHERE COALESCE(is_cancelled, 0) = 0
+      AND UPPER(TRIM(COALESCE(status, ''))) NOT IN ('CANCELLED', 'İPTAL', 'IPTAL')
+      AND UPPER(TRIM(COALESCE(sales_staff, ''))) = ?
+    ORDER BY id DESC
+  `).all(targetUpper);
+  const salesList = allSalesRaw.filter((s) => {
+    const iso = toIsoDateStr(s.date);
+    return iso >= startIso && iso <= endIso;
+  });
+
+  const salesCount = salesList.length;
+  const salesTotal = salesList.reduce((sum, s) => sum + (parseFloat(s.total_amount) || 0), 0);
+  const pendingBalanceTotal = salesList.reduce((sum, s) => sum + Math.max(0, parseFloat(s.balance) || 0), 0);
+  const avgTicket = salesCount > 0 ? Math.round(salesTotal / salesCount) : 0;
+
+  // Daily Customer Follow-ups for this rep in period
+  const allFuRaw = db.prepare(`
+    SELECT * FROM customer_followups
+    WHERE UPPER(TRIM(COALESCE(sales_staff, ''))) = ?
+    ORDER BY id DESC
+  `).all(targetUpper);
+  const followupsList = allFuRaw.filter((f) => {
+    const iso = toIsoDateStr(f.date);
+    return iso >= startIso && iso <= endIso;
+  });
+
+  let fuSold = 0;
+  let fuNotSold = 0;
+  let fuWellDocumented = 0;
+  let returnPromisesCount = 0;
+  const soldReasonCounts = new Map();
+  const notSoldReasonCounts = new Map();
+  const lostThemeMap = new Map();
+
+  for (const f of followupsList) {
+    const isSold = String(f.sales_status || '').trim().toUpperCase() === 'SOLD';
+    const hasProducts = String(f.products || '').trim().length > 0;
+    const hasExpl = String(f.explanation || '').trim().length >= 3;
+    const sr = String(f.sold_reason || '').trim();
+    const nsr = String(f.not_sold_reason || '').trim();
+    if (isSold) {
+      fuSold += 1;
+      if (f.sale_id || hasProducts || (Number(f.baffi_price) || 0) > 0 || sr || hasExpl) fuWellDocumented += 1;
+      if (sr) soldReasonCounts.set(sr, (soldReasonCounts.get(sr) || 0) + 1);
+    } else {
+      fuNotSold += 1;
+      if ((nsr || hasExpl) && (hasProducts || (Number(f.customer_price) || 0) > 0 || hasExpl)) fuWellDocumented += 1;
+      if (nsr) notSoldReasonCounts.set(nsr, (notSoldReasonCounts.get(nsr) || 0) + 1);
+      const theme = classifyFollowupLostTheme(nsr, f.explanation);
+      if (theme) {
+        if (theme.isReturnPromise) returnPromisesCount += 1;
+        if (!lostThemeMap.has(theme.key)) {
+          lostThemeMap.set(theme.key, { key: theme.key, label_tr: theme.label_tr, label_en: theme.label_en, count: 0 });
+        }
+        lostThemeMap.get(theme.key).count += 1;
+      }
+    }
+  }
+
+  const formatReasons = (map, denom) => Array.from(map.entries())
+    .map(([reason, count]) => ({
+      reason,
+      count,
+      pct: denom > 0 ? Math.round((count / denom) * 100) : 0
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8);
+
+  const lostThemes = Array.from(lostThemeMap.values())
+    .map((t) => ({ ...t, pct: fuNotSold > 0 ? Math.round((t.count / fuNotSold) * 100) : 0 }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 8);
+
+  const reasons = {
+    sold_reasons: formatReasons(soldReasonCounts, fuSold || 1),
+    not_sold_reasons: formatReasons(notSoldReasonCounts, fuNotSold || 1),
+    lost_themes: lostThemes,
+    return_promises_count: returnPromisesCount
+  };
+
+  // Offers & Quotes for this rep in period (+ overdue callback detection!)
+  const todayIsoNow = toIsoDateStr(getTodayStr());
+  const allOffersRaw = db.prepare(`
+    SELECT * FROM offers
+    WHERE UPPER(TRIM(COALESCE(sales_staff, ''))) = ?
+    ORDER BY id DESC
+  `).all(targetUpper);
+  const offersList = allOffersRaw.filter((o) => {
+    const iso = toIsoDateStr(o.date);
+    return iso >= startIso && iso <= endIso;
+  });
+  const isOfferOpen = (o) => {
+    const st = String(o.status || '').toUpperCase();
+    return !st.includes('SOLD') && !st.includes('SATIL') && !st.includes('CANCEL') && !st.includes('İPTAL') && !st.includes('LOST');
+  };
+  const openOffersCount = offersList.filter(isOfferOpen).length;
+  const overdueOffers = allOffersRaw
+    .filter((o) => {
+      if (!isOfferOpen(o)) return false;
+      const callIso = toIsoDateStr(o.call_date);
+      return /^\d{4}-\d{2}-\d{2}$/.test(callIso) && callIso < todayIsoNow;
+    })
+    .slice(0, 8)
+    .map((o) => ({
+      id: o.id,
+      customer_name: o.customer_name,
+      call_date: o.call_date,
+      status: o.status,
+      items: o.items || ''
+    }));
+
+  // PR Outreach & Post-sale Follow-up Calls
+  let prContacted = 0;
+  let prPending = 0;
+  try {
+    const prRows = db.prepare(`
+      SELECT * FROM pr_logs
+      WHERE UPPER(TRIM(COALESCE(staff_name, ''))) = ?
+    `).all(targetUpper);
+    for (const pr of prRows) {
+      const refIso = toIsoDateStr(pr.calling_date || pr.whatsapp_date || pr.voice_date || String(pr.created_at || '').slice(0, 10));
+      if (refIso && (refIso < startIso || refIso > endIso)) continue;
+      const hasContact = Boolean(
+        String(pr.calling_date || '').trim() ||
+        String(pr.whatsapp_date || '').trim() ||
+        String(pr.voice_date || '').trim() ||
+        String(pr.staff_note || '').trim() ||
+        String(pr.customer_feedback || '').trim()
+      );
+      if (hasContact) prContacted += 1;
+      else prPending += 1;
+    }
+  } catch (_) {}
+
+  let saleFollowupCalls = 0;
+  try {
+    const repSaleIdSet = new Set(allSalesRaw.map((s) => s.id));
+    const sfRows = db.prepare('SELECT sale_id, sent_date, staff, created_at FROM sale_followups').all();
+    for (const sf of sfRows) {
+      const belongs = String(sf.staff || '').trim().toUpperCase() === targetUpper || repSaleIdSet.has(sf.sale_id);
+      if (!belongs) continue;
+      const sfIso = toIsoDateStr(sf.sent_date || String(sf.created_at || '').slice(0, 10));
+      if (sfIso && sfIso >= startIso && sfIso <= endIso) saleFollowupCalls += 1;
+    }
+  } catch (_) {}
+
+  const outreachStats = {
+    total_offers: offersList.length,
+    open_offers: openOffersCount,
+    overdue_offers: overdueOffers,
+    pr_contacted: prContacted,
+    pr_pending: prPending,
+    sale_followup_calls: saleFollowupCalls
+  };
+
+  // Post-Sale Delivery Customer Feedback & Complaints linked to this rep's sales
+  const repReceiptSet = new Set(allSalesRaw.map((s) => String(s.receipt_no || '').trim().toUpperCase()).filter(Boolean));
+  const negativeNotes = [];
+  let positiveFeedbackCount = 0;
+  let deliveryCount = 0;
+  try {
+    const delivRows = db.prepare('SELECT receipt_no, delivery_date, sales_staff, feedback, customer_feedback, created_at FROM deliveries ORDER BY id DESC').all();
+    for (const d of delivRows) {
+      const rcptU = String(d.receipt_no || '').trim().toUpperCase();
+      const belongs = String(d.sales_staff || '').trim().toUpperCase() === targetUpper || (rcptU && repReceiptSet.has(rcptU));
+      if (!belongs) continue;
+      const dIso = toIsoDateStr(d.delivery_date || String(d.created_at || '').slice(0, 10));
+      if (dIso && (dIso < startIso || dIso > endIso)) continue;
+      deliveryCount += 1;
+      const fbText = [d.customer_feedback, d.feedback].map((x) => String(x || '').trim()).filter(Boolean).join(' — ');
+      if (!fbText) continue;
+      if (/\b(complain|not happy|unhappy|wrong|damage|broken|delay|late|issue|problem|bad|poor|defect|missing|şikayet|yanlış|hasar|gecik|memnun değil)\b/i.test(fbText)) {
+        negativeNotes.push({ receipt_no: d.receipt_no || '-', date: d.delivery_date || '', text: fbText });
+      } else if (/\b(happy|satisfied|good|great|thank|love|excellent|awesome|perfect|memnun|teşekkür|harika)\b/i.test(fbText)) {
+        positiveFeedbackCount += 1;
+      }
+    }
+  } catch (_) {}
+
+  const linkedComplaints = [];
+  try {
+    const compRows = db.prepare('SELECT receipt_no, customer_name, item_name, complaint, status, complain_date, created_at FROM complaints ORDER BY id DESC').all();
+    for (const c of compRows) {
+      const rcptU = String(c.receipt_no || '').trim().toUpperCase();
+      if (!rcptU || !repReceiptSet.has(rcptU)) continue;
+      const cIso = toIsoDateStr(c.complain_date || String(c.created_at || '').slice(0, 10));
+      if (cIso && (cIso < startIso || cIso > endIso)) continue;
+      linkedComplaints.push({
+        receipt_no: c.receipt_no || '',
+        customer_name: c.customer_name || '',
+        item_name: c.item_name || '',
+        complaint: c.complaint || '',
+        status: c.status || ''
+      });
+    }
+  } catch (_) {}
+
+  const postSaleFeedback = {
+    delivery_count: deliveryCount,
+    negative_notes: negativeNotes.slice(0, 8),
+    positive_count: positiveFeedbackCount,
+    complaints: linkedComplaints.slice(0, 8)
+  };
+
+  // Top products sold by this rep in period
+  const prodMap = new Map();
+  for (const sale of salesList) {
+    let lines = getSaleLineItems(sale.id);
+    if (!lines || !lines.length) {
+      lines = sale.items ? parseLegacySaleItemsText(sale.items) : [];
+    }
+    const enriched = lines.map((ln) => ({
+      name: ln.name,
+      qty: Math.max(1, parseInt(ln.qty, 10) || 1),
+      unit_price: Math.max(0, parseFloat(ln.unit_price) || 0),
+      isGift: /\b(GIFT|HED[Iİ]YE)\b/i.test(String(ln.name || ''))
+    }));
+    const pricedSum = enriched.reduce((s, ln) => s + (ln.unit_price > 0 ? ln.qty * ln.unit_price : 0), 0);
+    const unpriced = enriched.filter((ln) => ln.unit_price <= 0 && !ln.isGift);
+    const saleTotalVal = Math.max(0, parseFloat(sale.total_amount) || 0);
+    const rem = Math.max(0, saleTotalVal - pricedSum);
+    const unpricedQty = unpriced.reduce((s, ln) => s + ln.qty, 0);
+    if (rem > 0 && unpricedQty > 0) {
+      const perUnit = rem / unpricedQty;
+      unpriced.forEach((ln) => { ln.unit_price = perUnit; });
+    }
+    for (const ln of enriched) {
+      const canon = canonicalizeDemandProductName(ln.name);
+      if (!canon) continue;
+      if (!prodMap.has(canon)) prodMap.set(canon, { name: canon, qty: 0, revenue: 0 });
+      const entry = prodMap.get(canon);
+      entry.qty += ln.qty;
+      entry.revenue += ln.qty * ln.unit_price;
+    }
+  }
+  const topProducts = Array.from(prodMap.values())
+    .map((p) => ({
+      name: p.name,
+      qty: p.qty,
+      revenue: Math.round(p.revenue),
+      avg_price: p.qty > 0 ? Math.round(p.revenue / p.qty) : 0
+    }))
+    .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue)
+    .slice(0, 10);
+
+  // Manager notes history across all months for this rep
+  const managerNotesHistory = db.prepare(`
+    SELECT month_key, attended_customers, manager_note, updated_at
+    FROM staff_monthly_metrics
+    WHERE UPPER(TRIM(staff_name)) = ?
+    ORDER BY month_key DESC
+  `).all(targetUpper);
+  const managerNoteByMonth = new Map();
+  const manualAttendedByMonth = new Map();
+  for (const m of managerNotesHistory) {
+    managerNoteByMonth.set(m.month_key, m.manager_note || '');
+    manualAttendedByMonth.set(m.month_key, parseInt(m.attended_customers, 10) || 0);
+  }
+
+  // Attendance summary via Hikvision engine (clamped to earliest attendance_log & staff start_date!)
+  let attendance = {
+    has_data: false,
+    window_start: startIso,
+    window_end: endIso,
+    present_days: 0,
+    on_time_days: 0,
+    late_days: 0,
+    late_mins: 0,
+    absent_days: 0,
+    off_days: 0,
+    total_hours: 0,
+    on_time_pct: 0,
+    avg_in_time: '-',
+    avg_out_time: '-',
+    avg_work_hours: 0,
+    missing_out_days: 0,
+    recent_days: []
+  };
+  const attMonthMap = new Map();
+  try {
+    const minAttRow = db.prepare("SELECT MIN(punch_date) AS d FROM attendance_logs WHERE length(punch_date) = 10").get();
+    const minAttIso = minAttRow && minAttRow.d ? minAttRow.d : '';
+    let attStart = startIso;
+    if (minAttIso && minAttIso > attStart) attStart = minAttIso;
+    const staffStartIso = profile.start_date ? toIsoDateStr(profile.start_date) : '';
+    if (staffStartIso && /^\d{4}-\d{2}-\d{2}$/.test(staffStartIso) && staffStartIso > attStart) {
+      attStart = staffStartIso;
+    }
+    if (minAttIso && attStart <= endIso) {
+      const cfg = hikvisionService.getHikConfig(db);
+      const rep = hikvisionService.buildAttendanceReport(db, attStart, endIso, cfg);
+      const matchEmp = (row) => {
+        if (profile.id && row.staffId && Number(row.staffId) === Number(profile.id)) return true;
+        if (profile.hik_employee_no && row.empNo && String(row.empNo).trim() === String(profile.hik_employee_no).trim()) return true;
+        return String(row.name || '').trim().toUpperCase() === targetUpper;
+      };
+      const sumRow = (rep.summary || []).find(matchEmp);
+      const empDaily = (rep.daily || []).filter(matchEmp);
+      const hasAnyPunches = empDaily.some((d) => (d.punchCount || 0) > 0 || (d.status && !['ABSENT', 'DAY_OFF'].includes(d.status)));
+      if (sumRow && hasAnyPunches) {
+        let inSum = 0, inCnt = 0, outSum = 0, outCnt = 0, missingOut = 0;
+        for (const d of empDaily) {
+          const mk = String(d.date || '').slice(0, 7);
+          if (!attMonthMap.has(mk)) attMonthMap.set(mk, { present: 0, late: 0, absent: 0 });
+          const am = attMonthMap.get(mk);
+          if (d.status === 'ABSENT') am.absent += 1;
+          else if (!['DAY_OFF', 'HOLIDAY', 'ANNUAL_LEAVE', 'SICK_LEAVE'].includes(d.status)) am.present += 1;
+          if (d.status === 'LATE' || (d.lateMins || 0) > 0) am.late += 1;
+          if (d.status === 'NO_OUT') missingOut += 1;
+
+          const im = parseHhMmToMins(d.firstIn);
+          if (im !== null) { inSum += im; inCnt += 1; }
+          const om = parseHhMmToMins(d.lastOut);
+          if (om !== null) { outSum += om; outCnt += 1; }
+        }
+        const presentDays = sumRow.presentDays || 0;
+        const onTimeDays = sumRow.onTimeDays || 0;
+        attendance = {
+          has_data: true,
+          window_start: attStart,
+          window_end: endIso,
+          present_days: presentDays,
+          on_time_days: onTimeDays,
+          late_days: sumRow.lateDays || 0,
+          late_mins: sumRow.lateMins || 0,
+          absent_days: sumRow.absentDays || 0,
+          off_days: sumRow.offDays || 0,
+          total_hours: sumRow.totalHours || 0,
+          on_time_pct: presentDays > 0 ? Number(((onTimeDays / presentDays) * 100).toFixed(1)) : 0,
+          avg_in_time: inCnt > 0 ? minsToHhMm(inSum / inCnt) : '-',
+          avg_out_time: outCnt > 0 ? minsToHhMm(outSum / outCnt) : '-',
+          avg_work_hours: presentDays > 0 ? Number(((sumRow.totalHours || 0) / presentDays).toFixed(1)) : 0,
+          missing_out_days: missingOut,
+          recent_days: empDaily.slice(0, 40)
+        };
+      }
+    }
+  } catch (attErr) {
+    console.warn('[StaffProfileDetail] attendance warning:', attErr.message);
+  }
+
+  // Monthly breakdown across monthKeys (if 1m selected, also check previous month for trend if available)
+  const monthlyTrend = monthKeys.map((mk) => {
+    const mSales = salesList.filter((s) => toIsoDateStr(s.date).startsWith(mk));
+    const mFu = followupsList.filter((f) => toIsoDateStr(f.date).startsWith(mk));
+    const mSalesCnt = mSales.length;
+    const mSalesTot = mSales.reduce((acc, s) => acc + (parseFloat(s.total_amount) || 0), 0);
+    const mManualAtt = manualAttendedByMonth.get(mk) || 0;
+    const mAttended = Math.max(mFu.length, mManualAtt, mSalesCnt);
+    const mAtt = attMonthMap.get(mk) || { present: 0, late: 0, absent: 0 };
+    return {
+      month_key: mk,
+      attended: mAttended,
+      sales_count: mSalesCnt,
+      conversion_pct: mAttended > 0 ? Number(((mSalesCnt / mAttended) * 100).toFixed(2)) : 0,
+      sales_total: Math.round(mSalesTot),
+      avg_ticket: mSalesCnt > 0 ? Math.round(mSalesTot / mSalesCnt) : 0,
+      present_days: mAtt.present,
+      late_days: mAtt.late,
+      absent_days: mAtt.absent,
+      manager_note: managerNoteByMonth.get(mk) || ''
+    };
+  });
+
+  const attendedCustomers = selfEval
+    ? selfEval.attended_customers
+    : Math.max(followupsList.length, salesCount);
+  const attendedSharePct = storeSummary.totalAttended > 0
+    ? Number(((attendedCustomers / storeSummary.totalAttended) * 100).toFixed(1))
+    : 0;
+  const salesCountSharePct = storeSummary.totalSalesCount > 0
+    ? Number(((salesCount / storeSummary.totalSalesCount) * 100).toFixed(2))
+    : 0;
+  const revenueSharePct = storeSummary.storeSalesTotal > 0
+    ? Number(((salesTotal / storeSummary.storeSalesTotal) * 100).toFixed(2))
+    : 0;
+  const conversionPct = attendedCustomers > 0
+    ? Number(((salesCount / attendedCustomers) * 100).toFixed(2))
+    : 0;
+
+  const kpis = {
+    attended_customers: attendedCustomers,
+    attended_share_pct: attendedSharePct,
+    sales_count: salesCount,
+    sales_count_share_pct: salesCountSharePct,
+    sales_total: Math.round(salesTotal),
+    revenue_share_pct: revenueSharePct,
+    avg_ticket: avgTicket,
+    store_avg_ticket: storeAvgTicket,
+    avg_ticket_diff_pct: storeAvgTicket > 0 ? Math.round(((avgTicket - storeAvgTicket) / storeAvgTicket) * 100) : 0,
+    conversion_pct: conversionPct,
+    store_conversion_pct: storeSummary.overallConversionPct || 0,
+    conversion_diff_pts: Number((conversionPct - (storeSummary.overallConversionPct || 0)).toFixed(2)),
+    followup_total: followupsList.length,
+    followup_sold: fuSold,
+    followup_not_sold: fuNotSold,
+    followup_quality_pct: followupsList.length > 0 ? Math.round((fuWellDocumented / followupsList.length) * 100) : 0,
+    open_offers_count: openOffersCount,
+    total_offers_count: offersList.length,
+    pending_balance_total: Math.round(pendingBalanceTotal)
+  };
+
+  const systemAssessment = buildStaffSystemAssessment({
+    profile,
+    period,
+    kpis,
+    attendance,
+    reasons,
+    monthlyTrend,
+    outreachStats,
+    postSaleFeedback
+  });
+
+  // Switcher options: ONLY active sales reps (exclude inactive/former staff, Admin, Manager/Assistant, non-sales roles)
+  const isActiveSalesRepRow = (s) => {
+    if (!s || Number(s.active) !== 1) return false;
+    const r = String(s.role || '').toUpperCase();
+    const n = String(s.name || '').trim().toUpperCase();
+    if (!n || n === 'ADMIN' || n.includes('MÜDÜR') || n.includes('MANAGER')) return false;
+    if (r.includes('MANAGER') || r.includes('MÜDÜR') || r.includes('ADMIN') ||
+        r.includes('ASISTANT') || r.includes('ASSISTANT') || r.includes('ASİSTAN') ||
+        r.includes('KASİYER') || r.includes('CASHIER') || r.includes('SERVİS') || r.includes('SERVICE') ||
+        r.includes('MONTAJ') || r.includes('ASSEMBLY') || r.includes('CLEANER') || r.includes('TEMİZLİK') ||
+        r.includes('TEMIZLIK') || r.includes('INSTALLER') || r.includes('KURULUM') || r.includes('DRIVER') ||
+        r.includes('ŞOFÖR') || r.includes('SOFOR') || r.includes('SECURITY') || r.includes('GÜVENLİK') ||
+        r.includes('GUVENLIK') || r.includes('WAREHOUSE') || r.includes('DEPO')) {
+      return false;
+    }
+    return true;
+  };
+  const activeSalesRepList = allStaffRows.filter(isActiveSalesRepRow).map((s) => s.name);
+  const staffSwitcher = activeSalesRepList.length > 0 ? activeSalesRepList : [profile.name];
+
+  return {
+    profile,
+    staffSwitcher,
+    period,
+    kpis,
+    attendance,
+    monthlyTrend,
+    reasons,
+    outreachStats,
+    postSaleFeedback,
+    topProducts,
+    systemAssessment,
+    salesList: salesList.slice(0, 120).map((s) => ({
+      id: s.id,
+      receipt_no: s.receipt_no,
+      date: s.date,
+      customer_name: s.customer_name,
+      phone: s.phone || '',
+      items: s.items || '',
+      total_amount: parseFloat(s.total_amount) || 0,
+      paid_amount: parseFloat(s.paid_amount) || 0,
+      balance: parseFloat(s.balance) || 0,
+      status: s.status || ''
+    })),
+    followupsList: followupsList.slice(0, 150),
+    offersList: offersList.slice(0, 80),
+    managerNotesHistory: managerNotesHistory.filter((m) => String(m.manager_note || '').trim() !== '')
+  };
+}
+
+app.get('/api/staff/profile-detail', (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) {
+      return res.status(403).json({
+        error: 'Personel detay karnesi yalnızca Ana Terminal PC üzerinden görüntülenebilir. / Staff performance profile is restricted to the Main Terminal PC.',
+        hostOnly: true
+      });
+    }
+    const name = String(req.query.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Staff name is required' });
+    res.json(buildStaffProfileDetail(name, req.query));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/staff/profile-detail/pdf', (req, res) => {
+  try {
+    if (!isLocalClientReq(req)) return res.status(403).json({ error: 'Host PC only' });
+    const name = String(req.query.name || '').trim();
+    if (!name) return res.status(400).json({ error: 'Staff name is required' });
+    const lang = req.query.lang === 'tr' ? 'tr' : 'en';
+    const isTr = lang === 'tr';
+    const data = buildStaffProfileDetail(name, req.query);
+    const storeName = getStoreNameSafe().toUpperCase();
+    const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fmtN = (v) => '₦ ' + Math.round(Number(v) || 0).toLocaleString('en-US');
+
+    const p = data.profile;
+    const k = data.kpis;
+    const a = data.attendance;
+    const sa = data.systemAssessment;
+    const statusBorder = { good: '#16a34a', warn: '#d97706', bad: '#dc2626', info: '#2563eb' };
+
+    const assessmentHtml = (sa.cards || []).map((c) => `
+      <div style="border-left:3.5px solid ${statusBorder[c.status] || '#2563eb'}; background:#f8fafc; padding:6px 10px; border-radius:4px; margin-bottom:6px;">
+        <div style="font-weight:800; font-size:10px; color:#0f172a;">${esc(isTr ? c.title_tr : c.title_en)}</div>
+        <div style="font-size:9.5px; color:#334155; margin-top:2px; line-height:1.4;">${esc(isTr ? c.body_tr : c.body_en)}</div>
+      </div>
+    `).join('');
+
+    const trendRowsHtml = (data.monthlyTrend || []).map((m) => `
+      <tr>
+        <td style="font-weight:700;">${esc(m.month_key)}</td>
+        <td style="text-align:center;">${m.attended}</td>
+        <td style="text-align:center; font-weight:700; color:#2563eb;">${m.sales_count}</td>
+        <td style="text-align:center; font-weight:700;">${m.conversion_pct}%</td>
+        <td style="text-align:right; font-weight:700;">${fmtN(m.sales_total)}</td>
+        <td style="text-align:right;">${fmtN(m.avg_ticket)}</td>
+        <td style="text-align:center;">${m.late_days} / ${m.absent_days}</td>
+        <td>${esc(m.manager_note || '-')}</td>
+      </tr>
+    `).join('');
+
+    const prodRowsHtml = (data.topProducts || []).slice(0, 8).map((pr, i) => `
+      <tr>
+        <td style="text-align:center;">${i + 1}</td>
+        <td style="font-weight:700;">${esc(pr.name)}</td>
+        <td style="text-align:center; font-weight:700;">${pr.qty}</td>
+        <td style="text-align:right; font-weight:700;">${fmtN(pr.revenue)}</td>
+      </tr>
+    `).join('') || `<tr><td colspan="4" style="text-align:center;color:#64748b;">-</td></tr>`;
+
+    const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(p.name)} - Report Card</title>
+    <style>
+      @page { size: A4 portrait; margin: 9mm; }
+      * { box-sizing: border-box; }
+      body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 10px; color: #0f172a; margin: 0; }
+      .hdr { display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #1e3a8a; padding-bottom:8px; margin-bottom:10px; }
+      .hdr h1 { margin:0; font-size:14px; }
+      .sub { color:#475569; font-size:9.5px; margin-top:2px; }
+      .profile { display:flex; justify-content:space-between; align-items:center; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+      .kpis { display:grid; grid-template-columns:repeat(5,1fr); gap:8px; margin-bottom:10px; }
+      .kpi { background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:7px 8px; }
+      .kpi .lbl { font-size:8px; font-weight:700; color:#64748b; text-transform:uppercase; }
+      .kpi .val { font-size:12px; font-weight:800; margin-top:2px; }
+      .kpi .sm { font-size:8.5px; color:#475569; margin-top:1px; }
+      h2 { font-size:11px; margin:10px 0 6px; color:#1e3a8a; border-bottom:1px solid #e2e8f0; padding-bottom:3px; }
+      table { width:100%; border-collapse:collapse; margin-bottom:8px; }
+      th { background:#0f172a; color:#fff; padding:5px 6px; font-size:8.5px; text-transform:uppercase; border:1px solid #1e293b; }
+      td { border:1px solid #e2e8f0; padding:4px 6px; font-size:9px; }
+      tr:nth-child(even) td { background:#f8fafc; }
+    </style></head><body>
+    <div class="hdr">
+      <div>
+        <h1>${esc(storeName)} — ${isTr ? 'PERSONEL PERFORMANS KARNESİ' : 'STAFF PERFORMANCE REPORT CARD'}</h1>
+        <div class="sub">${isTr ? 'Dönem' : 'Period'}: ${esc(data.period.startDmy)} – ${esc(data.period.endDmy)}</div>
+      </div>
+      <div style="text-align:right;">
+        <div style="display:inline-block; padding:4px 10px; border-radius:6px; background:${sa.grade_color}; color:#fff; font-weight:800; font-size:11px;">
+          ${sa.has_score ? `${sa.score}/100 · ${esc(isTr ? sa.grade_tr : sa.grade_en)}` : esc(isTr ? sa.grade_tr : sa.grade_en)}
+        </div>
+        <div class="sub">${esc(new Date().toLocaleDateString('tr-TR'))}</div>
+      </div>
+    </div>
+
+    <div class="profile">
+      <div>
+        <div style="font-size:14px; font-weight:800;">${esc(p.name)} <span style="font-size:10px; font-weight:700; color:#2563eb;">(${esc(p.role)})</span></div>
+        <div class="sub">ID: #${esc(p.id || '-')}${p.hik_employee_no ? ` · ${isTr ? 'Cihaz ID' : 'Device ID'}: ${esc(p.hik_employee_no)}` : ''}${p.phone ? ` · Tel: ${esc(p.phone)}` : ''}${p.start_date ? ` · ${isTr ? 'Başlangıç' : 'Start'}: ${esc(p.start_date)}` : ''}</div>
+      </div>
+      <div style="font-weight:800; color:${p.active ? '#16a34a' : '#dc2626'};">${p.active ? (isTr ? '● AKTİF' : '● ACTIVE') : (isTr ? '● PASİF' : '● INACTIVE')}</div>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">${isTr ? 'TOPLAM CİRO' : 'REVENUE'}</div><div class="val" style="color:#059669;">${fmtN(k.sales_total)}</div><div class="sm">${isTr ? 'Pay' : 'Share'}: ${k.revenue_share_pct}%</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'SATIŞ / ORT. SEPET' : 'SALES / AVG TICKET'}</div><div class="val" style="color:#2563eb;">${k.sales_count}</div><div class="sm">${fmtN(k.avg_ticket)}</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'DÖNÜŞÜM %' : 'CONVERSION'}</div><div class="val" style="color:#7c3aed;">${k.conversion_pct}%</div><div class="sm">${isTr ? 'Mağaza' : 'Store'}: ${k.store_conversion_pct}%</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'MÜŞTERİ / TAKİP' : 'ATTENDED / FU'}</div><div class="val">${k.attended_customers}</div><div class="sm">${isTr ? 'Kalite' : 'Quality'}: ${k.followup_quality_pct}%</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'DEVAM / DAKİKLİK' : 'ATTENDANCE'}</div><div class="val">${a.has_data ? `${a.on_time_pct}%` : '-'}</div><div class="sm">${a.has_data ? `${a.avg_in_time} – ${a.avg_out_time}` : (isTr ? 'Kayıt yok' : 'No data')}</div></div>
+    </div>
+
+    <h2>🤖 ${isTr ? 'OTOMATİK SİSTEM DEĞERLENDİRME NOTU' : 'SYSTEM AUTOMATIC PERFORMANCE ASSESSMENT'}</h2>
+    ${(isTr ? sa.narrative_tr : sa.narrative_en) ? `<div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:9.5px; line-height:1.45; color:#1e3a8a; font-weight:600;">${esc(isTr ? sa.narrative_tr : sa.narrative_en)}</div>` : ''}
+    ${assessmentHtml}
+
+    <h2>📅 ${isTr ? 'AYLIK PERFORMANS ÖZETİ' : 'MONTHLY PERFORMANCE BREAKDOWN'}</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="text-align:left;">${isTr ? 'AY' : 'MONTH'}</th>
+          <th>${isTr ? 'MÜŞTERİ' : 'ATTENDED'}</th>
+          <th>${isTr ? 'SATIŞ' : 'SALES'}</th>
+          <th>${isTr ? 'DÖNÜŞÜM' : 'CONV %'}</th>
+          <th style="text-align:right;">${isTr ? 'CİRO' : 'REVENUE'}</th>
+          <th style="text-align:right;">${isTr ? 'ORT. SEPET' : 'AVG TICKET'}</th>
+          <th>${isTr ? 'GEÇ / DEVAMSIZ' : 'LATE / ABS'}</th>
+          <th style="text-align:left;">${isTr ? 'YÖNETİCİ NOTU' : 'MANAGER NOTE'}</th>
+        </tr>
+      </thead>
+      <tbody>${trendRowsHtml}</tbody>
+    </table>
+
+    <h2>🏆 ${isTr ? 'EN ÇOK SATTIĞI ÜRÜNLER' : 'TOP SOLD PRODUCTS'}</h2>
+    <table>
+      <thead><tr><th style="width:6%;">#</th><th style="text-align:left;">${isTr ? 'ÜRÜN / MODEL' : 'PRODUCT'}</th><th style="width:14%;">${isTr ? 'ADET' : 'QTY'}</th><th style="text-align:right;width:24%;">${isTr ? 'CİRO' : 'REVENUE'}</th></tr></thead>
+      <tbody>${prodRowsHtml}</tbody>
+    </table>
+    </body></html>`;
+
+    const safeName = cleanExportPart(p.name).replace(/\s+/g, '_');
+    const fileName = `${getStoreNameSafe().replace(/[^a-zA-Z0-9_-]+/g, '_')}_${safeName}_ReportCard_${data.period.code}.pdf`;
+    const { pdfPath } = pdfClipboardService.renderHtmlToPdfFile(html, fileName);
+    res.download(pdfPath, fileName);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/staff/evaluation/excel', async (req, res) => {
   try {
     const data = buildStaffEvaluationData(req.query);
     const isTr = String(req.query.lang || 'en').toLowerCase() === 'tr';
+    const storeRow = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
+    const storeName = (storeRow && storeRow.value) || 'AykarLite';
     const ExcelJS = require('exceljs');
     const wb = new ExcelJS.Workbook();
+    wb.creator = storeName;
     wb.created = new Date();
-    const ws = wb.addWorksheet(isTr ? 'Personel Performans' : 'Staff Performance', { views: [{ state: 'frozen', ySplit: 2 }] });
-    ws.columns = [
-      { width: 20 }, { width: 16 }, { width: 16 }, { width: 14 },
-      { width: 15 }, { width: 17 }, { width: 20 }, { width: 15 }, { width: 38 }
-    ];
-    ws.mergeCells('A1:I1');
-    ws.getCell('A1').value = `${isTr ? 'PERSONEL PERFORMANS & KPI DEĞERLENDİRMESİ' : 'STAFF PERFORMANCE & KPI EVALUATION'} (${data.startDate} → ${data.endDate})`;
-    ws.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FF1E3A8A' } };
-    ws.getRow(1).height = 24;
 
-    const hdr = ws.getRow(2);
-    (isTr
-      ? ['SATIŞ TEMSİLCİSİ', 'İLGİLENİLEN MÜŞTERİ', 'MÜŞTERİ PAYI (%)', 'SATIŞ ADEDİ', 'DÖNÜŞÜM (%)', 'MAĞAZA SATIŞ PAYI (%)', 'CİRO (₦)', 'CİRO PAYI (%)', 'YÖNETİCİ NOTU']
-      : ['SALES REP', 'ATTENDED CUSTOMERS', 'CUSTOMER SHARE %', 'SALES COUNT', 'CONVERSION %', 'SALES SHARE %', 'REVENUE (₦)', 'REVENUE SHARE %', 'MANAGER NOTE']
-    ).forEach((t, i) => { hdr.getCell(i + 1).value = t; });
-    hdr.height = 24;
-    hdr.eachCell((c) => {
-      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
-      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
-      c.alignment = { vertical: 'middle', horizontal: 'center' };
+    const thinBorder = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } }
+    };
+    const estimateRowHeight = (texts, colWidths, minH = 20) => {
+      let maxLines = 1;
+      texts.forEach((txt, i) => {
+        const s = String(txt || '');
+        if (!s) return;
+        const w = Math.max(10, (colWidths[i] || 20) - 2);
+        const lines = s.split('\n').reduce((acc, part) => acc + Math.max(1, Math.ceil(part.length / w)), 0);
+        if (lines > maxLines) maxLines = lines;
+      });
+      return Math.min(220, Math.max(minH, maxLines * 14.5 + 8));
+    };
+    const safeSheetName = (raw, usedSet) => {
+      let base = String(raw || 'Staff').replace(/[\\/?*\[\]:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 28) || 'Staff';
+      let name = base;
+      let idx = 2;
+      while (usedSet.has(name.toUpperCase())) {
+        name = `${base.slice(0, 25)} ${idx++}`;
+      }
+      usedSet.add(name.toUpperCase());
+      return name;
+    };
+
+    const staffList = data.staffEvaluations || [];
+    const detailByStaff = new Map();
+    for (const s of staffList) {
+      try {
+        const det = buildStaffProfileDetail(s.staff_name, {
+          period: 'custom',
+          startDate: data.startDate,
+          endDate: data.endDate
+        });
+        detailByStaff.set(String(s.staff_name || '').trim().toUpperCase(), det);
+      } catch (_) {}
+    }
+
+    const usedSheetNames = new Set();
+    const overviewTabName = safeSheetName(isTr ? 'GENEL OZET' : 'OVERVIEW', usedSheetNames);
+    const ws = wb.addWorksheet(overviewTabName, {
+      views: [{ state: 'frozen', ySplit: 4 }],
+      pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
     });
 
-    (data.staffEvaluations || []).forEach((s, idx) => {
-      const r = ws.addRow([
+    const ovWidths = [18, 12, 13, 11, 13, 13, 18, 13, 17, 13, 14, 13, 14, 48, 34];
+    ws.columns = ovWidths.map((width) => ({ width }));
+
+    // Row 1: Executive Title Banner
+    ws.mergeCells('A1:O1');
+    const cTitle = ws.getCell('A1');
+    cTitle.value = `${storeName.toUpperCase()} — ${isTr ? 'PERSONEL PERFORMANS & KPI DEĞERLENDİRME RAPORU (GENEL + DETAY)' : 'STAFF PERFORMANCE & KPI EVALUATION REPORT (OVERVIEW + DETAILS)'}`;
+    cTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+    cTitle.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    cTitle.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    ws.getRow(1).height = 28;
+
+    // Row 2: Period & Store KPIs Strip
+    const sum = data.summary || {};
+    const storeAvgTicket = (sum.totalSalesCount || 0) > 0 ? Math.round((sum.storeSalesTotal || 0) / sum.totalSalesCount) : 0;
+    ws.mergeCells('A2:O2');
+    const cSub = ws.getCell('A2');
+    cSub.value = isTr
+      ? `Dönem: ${isoToDmyServer(data.startDate)} – ${isoToDmyServer(data.endDate)}   |   Toplam Müşteri: ${sum.totalAttended || 0}   |   Toplam Satış: ${sum.totalSalesCount || 0}   |   Genel Dönüşüm: %${sum.overallConversionPct || 0}   |   Toplam Ciro: ₦ ${Math.round(sum.storeSalesTotal || 0).toLocaleString('en-US')}   |   Mağaza Ort. Sepet: ₦ ${storeAvgTicket.toLocaleString('en-US')}`
+      : `Period: ${isoToDmyServer(data.startDate)} – ${isoToDmyServer(data.endDate)}   |   Total Attended: ${sum.totalAttended || 0}   |   Total Sales: ${sum.totalSalesCount || 0}   |   Overall Conversion: ${sum.overallConversionPct || 0}%   |   Total Revenue: ₦ ${Math.round(sum.storeSalesTotal || 0).toLocaleString('en-US')}   |   Store Avg Ticket: ₦ ${storeAvgTicket.toLocaleString('en-US')}`;
+    cSub.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E3A8A' } };
+    cSub.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+    cSub.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    ws.getRow(2).height = 22;
+
+    ws.getRow(3).height = 8;
+
+    // Row 4: Overview Table Headers
+    const ovHeaders = isTr
+      ? ['SATIŞ TEMSİLCİSİ', 'MÜŞTERİ', 'MÜŞTERİ PAYI', 'SATIŞ ADEDİ', 'DÖNÜŞÜM %', 'SATIŞ PAYI', 'CİRO (₦)', 'CİRO PAYI', 'ORT. SEPET (₦)', 'FU KALİTE %', 'ZAMANINDA %', 'GEÇ / YOK', 'SİSTEM PUANI', 'OTOMATİK SİSTEM DEĞERLENDİRMESİ', 'YÖNETİCİ NOTU']
+      : ['SALES REP', 'ATTENDED', 'CUST. SHARE', 'SALES CNT', 'CONV. %', 'SALES SHARE', 'REVENUE (₦)', 'REV. SHARE', 'AVG TICKET (₦)', 'FU QUALITY', 'ON-TIME %', 'LATE / ABS', 'SYSTEM SCORE', 'SYSTEM AUTOMATIC ASSESSMENT', 'MANAGER NOTE'];
+    const hdr = ws.getRow(4);
+    ovHeaders.forEach((t, i) => { hdr.getCell(i + 1).value = t; });
+    hdr.height = 26;
+    hdr.eachCell((c) => {
+      c.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+      c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      c.border = thinBorder;
+    });
+
+    // Overview Data Rows
+    staffList.forEach((s, idx) => {
+      const det = detailByStaff.get(String(s.staff_name || '').trim().toUpperCase());
+      const dk = (det && det.kpis) || {};
+      const da = (det && det.attendance) || {};
+      const dsa = (det && det.systemAssessment) || {};
+      const avgT = s.sales_count > 0 ? Math.round((s.sales_total || 0) / s.sales_count) : 0;
+      const sysScoreText = dsa.has_score ? `${dsa.score}/100 (${isTr ? dsa.grade_tr : dsa.grade_en})` : '-';
+      const sysNote = (isTr ? dsa.narrative_tr : dsa.narrative_en) || '';
+      const lateAbs = da.has_data ? `${da.late_days || 0} / ${da.absent_days || 0}` : '-';
+
+      const rowVals = [
         s.staff_name,
-        s.attended_customers,
+        s.attended_customers || 0,
         (s.attended_share_pct || 0) / 100,
-        s.sales_count,
+        s.sales_count || 0,
         (s.personal_conversion_pct || 0) / 100,
         (s.store_success_pct || 0) / 100,
-        s.sales_total || 0,
+        Math.round(s.sales_total || 0),
         (s.revenue_share_pct || 0) / 100,
+        avgT,
+        (dk.followup_quality_pct || 0) / 100,
+        da.has_data ? ((da.on_time_pct || 0) / 100) : '-',
+        lateAbs,
+        sysScoreText,
+        sysNote,
         s.manager_note || ''
-      ]);
+      ];
+      const r = ws.addRow(rowVals);
+      r.height = estimateRowHeight([s.staff_name, '', '', '', '', '', '', '', '', '', '', '', sysScoreText, sysNote, s.manager_note || ''], ovWidths, 28);
+      r.eachCell((c, colNum) => {
+        c.font = { name: 'Calibri', size: 9.5, bold: [1, 7, 13].includes(colNum) };
+        c.border = thinBorder;
+        c.alignment = {
+          vertical: 'middle',
+          horizontal: [1, 14, 15].includes(colNum) ? 'left' : ([7, 9].includes(colNum) ? 'right' : 'center'),
+          wrapText: [13, 14, 15].includes(colNum)
+        };
+        if (idx % 2 === 1) {
+          c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+        }
+      });
       r.getCell(2).numFmt = '0';
       r.getCell(3).numFmt = '0.0%';
       r.getCell(4).numFmt = '0';
       r.getCell(5).numFmt = '0.0%';
       r.getCell(6).numFmt = '0.0%';
-      r.getCell(7).numFmt = '₦#,##0.00';
+      r.getCell(7).numFmt = '₦#,##0';
       r.getCell(8).numFmt = '0.0%';
-      r.getCell(9).alignment = { wrapText: true, vertical: 'middle' };
-      if (idx % 2 === 1) {
-        r.eachCell((c) => { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } }; });
+      r.getCell(9).numFmt = '₦#,##0';
+      r.getCell(10).numFmt = '0%';
+      if (da.has_data) r.getCell(11).numFmt = '0.0%';
+      if (dsa.has_score) {
+        const scColor = dsa.score >= 86 ? 'FF16A34A' : (dsa.score >= 74 ? 'FF2563EB' : (dsa.score >= 60 ? 'FFD97706' : 'FFDC2626'));
+        r.getCell(13).font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: scColor } };
       }
     });
 
-    const sum = data.summary || {};
+    // Overview Total Row
     const tot = ws.addRow([
-      isTr ? 'TOPLAM' : 'TOTAL',
+      isTr ? 'TOPLAM / MAĞAZA ORT.' : 'TOTAL / STORE AVG',
       sum.totalAttended || 0,
       1,
       sum.totalSalesCount || 0,
       (sum.overallConversionPct || 0) / 100,
       1,
-      sum.storeSalesTotal || 0,
+      Math.round(sum.storeSalesTotal || 0),
       1,
+      storeAvgTicket,
+      '', '', '', '',
+      isTr ? 'Her personelin ayrıntılı karnesi kendi sekmesinde yer alır.' : 'See individual staff tabs for full deep-dive report cards.',
       ''
     ]);
-    tot.font = { name: 'Calibri', size: 10, bold: true };
+    tot.height = 24;
+    tot.eachCell((c, colNum) => {
+      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      c.border = thinBorder;
+      c.alignment = {
+        vertical: 'middle',
+        horizontal: [1, 14, 15].includes(colNum) ? 'left' : ([7, 9].includes(colNum) ? 'right' : 'center')
+      };
+    });
     tot.getCell(2).numFmt = '0';
     tot.getCell(3).numFmt = '0.0%';
     tot.getCell(4).numFmt = '0';
     tot.getCell(5).numFmt = '0.0%';
     tot.getCell(6).numFmt = '0.0%';
-    tot.getCell(7).numFmt = '₦#,##0.00';
+    tot.getCell(7).numFmt = '₦#,##0';
     tot.getCell(8).numFmt = '0.0%';
+    tot.getCell(9).numFmt = '₦#,##0';
+
+    // =========================================================================
+    // INDIVIDUAL PER-STAFF DEEP-DIVE TABS (ONE SHEET PER SALES REP)
+    // =========================================================================
+    const addSectionHeader = (sheet, titleText, colCount = 8) => {
+      const r = sheet.addRow([titleText]);
+      sheet.mergeCells(r.number, 1, r.number, colCount);
+      const cell = r.getCell(1);
+      cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A8A' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      r.height = 22;
+      return r;
+    };
+
+    const addTableHeader = (sheet, cols) => {
+      const r = sheet.addRow(cols);
+      r.height = 21;
+      r.eachCell((c) => {
+        c.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FFFFFFFF' } };
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF334155' } };
+        c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+        c.border = thinBorder;
+      });
+      return r;
+    };
+
+    const statusFillMap = {
+      good: 'FFF0FDF4',
+      warn: 'FFFFFBEB',
+      bad:  'FFFEF2F2',
+      info: 'FFEFF6FF'
+    };
+
+    for (const s of staffList) {
+      const det = detailByStaff.get(String(s.staff_name || '').trim().toUpperCase());
+      if (!det) continue;
+      const p = det.profile || {};
+      const k = det.kpis || {};
+      const a = det.attendance || {};
+      const sa = det.systemAssessment || { cards: [] };
+
+      const tabName = safeSheetName(p.name || s.staff_name, usedSheetNames);
+      const sws = wb.addWorksheet(tabName, {
+        pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+      });
+      const colW = [14, 18, 22, 26, 22, 16, 16, 20];
+      sws.columns = colW.map((width) => ({ width }));
+
+      // Banner
+      sws.mergeCells('A1:F1');
+      const b1 = sws.getCell('A1');
+      b1.value = `${storeName.toUpperCase()} — ${p.name} (${p.role || 'Sales Rep'}) · ${isTr ? 'PERSONEL PERFORMANS KARNESİ' : 'STAFF PERFORMANCE REPORT CARD'}`;
+      b1.font = { name: 'Calibri', size: 12.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      b1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+      b1.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+      sws.mergeCells('G1:H1');
+      const bScore = sws.getCell('G1');
+      const scoreHex = sa.has_score
+        ? (sa.score >= 86 ? 'FF16A34A' : (sa.score >= 74 ? 'FF2563EB' : (sa.score >= 60 ? 'FFD97706' : 'FFDC2626')))
+        : 'FF475569';
+      bScore.value = sa.has_score
+        ? `${isTr ? 'SİSTEM PUANI' : 'SCORE'}: ${sa.score}/100 (${isTr ? sa.grade_tr : sa.grade_en})`
+        : (isTr ? 'VERİ BEKLENİYOR' : 'INSUFFICIENT DATA');
+      bScore.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      bScore.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: scoreHex } };
+      bScore.alignment = { vertical: 'middle', horizontal: 'center' };
+      sws.getRow(1).height = 28;
+
+      // Profile Info Line
+      sws.mergeCells('A2:H2');
+      const pInfo = sws.getCell('A2');
+      pInfo.value = [
+        `ID: #${p.id || '-'}`,
+        p.hik_employee_no ? `${isTr ? 'Cihaz ID' : 'Device ID'}: ${p.hik_employee_no}` : '',
+        p.phone ? `${isTr ? 'Tel' : 'Phone'}: ${p.phone}` : '',
+        p.email ? `E-mail: ${p.email}` : '',
+        p.start_date ? `${isTr ? 'Başlangıç' : 'Start'}: ${p.start_date}` : '',
+        `${isTr ? 'Dönem' : 'Period'}: ${det.period.startDmy} – ${det.period.endDmy}`
+      ].filter(Boolean).join('   |   ');
+      pInfo.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF1E3A8A' } };
+      pInfo.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+      pInfo.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+      sws.getRow(2).height = 21;
+
+      sws.addRow([]);
+
+      // KPI Summary Block
+      addSectionHeader(sws, isTr ? '1. TEMEL PERFORMANS GÖSTERGELERİ (KPI)' : '1. KEY PERFORMANCE INDICATORS (KPI)');
+      addTableHeader(sws, isTr
+        ? ['TOPLAM CİRO', 'CİRO PAYI', 'SATIŞ ADEDİ', 'ORT. SEPET', 'İLGİLENİLEN MÜŞTERİ', 'DÖNÜŞÜM % (MAĞAZA)', 'FOLLOW-UP KALİTE', 'DEVAM / GİRİŞ-ÇIKIŞ']
+        : ['REVENUE', 'REV. SHARE', 'SALES COUNT', 'AVG TICKET', 'ATTENDED CLIENTS', 'CONVERSION (STORE)', 'FOLLOW-UP QUALITY', 'ATTENDANCE / HOURS']
+      );
+      const kpiRow = sws.addRow([
+        Math.round(k.sales_total || 0),
+        (k.revenue_share_pct || 0) / 100,
+        `${k.sales_count || 0} (${k.sales_count_share_pct || 0}%)`,
+        Math.round(k.avg_ticket || 0),
+        `${k.attended_customers || 0} (${k.attended_share_pct || 0}%)`,
+        `${k.conversion_pct || 0}% (${isTr ? 'Ort' : 'Avg'}: ${k.store_conversion_pct || 0}%)`,
+        `${k.followup_quality_pct || 0}%`,
+        a.has_data ? `${a.on_time_pct}% (${a.avg_in_time}-${a.avg_out_time})` : (isTr ? 'Kayıt yok' : 'No data')
+      ]);
+      kpiRow.height = 24;
+      kpiRow.eachCell((c) => {
+        c.font = { name: 'Calibri', size: 10, bold: true };
+        c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+        c.border = thinBorder;
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      });
+      kpiRow.getCell(1).numFmt = '₦#,##0';
+      kpiRow.getCell(2).numFmt = '0.0%';
+      kpiRow.getCell(4).numFmt = '₦#,##0';
+
+      sws.addRow([]);
+
+      // System Automatic Assessment Section
+      addSectionHeader(sws, isTr ? '2. OTOMATİK SİSTEM DEĞERLENDİRMESİ & YÖNETİCİ NOTU' : '2. SYSTEM AUTOMATIC ASSESSMENT & MANAGER NOTE');
+      const narrTxt = isTr ? (sa.narrative_tr || '') : (sa.narrative_en || '');
+      if (narrTxt) {
+        const nr = sws.addRow([`${isTr ? 'Yönetici Özeti' : 'Executive Summary'}: ${narrTxt}`]);
+        sws.mergeCells(nr.number, 1, nr.number, 8);
+        nr.getCell(1).font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E3A8A' } };
+        nr.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEFF6FF' } };
+        nr.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        nr.getCell(1).border = thinBorder;
+        nr.height = estimateRowHeight([narrTxt], [138], 30);
+      }
+      for (const card of (sa.cards || [])) {
+        const title = isTr ? card.title_tr : card.title_en;
+        const body = isTr ? card.body_tr : card.body_en;
+        const cr = sws.addRow([title, '', body]);
+        sws.mergeCells(cr.number, 1, cr.number, 2);
+        sws.mergeCells(cr.number, 3, cr.number, 8);
+        const bg = statusFillMap[card.status] || 'FFF8FAFC';
+        cr.getCell(1).font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+        cr.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
+        cr.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        cr.getCell(1).border = thinBorder;
+        cr.getCell(3).font = { name: 'Calibri', size: 9.5, color: { argb: 'FF1E293B' } };
+        cr.getCell(3).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bg } };
+        cr.getCell(3).alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        cr.getCell(3).border = thinBorder;
+        cr.height = estimateRowHeight([title, body], [30, 108], 24);
+      }
+      if (s.manager_note) {
+        const mr = sws.addRow([isTr ? 'Yönetici Notu' : 'Manager Note', '', s.manager_note]);
+        sws.mergeCells(mr.number, 1, mr.number, 2);
+        sws.mergeCells(mr.number, 3, mr.number, 8);
+        mr.getCell(1).font = { name: 'Calibri', size: 9.5, bold: true };
+        mr.getCell(1).border = thinBorder;
+        mr.getCell(3).font = { name: 'Calibri', size: 9.5 };
+        mr.getCell(3).alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+        mr.getCell(3).border = thinBorder;
+        mr.height = estimateRowHeight([s.manager_note], [108], 22);
+      }
+
+      sws.addRow([]);
+
+      // Lost-Sale Themes & Top Sold Products
+      const themes = (det.reasons && det.reasons.lost_themes) || [];
+      if (themes.length > 0) {
+        addSectionHeader(sws, isTr ? '3. SATILMAMA NEDENLERİ ANALİZİ (YAZILAN FOLLOW-UP NOTLARINDAN)' : '3. LOST-SALE THEMES ANALYSIS (FROM WRITTEN FOLLOW-UP NOTES)');
+        addTableHeader(sws, isTr ? ['TEMA / NEDEN', '', '', 'ADET', 'ORAN %', '', '', ''] : ['THEME / REASON', '', '', 'COUNT', 'SHARE %', '', '', '']);
+        for (const t of themes) {
+          const tr = sws.addRow([isTr ? t.label_tr : t.label_en, '', '', t.count, (t.pct || 0) / 100]);
+          sws.mergeCells(tr.number, 1, tr.number, 3);
+          tr.getCell(1).border = thinBorder;
+          tr.getCell(1).font = { name: 'Calibri', size: 9.5, bold: true };
+          tr.getCell(4).border = thinBorder;
+          tr.getCell(4).alignment = { horizontal: 'center', vertical: 'middle' };
+          tr.getCell(5).border = thinBorder;
+          tr.getCell(5).numFmt = '0%';
+          tr.getCell(5).alignment = { horizontal: 'center', vertical: 'middle' };
+          tr.height = 19;
+        }
+        sws.addRow([]);
+      }
+
+      const topProds = det.topProducts || [];
+      if (topProds.length > 0) {
+        addSectionHeader(sws, isTr ? '4. EN ÇOK SATTIĞI ÜRÜNLER' : '4. TOP SOLD PRODUCTS');
+        addTableHeader(sws, isTr ? ['#', 'ÜRÜN / MODEL', '', '', 'SATILAN ADET', 'TOPLAM CİRO (₦)', 'ORT. FİYAT (₦)', ''] : ['#', 'PRODUCT / MODEL', '', '', 'QTY SOLD', 'REVENUE (₦)', 'AVG PRICE (₦)', '']);
+        topProds.forEach((pr, idx) => {
+          const prRow = sws.addRow([idx + 1, pr.name, '', '', pr.qty, pr.revenue, pr.avg_price]);
+          sws.mergeCells(prRow.number, 2, prRow.number, 4);
+          [1, 2, 5, 6, 7].forEach((ci) => { prRow.getCell(ci).border = thinBorder; });
+          prRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+          prRow.getCell(2).font = { name: 'Calibri', size: 9.5, bold: true };
+          prRow.getCell(5).alignment = { horizontal: 'center', vertical: 'middle' };
+          prRow.getCell(6).numFmt = '₦#,##0';
+          prRow.getCell(7).numFmt = '₦#,##0';
+          prRow.height = 19;
+        });
+        sws.addRow([]);
+      }
+
+      // Sales Receipts Table
+      const sList = det.salesList || [];
+      addSectionHeader(sws, `${isTr ? '5. SATIŞ MAKBUZLARI' : '5. SALES RECEIPTS'} (${sList.length})`);
+      addTableHeader(sws, isTr
+        ? ['TARİH', 'MAKBUZ NO', 'MÜŞTERİ', 'ÜRÜNLER', 'DURUM', 'TOPLAM (₦)', 'ÖDENEN (₦)', 'KALAN (₦)']
+        : ['DATE', 'RECEIPT NO', 'CUSTOMER', 'ITEMS', 'STATUS', 'TOTAL (₦)', 'PAID (₦)', 'BALANCE (₦)']
+      );
+      if (sList.length === 0) {
+        const er = sws.addRow([isTr ? 'Bu dönemde satış yok.' : 'No sales in this period.']);
+        sws.mergeCells(er.number, 1, er.number, 8);
+      } else {
+        sList.forEach((sl, idx) => {
+          const cleanItems = String(sl.items || '').replace(/@\s*[\d.,]+/g, '').trim();
+          const sr = sws.addRow([sl.date, sl.receipt_no, sl.customer_name, cleanItems, sl.status || '-', sl.total_amount, sl.paid_amount, sl.balance]);
+          sr.height = estimateRowHeight([sl.date, sl.receipt_no, sl.customer_name, cleanItems, sl.status || '', '', '', ''], colW, 20);
+          sr.eachCell((c, ci) => {
+            c.font = { name: 'Calibri', size: 9 };
+            c.border = thinBorder;
+            c.alignment = { vertical: 'middle', horizontal: [6, 7, 8].includes(ci) ? 'right' : ([1, 2, 5].includes(ci) ? 'center' : 'left'), wrapText: [3, 4].includes(ci) };
+            if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          });
+          sr.getCell(6).numFmt = '₦#,##0';
+          sr.getCell(7).numFmt = '₦#,##0';
+          sr.getCell(8).numFmt = '₦#,##0';
+        });
+      }
+
+      sws.addRow([]);
+
+      // Daily Follow-ups Table
+      const fuList = det.followupsList || [];
+      addSectionHeader(sws, `${isTr ? '6. GÜNLÜK MÜŞTERİ TAKİP KAYITLARI (DAILY FOLLOW-UP)' : '6. DAILY CUSTOMER FOLLOW-UP RECORDS'} (${fuList.length})`);
+      addTableHeader(sws, isTr
+        ? ['TARİH', 'MÜŞTERİ', 'DURUM', 'SEBEP', 'AÇIKLAMA', 'ÜRÜNLER', 'BAFFI FİYAT', 'MÜŞTERİ TEKLİF']
+        : ['DATE', 'CUSTOMER', 'STATUS', 'REASON', 'EXPLANATION', 'PRODUCTS', 'BAFFI PRICE', 'CUST. PRICE']
+      );
+      if (fuList.length === 0) {
+        const er = sws.addRow([isTr ? 'Bu dönemde takip kaydı yok.' : 'No follow-up records in this period.']);
+        sws.mergeCells(er.number, 1, er.number, 8);
+      } else {
+        fuList.forEach((f, idx) => {
+          const isSold = String(f.sales_status || '').toUpperCase() === 'SOLD';
+          const reason = isSold ? (f.sold_reason || '') : (f.not_sold_reason || '');
+          const fr = sws.addRow([f.date, f.customer_name, f.sales_status, reason, f.explanation || '', f.products || '', Number(f.baffi_price) || null, Number(f.customer_price) || null]);
+          fr.height = estimateRowHeight([f.date, f.customer_name, f.sales_status, reason, f.explanation || '', f.products || '', '', ''], colW, 20);
+          fr.eachCell((c, ci) => {
+            c.font = { name: 'Calibri', size: 9 };
+            c.border = thinBorder;
+            c.alignment = { vertical: 'middle', horizontal: [7, 8].includes(ci) ? 'right' : ([1, 3].includes(ci) ? 'center' : 'left'), wrapText: [2, 4, 5, 6].includes(ci) };
+            if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          });
+          fr.getCell(3).font = { name: 'Calibri', size: 9, bold: true, color: { argb: isSold ? 'FF16A34A' : 'FFDC2626' } };
+          if (fr.getCell(7).value != null) fr.getCell(7).numFmt = '₦#,##0';
+          if (fr.getCell(8).value != null) fr.getCell(8).numFmt = '₦#,##0';
+        });
+      }
+
+      // Attendance Table (if available)
+      const attDays = (a.has_data && Array.isArray(a.recent_days)) ? a.recent_days : [];
+      if (attDays.length > 0) {
+        sws.addRow([]);
+        addSectionHeader(sws, `${isTr ? '7. GİRİŞ / ÇIKIŞ & DEVAM KAYITLARI' : '7. ATTENDANCE & CHECK-IN / OUT LOGS'} (${a.present_days} ${isTr ? 'gün' : 'days'} · ${a.on_time_pct}% ${isTr ? 'zamanında' : 'on-time'})`);
+        addTableHeader(sws, isTr
+          ? ['TARİH', 'GİRİŞ', 'ÇIKIŞ', 'ÇALIŞMA (SAAT)', 'GEÇ KALMA (DK)', 'DURUM', 'NOT', '']
+          : ['DATE', 'CHECK-IN', 'CHECK-OUT', 'HOURS', 'LATE (MIN)', 'STATUS', 'NOTE', '']
+        );
+        attDays.forEach((ad, idx) => {
+          const ar = sws.addRow([isoToDmyServer(ad.date), ad.firstIn || '-', ad.lastOut || '-', ad.workHours || 0, ad.lateMins || 0, ad.status || '-', ad.overrideNote || '']);
+          sws.mergeCells(ar.number, 7, ar.number, 8);
+          ar.eachCell((c, ci) => {
+            c.font = { name: 'Calibri', size: 9 };
+            c.border = thinBorder;
+            c.alignment = { vertical: 'middle', horizontal: ci === 7 ? 'left' : 'center' };
+            if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+          });
+          ar.height = 19;
+        });
+      }
+    }
 
     const buf = await wb.xlsx.writeBuffer();
-    const storeRow = db.prepare("SELECT value FROM settings WHERE key = 'store_name'").get();
-    const storeName = (storeRow && storeRow.value) || 'AykarLite';
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     setDownloadFilename(res, buildExportFileName([storeName, isTr ? 'Personel Performans KPI' : 'Staff KPI Evaluation', formatExportDateRange(data.startDate, data.endDate)], 'xlsx'));
     res.send(Buffer.from(buf));
@@ -7701,9 +9717,13 @@ function aggregateFollowupProductsForMonth(monthKey) {
   const [yr, mo] = String(monthKey).split('-');
   const pattern = `%.${mo}.${yr}`;
   const map = new Map();
+  // Count ONLY unsold walk-in interest so sold items are never double-counted
   const rows = db.prepare(`
     SELECT products FROM customer_followups
-    WHERE date LIKE ? AND TRIM(COALESCE(products, '')) != ''
+    WHERE date LIKE ?
+      AND TRIM(COALESCE(products, '')) != ''
+      AND sale_id IS NULL
+      AND UPPER(TRIM(COALESCE(sales_status, ''))) != 'SOLD'
   `).all(pattern);
   rows.forEach((r) => {
     splitDemandProductTokens(r.products).forEach((name) => {
@@ -7720,7 +9740,8 @@ function buildProductDemandPayload(monthKey) {
   const fu = aggregateFollowupProductsForMonth(monthKey);
   const prevFu = aggregateFollowupProductsForMonth(prevKey);
 
-  const names = new Set([...sold.keys(), ...prevSold.keys(), ...fu.keys(), ...prevFu.keys()]);
+  // Show only products that actually sold in this month, enriched with unsold Follow-up interest
+  const names = new Set([...sold.keys()]);
   const products = Array.from(names).map((name) => {
     const cur = sold.get(name) || { sold_qty: 0, sold_revenue: 0, priced_qty: 0, priced_revenue: 0, sale_lines: 0 };
     const prev = prevSold.get(name) || { sold_qty: 0, sold_revenue: 0, priced_qty: 0, priced_revenue: 0, sale_lines: 0 };
@@ -7741,7 +9762,7 @@ function buildProductDemandPayload(monthKey) {
       prev_followup_mentions,
       demand_score: cur.sold_qty + followup_mentions
     };
-  }).filter((p) => p.sold_qty > 0 || p.followup_mentions > 0 || p.prev_sold_qty > 0 || p.prev_followup_mentions > 0)
+  }).filter((p) => p.sold_qty > 0)
     .sort((a, b) => b.demand_score - a.demand_score || b.sold_qty - a.sold_qty || b.sold_revenue - a.sold_revenue || a.name.localeCompare(b.name));
 
   const totalSoldQty = products.reduce((s, p) => s + p.sold_qty, 0);
@@ -7839,10 +9860,10 @@ app.get('/api/product-demand/pdf', (req, res) => {
           <td style="font-weight:700;">${esc(r.name)}</td>
           <td style="text-align:center;font-weight:700;color:${(r.sold_qty || 0) > 0 ? '#059669' : '#64748b'};">${r.sold_qty || 0}</td>
           <td style="text-align:right;font-weight:700;">${(r.sold_revenue || 0) > 0 ? '₦ ' + Math.round(r.sold_revenue).toLocaleString('en-US') : '₦ 0'}</td>
-          <td style="text-align:right;color:#334155;">${fmtN(r.avg_price)}</td>
+          <td style="text-align:right;color:#334155;">${fmtN(r.avg_unit_price)}</td>
           <td style="text-align:center;font-weight:700;color:${(r.followup_mentions || 0) > 0 ? '#d97706' : '#64748b'};">${r.followup_mentions || 0}</td>
           <td style="text-align:center;color:#475569;">${r.prev_sold_qty || 0}</td>
-          <td style="text-align:right;color:#475569;">${fmtN(r.prev_avg_price)}</td>
+          <td style="text-align:right;color:#475569;">${fmtN(r.prev_avg_unit_price)}</td>
           <td style="text-align:center;font-weight:700;color:${trendCol};">${trend}</td>
         </tr>`;
       }).join('');
@@ -7875,7 +9896,7 @@ app.get('/api/product-demand/pdf', (req, res) => {
       <div class="kpi"><div class="lbl">${isTr ? 'SATIŞ CİROSU' : 'SALES REVENUE'}</div><div class="val" style="color:#059669;">₦ ${Math.round(totRev).toLocaleString('en-US')}</div></div>
       <div class="kpi"><div class="lbl">${isTr ? 'ÜRÜN ÇEŞİDİ' : 'PRODUCT MODELS'}</div><div class="val" style="color:#2563eb;">${rows.length}</div></div>
       <div class="kpi"><div class="lbl">${isTr ? 'FOLLOW-UP TALEP' : 'FOLLOW-UP INTEREST'}</div><div class="val" style="color:#d97706;">${totFu}</div></div>
-      <div class="kpi"><div class="lbl">${isTr ? 'EN ÇOK TALEP' : 'TOP DEMAND'}</div><div class="val" style="color:#7c3aed;font-size:11px;">${esc((sum.top_demand_name) || (rows[0] && rows[0].name) || '-')}</div></div>
+      <div class="kpi"><div class="lbl">${isTr ? 'EN ÇOK TALEP' : 'TOP DEMAND'}</div><div class="val" style="color:#7c3aed;font-size:11px;">${esc(sum.top_product || (rows[0] && rows[0].name) || '-')}</div></div>
     </div>
     <table>
       <thead>
@@ -7956,10 +9977,10 @@ app.get('/api/product-demand/excel', async (req, res) => {
     rows.forEach((r, idx) => {
       const qty = Number(r.sold_qty) || 0;
       const rev = Number(r.sold_revenue) || 0;
-      const avg = Number(r.avg_price) || 0;
+      const avg = Number(r.avg_unit_price) || 0;
       const fu = Number(r.followup_mentions) || 0;
       const pQty = Number(r.prev_sold_qty) || 0;
-      const pAvg = Number(r.prev_avg_price) || 0;
+      const pAvg = Number(r.prev_avg_unit_price) || 0;
       totQty += qty; totRev += rev; totFu += fu; totPrevQty += pQty;
       const delta = qty - pQty;
       const trend = delta > 0 ? `+${delta}` : (delta < 0 ? `${delta}` : (qty > 0 || pQty > 0 ? '0' : '-'));
@@ -8039,9 +10060,479 @@ app.post('/api/staff/evaluation', (req, res) => {
 function toIsoDateStr(ddmmyyyy) {
   const s = String(ddmmyyyy || '').trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const p = s.split('.');
-  if (p.length === 3) return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
+  const p = s.split(/[./-]/);
+  if (p.length === 3 && p[2].length === 4) {
+    return `${p[2]}-${p[1].padStart(2, '0')}-${p[0].padStart(2, '0')}`;
+  }
   return s;
+}
+
+function isoToDmyServer(iso) {
+  const s = String(iso || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-');
+    return `${d}.${m}.${y}`;
+  }
+  return s;
+}
+
+function normalizeFollowupPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 7) return '';
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+const FOLLOWUP_NAME_HONORIFICS = new Set([
+  'MR', 'MRS', 'MS', 'MISS', 'DR', 'PROF', 'ENGR', 'ENG', 'BARR', 'CHIEF',
+  'ALH', 'ALHAJI', 'HAJIA', 'HAJIYA', 'PASTOR', 'REV', 'HON', 'SIR', 'MADAM',
+  'LADY', 'PRINCE', 'PRINCESS', 'ARC', 'CAPT', 'COL', 'GEN', 'SEN', 'GOV',
+  'BAY', 'BAYAN', 'SN', 'SAYIN'
+]);
+
+function normalizeFollowupCustomerKey(name) {
+  return String(name || '')
+    .trim()
+    .replace(/[İı]/g, 'I')
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
+function getFollowupMeaningfulTokens(name) {
+  const cleaned = normalizeFollowupCustomerKey(name)
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return [];
+  return cleaned.split(' ').filter((t) => t.length >= 2 && !FOLLOWUP_NAME_HONORIFICS.has(t));
+}
+
+/**
+ * Smart customer name match for same-day duplicate prevention & morning->afternoon walk-in sync:
+ * - Exact normalized match (MR MENDOR PAUL === MR MENDOR PAUL)
+ * - Honorific-insensitive match (MR ANASTASIA BIBINU === MRS ANASTASIA BIBINU)
+ * - Partial/subset name match (MR MENDOR or MENDOR matches MR MENDOR PAUL),
+ *   while allowing genuinely different people (MR MENDOR JAMES != MR MENDOR PAUL, AHMED MUSA != AHMED IBRAHIM).
+ */
+function isSameCustomerNameMatch(nameA, nameB) {
+  const keyA = normalizeFollowupCustomerKey(nameA);
+  const keyB = normalizeFollowupCustomerKey(nameB);
+  if (!keyA || !keyB) return false;
+  if (keyA === keyB) return true;
+
+  const tokA = getFollowupMeaningfulTokens(nameA);
+  const tokB = getFollowupMeaningfulTokens(nameB);
+  if (!tokA.length || !tokB.length) return false;
+
+  const [shorter, longer] = tokA.length <= tokB.length ? [tokA, tokB] : [tokB, tokA];
+  const longerSet = new Set(longer);
+  const allMatched = shorter.every((t) => longerSet.has(t));
+  if (!allMatched) return false;
+  // Require at least one matched meaningful token >= 3 chars (prevents 2-letter initials colliding)
+  return shorter.some((t) => t.length >= 3);
+}
+
+/** Live mid-typing prefix match (e.g. typing "MR MEND" warns about "MR MENDOR PAUL"). */
+function isPrefixCustomerNameHint(typedName, existingName) {
+  const tokTyped = getFollowupMeaningfulTokens(typedName);
+  const tokExist = getFollowupMeaningfulTokens(existingName);
+  if (!tokTyped.length || !tokExist.length) return false;
+  return tokTyped.every((t, idx) => {
+    if (tokExist.includes(t)) return true;
+    const isLast = idx === tokTyped.length - 1;
+    return isLast && t.length >= 4 && tokExist.some((e) => e.startsWith(t));
+  });
+}
+
+function countMatchingMeaningfulTokens(nameA, nameB) {
+  const tokA = getFollowupMeaningfulTokens(nameA);
+  const tokB = getFollowupMeaningfulTokens(nameB);
+  if (!tokA.length || !tokB.length) return 0;
+  const setB = new Set(tokB);
+  return tokA.filter((t) => setB.has(t)).length;
+}
+
+/**
+ * Decisive customer identity match combining Phone + Name:
+ * - Both have valid phones (7+ digits): equal -> definite match; different -> definite DIFFERENT person!
+ * - Missing phone on either side: fall back to smart name match.
+ */
+function evaluateCustomerPair(nameA, phoneA, nameB, phoneB) {
+  const pA = normalizeFollowupPhone(phoneA);
+  const pB = normalizeFollowupPhone(phoneB);
+  if (pA && pB) {
+    if (pA === pB) return { match: true, byPhone: true, differentPhone: false };
+    return { match: false, byPhone: false, differentPhone: true };
+  }
+  const byName = isSameCustomerNameMatch(nameA, nameB);
+  return { match: byName, byPhone: false, differentPhone: false };
+}
+
+/**
+ * Showroom Ownership Lookup (last 60 days):
+ * Finds the FIRST sales rep who attended this customer (across Daily Follow-up, Offers, and Sales)
+ * and checks whether that rep is still actively employed (active = 1).
+ */
+function findPreviousCustomerOwner(currentDateVal, customerName, phoneVal, options = {}) {
+  const includeSameDay = Boolean(options.includeSameDay);
+  const lookbackDays = Number(options.lookbackDays) || 60;
+  const targetIso = toIsoDateStr(currentDateVal || getTodayStr());
+  const pQuery = normalizeFollowupPhone(phoneVal);
+  const keyQuery = normalizeFollowupCustomerKey(customerName);
+  const tokQuery = getFollowupMeaningfulTokens(customerName);
+
+  // Require either a valid phone (7+ digits) OR a full name (2+ meaningful tokens, or exact single-word >= 4 chars)
+  if (!pQuery && (!keyQuery || tokQuery.length === 0)) return { found: false };
+
+  let minIso = '';
+  try {
+    const baseDt = /^\d{4}-\d{2}-\d{2}$/.test(targetIso) ? new Date(`${targetIso}T12:00:00`) : new Date();
+    const minDt = new Date(baseDt.getTime() - lookbackDays * 86400000);
+    minIso = `${minDt.getFullYear()}-${String(minDt.getMonth() + 1).padStart(2, '0')}-${String(minDt.getDate()).padStart(2, '0')}`;
+  } catch (_) {}
+
+  const matchesHistoryRecord = (recName, recPhone) => {
+    const pRec = normalizeFollowupPhone(recPhone);
+    if (pQuery && pRec) return pQuery === pRec;
+    if (pQuery && !pRec && !keyQuery) return false;
+    if (!keyQuery) return false;
+    // Without phone match, avoid false-positive ownership alerts on 1-word common names (e.g. "MR JOHN")
+    const keyRec = normalizeFollowupCustomerKey(recName);
+    if (keyQuery === keyRec && tokQuery.length >= 2) return true;
+    if (tokQuery.length >= 2 && isSameCustomerNameMatch(customerName, recName) && countMatchingMeaningfulTokens(customerName, recName) >= 2) {
+      return true;
+    }
+    return false;
+  };
+
+  const candidates = [];
+  const inWindow = (dateStr) => {
+    const iso = toIsoDateStr(dateStr);
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+    if (minIso && iso < minIso) return false;
+    if (targetIso && /^\d{4}-\d{2}-\d{2}$/.test(targetIso)) {
+      if (includeSameDay ? iso > targetIso : iso >= targetIso) return false;
+    }
+    return true;
+  };
+
+  // 1. Daily Customer Follow-ups
+  const fuRows = db.prepare(`
+    SELECT id, date, customer_name, phone, sales_staff, sales_status, products
+    FROM customer_followups
+    WHERE TRIM(COALESCE(sales_staff, '')) != ''
+    ORDER BY id ASC
+  `).all();
+  for (const r of fuRows) {
+    if (!inWindow(r.date)) continue;
+    if (!matchesHistoryRecord(r.customer_name, r.phone)) continue;
+    candidates.push({
+      iso: toIsoDateStr(r.date),
+      date: r.date,
+      source: 'follow_up',
+      id: r.id,
+      customer_name: r.customer_name,
+      phone: r.phone || '',
+      sales_staff: String(r.sales_staff || '').trim(),
+      status: r.sales_status || '',
+      products: r.products || '',
+      byPhone: Boolean(pQuery && normalizeFollowupPhone(r.phone) === pQuery)
+    });
+  }
+
+  // 2. Offers & Quotes
+  const offerRows = db.prepare(`
+    SELECT id, date, customer_name, phone, sales_staff, status, items
+    FROM offers
+    WHERE TRIM(COALESCE(sales_staff, '')) != ''
+    ORDER BY id ASC
+  `).all();
+  for (const r of offerRows) {
+    if (!inWindow(r.date)) continue;
+    if (!matchesHistoryRecord(r.customer_name, r.phone)) continue;
+    candidates.push({
+      iso: toIsoDateStr(r.date),
+      date: r.date,
+      source: 'offer',
+      id: r.id,
+      customer_name: r.customer_name,
+      phone: r.phone || '',
+      sales_staff: String(r.sales_staff || '').trim(),
+      status: r.status || 'OFFER',
+      products: r.items || '',
+      byPhone: Boolean(pQuery && normalizeFollowupPhone(r.phone) === pQuery)
+    });
+  }
+
+  // 3. Previous Sales (non-cancelled)
+  const saleRows = db.prepare(`
+    SELECT id, date, receipt_no, customer_name, phone, sales_staff, status, items
+    FROM sales
+    WHERE COALESCE(is_cancelled, 0) = 0
+      AND UPPER(TRIM(COALESCE(status, ''))) NOT IN ('CANCELLED', 'İPTAL', 'IPTAL')
+      AND TRIM(COALESCE(sales_staff, '')) != ''
+    ORDER BY id ASC
+  `).all();
+  for (const r of saleRows) {
+    if (!inWindow(r.date)) continue;
+    if (!matchesHistoryRecord(r.customer_name, r.phone)) continue;
+    candidates.push({
+      iso: toIsoDateStr(r.date),
+      date: r.date,
+      source: 'sale',
+      id: r.id,
+      receipt_no: r.receipt_no || '',
+      customer_name: r.customer_name,
+      phone: r.phone || '',
+      sales_staff: String(r.sales_staff || '').trim(),
+      status: 'Sold',
+      products: r.items ? String(r.items).replace(/@\s*[\d.,]+/g, '').trim() : '',
+      byPhone: Boolean(pQuery && normalizeFollowupPhone(r.phone) === pQuery)
+    });
+  }
+
+  if (!candidates.length) return { found: false };
+
+  // Prefer phone matches if any exist, then earliest (first) attendance date!
+  const pool = candidates.some((c) => c.byPhone) ? candidates.filter((c) => c.byPhone) : candidates;
+  pool.sort((a, b) => a.iso.localeCompare(b.iso) || a.id - b.id);
+  const first = pool[0];
+
+  const staffRow = db.prepare('SELECT id, name, role, active FROM staff WHERE UPPER(TRIM(name)) = UPPER(TRIM(?)) LIMIT 1').get(first.sales_staff);
+  const staffActive = staffRow ? Number(staffRow.active) === 1 : true;
+  const canonicalStaff = staffRow ? staffRow.name : first.sales_staff;
+
+  return {
+    found: true,
+    byPhone: first.byPhone,
+    sales_staff: canonicalStaff,
+    staff_active: staffActive,
+    staff_role: staffRow ? staffRow.role : '',
+    first_date: first.date,
+    source: first.source,
+    receipt_no: first.receipt_no || '',
+    customer_name: first.customer_name,
+    phone: first.phone || '',
+    status: first.status || '',
+    products: first.products || '',
+    visit_count: pool.length
+  };
+}
+
+function formatSaleProductsForFollowup(sale) {
+  if (!sale) return '';
+  let lines = Array.isArray(sale.line_items) && sale.line_items.length
+    ? sale.line_items
+    : (sale.id ? getSaleLineItems(sale.id) : []);
+  if (!lines || !lines.length) {
+    lines = sale.items ? parseLegacySaleItemsText(sale.items) : [];
+  }
+  if (lines && lines.length) {
+    return lines.map((it) => {
+      const nm = String(it.name || '').trim();
+      if (!nm) return '';
+      const qty = Math.max(1, parseInt(it.qty, 10) || 1);
+      return qty > 1 ? `${qty}x ${nm}` : nm;
+    }).filter(Boolean).join(', ');
+  }
+  return String(sale.items || '')
+    .replace(/@\s*[\d.,]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findFollowupDuplicatesForDate(dateVal, customerName, phoneVal = '', excludeFollowupId = null, includePrefixHints = false) {
+  const targetIso = toIsoDateStr(dateVal || getTodayStr());
+  const targetDmy = isoToDmyServer(targetIso);
+  const targetKey = normalizeFollowupCustomerKey(customerName);
+  const targetPhone = normalizeFollowupPhone(phoneVal);
+  if (!targetIso || (!targetKey && !targetPhone)) {
+    return { exists: false, phoneMatch: false, similar: false, sales: [], followups: [], similarSales: [], similarFollowups: [] };
+  }
+
+  const allSales = db.prepare(`
+    SELECT id, receipt_no, date, customer_name, phone, sales_staff, total_amount, items
+    FROM sales
+    WHERE COALESCE(is_cancelled, 0) = 0
+      AND UPPER(TRIM(COALESCE(status, ''))) NOT IN ('CANCELLED', 'İPTAL', 'IPTAL')
+    ORDER BY id DESC
+  `).all().filter((s) => toIsoDateStr(s.date) === targetIso);
+
+  let phoneMatch = false;
+  const sales = allSales.filter((s) => {
+    const ev = evaluateCustomerPair(customerName, phoneVal, s.customer_name, s.phone);
+    if (ev.byPhone) phoneMatch = true;
+    return ev.match;
+  });
+
+  const exId = excludeFollowupId ? parseInt(excludeFollowupId, 10) : null;
+  const allFollowups = db.prepare(`
+    SELECT id, date, customer_name, phone, sales_staff, sales_status, products, baffi_price, customer_price, sale_id, auto_created
+    FROM customer_followups
+    ORDER BY id DESC
+  `).all().filter((f) => (!exId || f.id !== exId) && toIsoDateStr(f.date) === targetIso);
+
+  const followups = allFollowups.filter((f) => {
+    const ev = evaluateCustomerPair(customerName, phoneVal, f.customer_name, f.phone);
+    if (ev.byPhone) phoneMatch = true;
+    return ev.match;
+  });
+
+  let similarSales = [];
+  let similarFollowups = [];
+  if (includePrefixHints && sales.length === 0 && followups.length === 0 && targetKey) {
+    similarSales = allSales.filter((s) => {
+      const ev = evaluateCustomerPair(customerName, phoneVal, s.customer_name, s.phone);
+      if (ev.differentPhone) return false;
+      return isPrefixCustomerNameHint(customerName, s.customer_name);
+    });
+    similarFollowups = allFollowups.filter((f) => {
+      const ev = evaluateCustomerPair(customerName, phoneVal, f.customer_name, f.phone);
+      if (ev.differentPhone) return false;
+      return isPrefixCustomerNameHint(customerName, f.customer_name);
+    });
+  }
+
+  return {
+    exists: sales.length > 0 || followups.length > 0,
+    phoneMatch,
+    similar: similarSales.length > 0 || similarFollowups.length > 0,
+    sales,
+    followups,
+    similarSales,
+    similarFollowups
+  };
+}
+
+function syncSaleToCustomerFollowup(sale) {
+  if (!sale || !sale.id) return null;
+  const saleId = parseInt(sale.id, 10);
+  if (!saleId) return null;
+
+  const isCancelled = Number(sale.is_cancelled) === 1 ||
+    ['CANCELLED', 'İPTAL', 'IPTAL'].includes(String(sale.status || '').toUpperCase().trim());
+
+  const linked = db.prepare('SELECT * FROM customer_followups WHERE sale_id = ?').get(saleId);
+
+  if (isCancelled) {
+    if (!linked) return null;
+    if (Number(linked.auto_created) === 1) {
+      db.prepare('DELETE FROM customer_followups WHERE id = ?').run(linked.id);
+      return { action: 'deleted', id: linked.id, sale_id: saleId };
+    }
+    db.prepare(`
+      UPDATE customer_followups
+      SET sales_status = 'Not Sold', sale_id = NULL
+      WHERE id = ?
+    `).run(linked.id);
+    const reverted = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(linked.id);
+    return { action: 'reverted', row: reverted, sale_id: saleId };
+  }
+
+  const saleDate = String(sale.date || getTodayStr()).trim();
+  const customerName = String(sale.customer_name || '').trim();
+  if (!customerName) return null;
+  const salePhone = String(sale.phone || '').trim();
+  const normSalePhone = normalizeFollowupPhone(salePhone);
+  const salesStaff = String(sale.sales_staff || '').trim();
+  const productsText = formatSaleProductsForFollowup(sale);
+  const totalPrice = parseFloat(sale.total_amount) || 0;
+
+  // Case A: Already linked to this sale (edit / SALES UPGRADE / SALES DOWNGRADE)
+  if (linked) {
+    db.prepare(`
+      UPDATE customer_followups SET
+        date = ?,
+        customer_name = ?,
+        phone = ?,
+        sales_staff = ?,
+        sales_status = 'Sold',
+        not_sold_reason = '',
+        products = ?,
+        baffi_price = ?
+      WHERE id = ?
+    `).run(saleDate, customerName, salePhone || linked.phone || '', salesStaff, productsText, totalPrice, linked.id);
+    const updatedRow = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(linked.id);
+    return { action: 'updated', row: updatedRow, sale_id: saleId };
+  }
+
+  // Case B: Morning walk-in on the same date (unlinked sale_id IS NULL) -> convert to Sold
+  const targetIso = toIsoDateStr(saleDate);
+  const targetKey = normalizeFollowupCustomerKey(customerName);
+  const sameDayUnlinked = db.prepare(`
+    SELECT * FROM customer_followups
+    WHERE sale_id IS NULL
+    ORDER BY CASE WHEN UPPER(TRIM(COALESCE(sales_status, ''))) != 'SOLD' THEN 0 ELSE 1 END ASC, id DESC
+  `).all().filter((r) => toIsoDateStr(r.date) === targetIso);
+
+  const normStaff = normalizeFollowupCustomerKey(salesStaff);
+  // Exclude walk-ins that explicitly belong to a DIFFERENT phone number!
+  const compatibleWalkins = sameDayUnlinked.filter((r) => {
+    const rPhone = normalizeFollowupPhone(r.phone);
+    if (normSalePhone && rPhone && normSalePhone !== rPhone) return false;
+    return true;
+  });
+
+  const matchWalkin =
+    (normSalePhone && compatibleWalkins.find((r) => normalizeFollowupPhone(r.phone) === normSalePhone)) ||
+    compatibleWalkins.find((r) => normalizeFollowupCustomerKey(r.customer_name) === targetKey) ||
+    compatibleWalkins.find((r) => isSameCustomerNameMatch(customerName, r.customer_name) && normStaff && normalizeFollowupCustomerKey(r.sales_staff) === normStaff) ||
+    compatibleWalkins.find((r) => isSameCustomerNameMatch(customerName, r.customer_name) && countMatchingMeaningfulTokens(customerName, r.customer_name) >= 2);
+  if (matchWalkin) {
+    db.prepare(`
+      UPDATE customer_followups SET
+        date = ?,
+        customer_name = ?,
+        phone = ?,
+        sales_staff = ?,
+        sales_status = 'Sold',
+        not_sold_reason = '',
+        products = ?,
+        baffi_price = ?,
+        sale_id = ?
+      WHERE id = ?
+    `).run(
+      saleDate,
+      customerName,
+      salePhone || matchWalkin.phone || '',
+      salesStaff || matchWalkin.sales_staff || '',
+      productsText || matchWalkin.products || '',
+      totalPrice,
+      saleId,
+      matchWalkin.id
+    );
+    const convertedRow = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(matchWalkin.id);
+    return { action: 'converted', row: convertedRow, sale_id: saleId };
+  }
+
+  // Case C: Brand new walk-in sale (or 2nd separate receipt same day) -> auto-insert Sold row
+  const info = db.prepare(`
+    INSERT INTO customer_followups (
+      date, customer_name, phone, sales_staff, sales_status,
+      sold_reason, not_sold_reason, explanation,
+      products, baffi_price, customer_price,
+      sale_id, auto_created
+    ) VALUES (?, ?, ?, ?, 'Sold', '', '', '', ?, ?, 0, ?, 1)
+  `).run(saleDate, customerName, salePhone, salesStaff, productsText, totalPrice, saleId);
+  const createdRow = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(info.lastInsertRowid);
+  return { action: 'created', row: createdRow, sale_id: saleId };
+}
+
+function removeOrRevertFollowupForDeletedSale(saleIdRaw) {
+  const saleId = parseInt(saleIdRaw, 10);
+  if (!saleId) return null;
+  const linked = db.prepare('SELECT * FROM customer_followups WHERE sale_id = ?').get(saleId);
+  if (!linked) return null;
+  if (Number(linked.auto_created) === 1) {
+    db.prepare('DELETE FROM customer_followups WHERE id = ?').run(linked.id);
+    return { action: 'deleted', id: linked.id, sale_id: saleId };
+  }
+  db.prepare(`
+    UPDATE customer_followups
+    SET sales_status = 'Not Sold', sale_id = NULL
+    WHERE id = ?
+  `).run(linked.id);
+  const reverted = db.prepare('SELECT * FROM customer_followups WHERE id = ?').get(linked.id);
+  return { action: 'reverted', row: reverted, sale_id: saleId };
 }
 
 function queryCustomerFollowups(reqQuery) {
@@ -8077,6 +10568,7 @@ function queryCustomerFollowups(reqQuery) {
   if (search) {
     rows = rows.filter(r =>
       String(r.customer_name || '').toLowerCase().includes(search) ||
+      String(r.phone || '').toLowerCase().includes(search) ||
       String(r.sales_staff || '').toLowerCase().includes(search) ||
       String(r.products || '').toLowerCase().includes(search) ||
       String(r.explanation || '').toLowerCase().includes(search) ||
@@ -8096,31 +10588,81 @@ app.get('/api/customer-followups', (req, res) => {
   }
 });
 
+app.get('/api/customer-ownership/lookup', (req, res) => {
+  try {
+    const dateVal = String(req.query.date || getTodayStr()).trim();
+    const customerName = String(req.query.customer_name || '').trim();
+    const phoneVal = String(req.query.phone || '').trim();
+    const includeSameDay = req.query.includeSameDay === '1' || req.query.includeSameDay === 'true';
+    const owner = findPreviousCustomerOwner(dateVal, customerName, phoneVal, { includeSameDay });
+    res.json(owner);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/customer-followups/check-duplicate', (req, res) => {
+  try {
+    const dateVal = String(req.query.date || getTodayStr()).trim();
+    const customerName = String(req.query.customer_name || '').trim();
+    const phoneVal = String(req.query.phone || '').trim();
+    const excludeId = req.query.excludeId ? parseInt(req.query.excludeId, 10) : null;
+    if ((!customerName || customerName.length < 2) && normalizeFollowupPhone(phoneVal).length < 7) {
+      return res.json({ exists: false, phoneMatch: false, similar: false, sales: [], followups: [], similarSales: [], similarFollowups: [], previousOwner: { found: false } });
+    }
+    const dup = findFollowupDuplicatesForDate(dateVal, customerName, phoneVal, excludeId, true);
+    const previousOwner = findPreviousCustomerOwner(dateVal, customerName, phoneVal, { includeSameDay: false });
+    res.json({ ...dup, previousOwner });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/customer-followups', (req, res) => {
   try {
     const b = req.body || {};
     const customerName = String(b.customer_name || '').trim();
     if (!customerName) return res.status(400).json({ error: 'Customer name is required' });
     const dateVal = String(b.date || getTodayStr()).trim();
+    const phoneVal = String(b.phone || '').trim();
     const staffVal = String(b.sales_staff || '').trim();
     const productsVal = String(b.products || '').trim();
-    const dupFollowup = db.prepare(`
-      SELECT id FROM customer_followups
-      WHERE TRIM(date) = ? AND UPPER(TRIM(customer_name)) = UPPER(?) AND UPPER(TRIM(sales_staff)) = UPPER(?) AND UPPER(TRIM(COALESCE(products, ''))) = UPPER(?)
-      LIMIT 1
-    `).get(dateVal, customerName, staffVal, productsVal);
-    if (dupFollowup) {
-      return res.status(409).json({
-        code: 'DUPLICATE_FOLLOWUP',
-        error: `Bu müşteri (${customerName}) bugün aynı satışçı ve ürünle zaten kaydedilmiş! / This walk-in client (${customerName}) is already logged today with the same staff and products.`
-      });
+    const confirmDifferentClient = Boolean(b.confirm_different_client);
+
+    const dupCheck = findFollowupDuplicatesForDate(dateVal, customerName, phoneVal);
+    if (dupCheck.exists && (dupCheck.phoneMatch || !confirmDifferentClient)) {
+      if (dupCheck.sales.length > 0) {
+        const s = dupCheck.sales[0];
+        return res.status(409).json({
+          code: dupCheck.phoneMatch ? 'DUPLICATE_PHONE_SALE' : 'DUPLICATE_SALE_EXISTS',
+          phoneMatch: dupCheck.phoneMatch,
+          existingSale: s,
+          existingFollowup: dupCheck.followups[0] || null,
+          error: dupCheck.phoneMatch
+            ? `Bu telefon numarası (${phoneVal}) ile bu tarihte zaten satış yapılmış (${s.receipt_no} · ${s.customer_name}). Tekrar kayıt girilemez! / A sale already exists with this phone number on ${dateVal} (${s.receipt_no}).`
+            : `Bu müşteri (${customerName}) için bu tarihte zaten satış yapılmış (${s.receipt_no}${s.sales_staff ? ' · ' + s.sales_staff : ''}) ve takip listesine aktarılmıştır. Tekrar kayıt girilemez! / A sale already exists for ${customerName} on ${dateVal} (${s.receipt_no}).`
+        });
+      }
+      if (dupCheck.followups.length > 0) {
+        const f = dupCheck.followups[0];
+        return res.status(409).json({
+          code: dupCheck.phoneMatch ? 'DUPLICATE_PHONE_FOLLOWUP' : 'DUPLICATE_FOLLOWUP',
+          phoneMatch: dupCheck.phoneMatch,
+          existingFollowup: f,
+          error: dupCheck.phoneMatch
+            ? `Bu telefon numarası (${phoneVal}) ile bu tarihte zaten takip kaydı var (${f.customer_name} · ${f.sales_status}). Tekrar kayıt açılamaz! / A follow-up record already exists with this phone number on ${dateVal}.`
+            : `Bu müşteri (${customerName}) için bu tarihte zaten kayıt girilmiş (${f.sales_status}${f.sales_staff ? ' · ' + f.sales_staff : ''}). Tekrar kayıt açılamaz! / A follow-up record already exists for ${customerName} on ${dateVal} (${f.sales_status}).`
+        });
+      }
     }
+
     const info = db.prepare(`
-      INSERT INTO customer_followups (date, customer_name, sales_staff, sales_status, sold_reason, not_sold_reason, explanation, products, baffi_price, customer_price)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO customer_followups (date, customer_name, phone, sales_staff, sales_status, sold_reason, not_sold_reason, explanation, products, baffi_price, customer_price, sale_id, auto_created)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0)
     `).run(
       dateVal,
       customerName,
+      phoneVal,
       staffVal,
       String(b.sales_status || 'Not Sold').trim(),
       String(b.sold_reason || '').trim(),
@@ -8146,13 +10688,14 @@ app.put('/api/customer-followups/:id', (req, res) => {
     const b = req.body || {};
     db.prepare(`
       UPDATE customer_followups SET
-        date = ?, customer_name = ?, sales_staff = ?, sales_status = ?,
+        date = ?, customer_name = ?, phone = ?, sales_staff = ?, sales_status = ?,
         sold_reason = ?, not_sold_reason = ?, explanation = ?,
         products = ?, baffi_price = ?, customer_price = ?
       WHERE id = ?
     `).run(
       b.date !== undefined ? String(b.date || '').trim() : existing.date,
       b.customer_name !== undefined ? String(b.customer_name || '').trim() : existing.customer_name,
+      b.phone !== undefined ? String(b.phone || '').trim() : (existing.phone || ''),
       b.sales_staff !== undefined ? String(b.sales_staff || '').trim() : existing.sales_staff,
       b.sales_status !== undefined ? String(b.sales_status || 'Not Sold').trim() : existing.sales_status,
       b.sold_reason !== undefined ? String(b.sold_reason || '').trim() : existing.sold_reason,
@@ -8356,6 +10899,11 @@ app.get('/api/customer-followups/print-html', (req, res) => {
   try {
     const lang = req.query.lang === 'tr' ? 'tr' : 'en';
     const autoPrint = req.query.autoprint !== '0';
+    const sD = req.query.startDate || getTodayStr();
+    const eD = req.query.endDate || sD;
+    if (normDispatchDate(sD) === normDispatchDate(eD) && req.query.notrack !== '1') {
+      markReportDispatched(sD, 'followup', autoPrint ? 'PRINT' : 'DOWNLOAD_PDF', isLocalClientReq(req) ? 'Main Terminal' : 'Remote PC');
+    }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.send(buildCustomerFollowupPrintHtml(req.query, lang, autoPrint));
   } catch (err) {
@@ -8377,12 +10925,275 @@ app.post('/api/customer-followups/copy-pdf', (req, res) => {
 
     const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
     const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    const sD = b.startDate || getTodayStr();
+    const eD = b.endDate || sD;
+    if (normDispatchDate(sD) === normDispatchDate(eD)) {
+      markReportDispatched(sD, 'followup', 'COPY_PDF', isLocalClientReq(req) ? 'Main Terminal' : 'Remote PC');
+    }
     res.json({
       success: true,
       fileName,
       copiedToClipboard,
       downloadUrl: `/api/pdf-file/${encodeURIComponent(fileName)}`
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// DAILY REPORTS REMINDER SETTINGS, DISPATCH STATUS & MULTI-PDF COPY
+// (100% Dynamic 7-Day Weekly Schedule + attendance_special_days Sync)
+// ============================================================
+const DEFAULT_WEEKLY_SCHEDULE = {
+  '0': { open: true, start: '12:00', end: '17:00' }, // Sunday
+  '1': { open: true, start: '08:00', end: '19:00' }, // Monday
+  '2': { open: true, start: '08:00', end: '19:00' }, // Tuesday
+  '3': { open: true, start: '08:00', end: '19:00' }, // Wednesday
+  '4': { open: true, start: '08:00', end: '19:00' }, // Thursday
+  '5': { open: true, start: '08:00', end: '19:00' }, // Friday
+  '6': { open: true, start: '08:00', end: '19:00' }  // Saturday
+};
+
+function validTimeOr(t, fb) {
+  return /^\d{2}:\d{2}$/.test(String(t || '').trim()) ? String(t).trim() : fb;
+}
+
+function normalizeWeeklySchedule(raw, fallbackStart = '08:00', fallbackEnd = '19:00') {
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try { obj = JSON.parse(raw); } catch (_) { obj = null; }
+  }
+  const out = {};
+  for (let d = 0; d <= 6; d++) {
+    const k = String(d);
+    const def = DEFAULT_WEEKLY_SCHEDULE[k];
+    const row = (obj && typeof obj === 'object' && obj[k]) ? obj[k] : null;
+    out[k] = {
+      open: row ? Boolean(row.open !== false && row.open !== 0 && row.open !== 'false') : def.open,
+      start: validTimeOr(row && row.start, d === 0 ? def.start : fallbackStart),
+      end: validTimeOr(row && row.end, d === 0 ? def.end : fallbackEnd)
+    };
+  }
+  return out;
+}
+
+function readReminderSettings() {
+  const keys = [
+    'report_remind_enabled',
+    'report_open_time',
+    'report_close_time',
+    'report_remind_before_mins',
+    'report_morning_deadline',
+    'report_remind_scope',
+    'report_weekly_schedule',
+    'report_sync_special_days',
+    'wa_sale_share_mode'
+  ];
+  const map = {};
+  keys.forEach(k => {
+    const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
+    if (r) map[k] = r.value;
+  });
+  const openTime = validTimeOr(map.report_open_time, '08:00');
+  const closeTime = validTimeOr(map.report_close_time, '19:00');
+  const weeklySchedule = normalizeWeeklySchedule(map.report_weekly_schedule, openTime, closeTime);
+  const waShareMode = ['off', 'copy', 'open'].includes(map.wa_sale_share_mode) ? map.wa_sale_share_mode : 'copy';
+  return {
+    enabled: map.report_remind_enabled !== 'off',
+    open_time: weeklySchedule['1'].start,
+    close_time: weeklySchedule['1'].end,
+    remind_before_mins: Number.isFinite(parseInt(map.report_remind_before_mins, 10)) ? parseInt(map.report_remind_before_mins, 10) : 15,
+    morning_deadline: validTimeOr(map.report_morning_deadline, '10:00'),
+    scope: map.report_remind_scope === 'all' ? 'all' : 'host',
+    sync_special_days: map.report_sync_special_days !== 'off',
+    weekly_schedule: weeklySchedule,
+    wa_sale_share_mode: waShareMode
+  };
+}
+
+function dateObjToDmy(dt) {
+  return `${String(dt.getDate()).padStart(2, '0')}.${String(dt.getMonth() + 1).padStart(2, '0')}.${dt.getFullYear()}`;
+}
+
+function dateObjToIso(dt) {
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function resolveStoreScheduleForDate(dateObj, cfg) {
+  const settings = cfg || readReminderSettings();
+  const iso = dateObjToIso(dateObj);
+  if (settings.sync_special_days) {
+    try {
+      const sp = db.prepare('SELECT * FROM attendance_special_days WHERE special_date = ? LIMIT 1').get(iso);
+      if (sp) {
+        const dt = String(sp.day_type || '').toUpperCase();
+        if (dt === 'FULL_HOLIDAY' || dt === 'CLOSED') {
+          return { isOpen: false, start: '', end: '', source: 'full_holiday', note: sp.note || 'Holiday' };
+        }
+        if (dt === 'HOLIDAY_SHIFT') {
+          return {
+            isOpen: true,
+            start: validTimeOr(sp.shift_start, '12:00'),
+            end: validTimeOr(sp.shift_end, '17:00'),
+            source: 'holiday_shift',
+            note: sp.note || 'Special Hours'
+          };
+        }
+      }
+    } catch (_) {}
+  }
+  const dayCfg = (settings.weekly_schedule && settings.weekly_schedule[String(dateObj.getDay())]) || DEFAULT_WEEKLY_SCHEDULE[String(dateObj.getDay())];
+  if (!dayCfg || !dayCfg.open) {
+    return { isOpen: false, start: '', end: '', source: 'weekly_closed', note: '' };
+  }
+  return { isOpen: true, start: dayCfg.start, end: dayCfg.end, source: 'weekly', note: '' };
+}
+
+function findLastOpenBusinessDay(cfg, maxLookback = 7) {
+  for (let i = 1; i <= maxLookback; i++) {
+    const dt = new Date();
+    dt.setHours(12, 0, 0, 0);
+    dt.setDate(dt.getDate() - i);
+    const sch = resolveStoreScheduleForDate(dt, cfg);
+    if (sch.isOpen) {
+      return { dateStr: dateObjToDmy(dt), schedule: sch, daysAgo: i };
+    }
+  }
+  return null;
+}
+
+app.get('/api/daily-reports/reminder-settings', (req, res) => {
+  try {
+    res.json(readReminderSettings());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/daily-reports/reminder-settings', (req, res) => {
+  try {
+    const b = req.body || {};
+    const enabled = b.enabled === false || b.enabled === 'off' ? 'off' : 'on';
+    const fallbackOpen = validTimeOr(b.open_time, '08:00');
+    const fallbackClose = validTimeOr(b.close_time, '19:00');
+    const weeklySchedule = normalizeWeeklySchedule(b.weekly_schedule, fallbackOpen, fallbackClose);
+    const mins = Math.max(0, Math.min(120, Number.isFinite(parseInt(b.remind_before_mins, 10)) ? parseInt(b.remind_before_mins, 10) : 15));
+    const morningDeadline = validTimeOr(b.morning_deadline, '10:00');
+    const scope = b.scope === 'all' ? 'all' : 'host';
+    const syncSpecial = b.sync_special_days === false || b.sync_special_days === 'off' ? 'off' : 'on';
+
+    const put = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+    put.run('report_remind_enabled', enabled);
+    put.run('report_open_time', weeklySchedule['1'].start);
+    put.run('report_close_time', weeklySchedule['1'].end);
+    put.run('report_remind_before_mins', String(mins));
+    put.run('report_morning_deadline', morningDeadline);
+    put.run('report_remind_scope', scope);
+    put.run('report_sync_special_days', syncSpecial);
+    put.run('report_weekly_schedule', JSON.stringify(weeklySchedule));
+    if (b.wa_sale_share_mode !== undefined && ['off', 'copy', 'open'].includes(b.wa_sale_share_mode)) {
+      put.run('wa_sale_share_mode', b.wa_sale_share_mode);
+    }
+
+    const payload = readReminderSettings();
+    broadcast('REPORT_REMINDER_SETTINGS_UPDATED', payload);
+    res.json({ ok: true, settings: payload });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/daily-reports/dispatch-status', (req, res) => {
+  try {
+    const cfg = readReminderSettings();
+    const todayDt = new Date();
+    todayDt.setHours(12, 0, 0, 0);
+    const todayStr = dateObjToDmy(todayDt);
+    const yesterdayStr = getYesterdayStr();
+    const targetDate = req.query.date ? normDispatchDate(req.query.date) : todayStr;
+    const todaySchedule = resolveStoreScheduleForDate(todayDt, cfg);
+    const lastOpenInfo = findLastOpenBusinessDay(cfg, 7);
+    res.json({
+      date: targetDate,
+      today: getDispatchRow(todayStr),
+      todaySchedule,
+      yesterday: getDispatchRow(yesterdayStr),
+      lastOpenDate: lastOpenInfo ? lastOpenInfo.dateStr : null,
+      lastOpenSchedule: lastOpenInfo ? lastOpenInfo.schedule : null,
+      lastOpen: lastOpenInfo ? getDispatchRow(lastOpenInfo.dateStr) : null
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/daily-reports/copy-both-pdf', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const reportDate = normDispatchDate(b.date || getTodayStr());
+    const lang = b.lang === 'tr' ? 'tr' : 'en';
+    const includeClosing = b.includeClosing !== false;
+    const includeFollowup = b.includeFollowup !== false;
+    const storeRow = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
+    const storeName = (storeRow && storeRow.value) || 'AykarLite';
+
+    const tasks = [];
+    if (includeClosing) {
+      const data = dailyReportService.getDailyReportData(db, reportDate, null);
+      const html = dailyReportService.generateReportPrintHtml(data, lang, false);
+      const targetName = buildExportFileName([
+        storeName,
+        lang === 'tr' ? 'Gun Sonu Raporu' : 'Daily Closing Report',
+        formatExportDate(reportDate)
+      ], 'pdf');
+      tasks.push(
+        pdfClipboardService.renderHtmlToPdfFileAsync(html, targetName, 'closing')
+          .then(r => ({ kind: 'closing', ...r }))
+      );
+    }
+
+    if (includeFollowup) {
+      const html = buildCustomerFollowupPrintHtml({ startDate: reportDate, endDate: reportDate, staff: 'ALL', status: 'ALL', lang }, lang, false);
+      const targetName = buildExportFileName([
+        storeName,
+        lang === 'tr' ? 'Musteri Takip' : 'Customer FollowUp',
+        formatExportDate(reportDate)
+      ], 'pdf');
+      tasks.push(
+        pdfClipboardService.renderHtmlToPdfFileAsync(html, targetName, 'followup')
+          .then(r => ({ kind: 'followup', ...r }))
+      );
+    }
+
+    const rendered = await Promise.all(tasks);
+    const pdfPaths = rendered.map(r => r.pdfPath);
+    const files = rendered.map(r => ({ kind: r.kind, fileName: r.fileName }));
+    const downloadUrls = rendered.map(r => `/api/pdf-file/${encodeURIComponent(r.fileName)}`);
+
+    const copiedToClipboard = isLocalClientReq(req)
+      ? await pdfClipboardService.copyFilesToWindowsClipboardAsync(pdfPaths)
+      : false;
+    res.json({
+      success: true,
+      date: reportDate,
+      copiedToClipboard,
+      files,
+      downloadUrls
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/daily-reports/mark-sent', (req, res) => {
+  try {
+    const b = req.body || {};
+    const dateStr = normDispatchDate(b.date || getTodayStr());
+    const kind = ['closing', 'followup', 'both'].includes(b.kind) ? b.kind : 'both';
+    const actor = String(b.actor || (isLocalClientReq(req) ? 'Main Terminal' : 'Remote PC')).trim();
+    const updated = markReportDispatched(dateStr, kind, b.method || 'MANUAL_DONE', actor);
+    res.json({ ok: true, dispatch: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -8436,7 +11247,7 @@ app.get('/api/hikvision/config', (req, res) => {
 
 app.post('/api/hikvision/config', (req, res) => {
   if (!isLocalClientReq(req)) {
-    return res.status(403).json({ error: 'Hikvision settings can only be changed on the Main Terminal PC.' });
+    return res.status(403).json({ error: 'Biometric device settings can only be changed on the Main Terminal PC.' });
   }
   try {
     const cfg = hikvisionService.saveHikConfig(db, req.body || {});
@@ -8574,7 +11385,7 @@ app.post('/api/attendance/sync', async (req, res) => {
   try {
     const cfg = hikvisionService.getHikConfig(db);
     if (!cfg.ip || !cfg.pass) {
-      return res.status(400).json({ error: 'Hikvision IP or password is not configured.' });
+      return res.status(400).json({ error: 'Biometric device IP or password is not configured.' });
     }
     const days = Math.min(90, Math.max(1, parseInt((req.body && req.body.days) || 31, 10) || 31));
     const out = await hikvisionService.pullAttendanceEvents(cfg, db, days);
@@ -8837,6 +11648,19 @@ function formatSentStamp() {
   return `${dd}.${mm}.${d.getFullYear()} ${hh}:${mi}`;
 }
 
+function splitReservationStatusTokens(rawStatus) {
+  return Array.from(new Set(
+    String(rawStatus || '')
+      .split(/[,/&+;|]+/)
+      .map((part) => part.trim().replace(/\.+$/, '').replace(/\s+/g, ' ').toUpperCase())
+      .map((tok) => {
+        if (tok === 'PROD' || tok === 'IN PRODUCTION' || tok === 'ORDER PRODUCTION') return 'PRODUCTION';
+        return tok;
+      })
+      .filter(Boolean)
+  ));
+}
+
 app.get('/api/reservations', (req, res) => {
   try {
     warehouseFormService.backfillReservationsFromSales(db);
@@ -8875,7 +11699,11 @@ app.get('/api/reservations', (req, res) => {
     });
 
     if (statusFilter && statusFilter !== 'ALL') {
-      rows = rows.filter(r => String(r.product_status || '').trim().toUpperCase() === statusFilter);
+      const targetTokens = splitReservationStatusTokens(statusFilter);
+      rows = rows.filter(r => {
+        const rowTokens = splitReservationStatusTokens(r.product_status);
+        return targetTokens.some(t => rowTokens.includes(t)) || String(r.product_status || '').trim().toUpperCase() === statusFilter;
+      });
     }
     if (sentFilter === 'SENT') rows = rows.filter(r => Boolean(r.sent_at));
     else if (sentFilter === 'PENDING') rows = rows.filter(r => !r.sent_at);
@@ -9171,6 +11999,19 @@ app.put('/api/production-forms/:id', (req, res) => {
       id
     );
     const updated = db.prepare('SELECT * FROM production_forms WHERE id = ?').get(id);
+    // Sync production form delivery_date back to linked sale.promised_delivery_date if empty or previously synced
+    try {
+      const nextFormDate = normalizePromisedDateStr(updated && updated.delivery_date);
+      const prevFormDate = normalizePromisedDateStr(existing && existing.delivery_date);
+      if (nextFormDate && updated.sale_id) {
+        const linkedSale = db.prepare('SELECT id, promised_delivery_date FROM sales WHERE id = ?').get(updated.sale_id);
+        const curPromised = normalizePromisedDateStr(linkedSale && linkedSale.promised_delivery_date);
+        if (linkedSale && (!curPromised || curPromised === prevFormDate)) {
+          db.prepare('UPDATE sales SET promised_delivery_date = ? WHERE id = ?').run(nextFormDate, linkedSale.id);
+          broadcast('SALE_UPDATED', { id: linkedSale.id, promised_delivery_date: nextFormDate });
+        }
+      }
+    } catch (_) {}
     broadcast('PRODUCTION_UPDATED', { id });
     res.json({ ...updated, items: cleanItems, photos: cleanPhotos });
   } catch (err) {

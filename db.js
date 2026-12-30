@@ -2,11 +2,12 @@ const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 const fs = require('node:fs');
 
-const DB_PATH = path.join(__dirname, 'aykarlite.db');
+const CUSTOM_DB_PATH = process.env.AYKARLITE_DB_PATH ? path.resolve(process.env.AYKARLITE_DB_PATH) : '';
+const DB_PATH = CUSTOM_DB_PATH || path.join(__dirname, 'aykarlite.db');
 const LEGACY_DB_PATH = path.join(__dirname, 'turco_store.db');
 
 // Seamless one-time migration from legacy turco_store.db -> aykarlite.db (zero data loss)
-if (!fs.existsSync(DB_PATH) && fs.existsSync(LEGACY_DB_PATH)) {
+if (!CUSTOM_DB_PATH && !fs.existsSync(DB_PATH) && fs.existsSync(LEGACY_DB_PATH)) {
   try {
     fs.renameSync(LEGACY_DB_PATH, DB_PATH);
     if (fs.existsSync(LEGACY_DB_PATH + '-wal')) fs.renameSync(LEGACY_DB_PATH + '-wal', DB_PATH + '-wal');
@@ -16,9 +17,11 @@ if (!fs.existsSync(DB_PATH) && fs.existsSync(LEGACY_DB_PATH)) {
   }
 }
 
-const ACTIVE_DB_PATH = fs.existsSync(DB_PATH)
-  ? DB_PATH
-  : (fs.existsSync(LEGACY_DB_PATH) ? LEGACY_DB_PATH : DB_PATH);
+const ACTIVE_DB_PATH = CUSTOM_DB_PATH
+  ? CUSTOM_DB_PATH
+  : (fs.existsSync(DB_PATH)
+    ? DB_PATH
+    : (fs.existsSync(LEGACY_DB_PATH) ? LEGACY_DB_PATH : DB_PATH));
 const db = new DatabaseSync(ACTIVE_DB_PATH);
 db.dbFilePath = ACTIVE_DB_PATH;
 
@@ -296,6 +299,7 @@ function initDatabase() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       date TEXT NOT NULL,
       customer_name TEXT NOT NULL,
+      phone TEXT DEFAULT '',
       sales_staff TEXT DEFAULT '',
       sales_status TEXT DEFAULT 'Not Sold',
       sold_reason TEXT DEFAULT '',
@@ -304,6 +308,8 @@ function initDatabase() {
       products TEXT DEFAULT '',
       baffi_price REAL DEFAULT 0,
       customer_price REAL DEFAULT 0,
+      sale_id INTEGER DEFAULT NULL,
+      auto_created INTEGER DEFAULT 0,
       created_at TEXT DEFAULT (datetime('now', 'localtime'))
     );
     CREATE TABLE IF NOT EXISTS audit_logs (
@@ -480,6 +486,12 @@ function initDatabase() {
   if (!saleCols.includes('prev_status')) {
     try { db.exec("ALTER TABLE sales ADD COLUMN prev_status TEXT DEFAULT ''"); } catch (e) {}
   }
+  if (!saleCols.includes('discount_amount')) {
+    try { db.exec('ALTER TABLE sales ADD COLUMN discount_amount REAL DEFAULT 0'); } catch (e) {}
+  }
+  if (!saleCols.includes('coupon_note')) {
+    try { db.exec("ALTER TABLE sales ADD COLUMN coupon_note TEXT DEFAULT ''"); } catch (e) {}
+  }
 
   // Safe migrations for deliveries table
   const delivCols = db.prepare('PRAGMA table_info(deliveries)').all().map(c => c.name);
@@ -597,6 +609,23 @@ function initDatabase() {
   try { db.exec("ALTER TABLE sale_items ADD COLUMN image_data TEXT DEFAULT ''"); } catch (e) {}
   try { db.exec("ALTER TABLE attendance_overrides ADD COLUMN manual_out_time TEXT DEFAULT ''"); } catch (e) {}
 
+  // Safe migrations for customer_followups (Sales -> Daily Follow-up auto-sync)
+  const cfCols = db.prepare('PRAGMA table_info(customer_followups)').all().map(c => c.name);
+  if (!cfCols.includes('sale_id')) {
+    try { db.exec('ALTER TABLE customer_followups ADD COLUMN sale_id INTEGER DEFAULT NULL'); } catch (e) {}
+  }
+  if (!cfCols.includes('auto_created')) {
+    try { db.exec('ALTER TABLE customer_followups ADD COLUMN auto_created INTEGER DEFAULT 0'); } catch (e) {}
+  }
+  if (!cfCols.includes('phone')) {
+    try { db.exec("ALTER TABLE customer_followups ADD COLUMN phone TEXT DEFAULT ''"); } catch (e) {}
+  }
+  try {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_followups_sale_id ON customer_followups(sale_id) WHERE sale_id IS NOT NULL');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_customer_followups_date ON customer_followups(date)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_customer_followups_phone ON customer_followups(phone)');
+  } catch (e) {}
+
   // Default store settings
   const nameSetting = db.prepare('SELECT value FROM settings WHERE key = ?').get('store_name');
   if (!nameSetting) {
@@ -620,6 +649,34 @@ function initDatabase() {
 
   // Bank accounts and custom_options (categories, delivery teams, sale statuses) start 100% clean.
   // Users define their own banks, teams, categories and statuses in Settings or via the inline "+" buttons.
+
+  // Manual / Historical VIP Customers (never alters sales, bank, or dashboard totals)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS vip_manual_customers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_name TEXT NOT NULL,
+      phone TEXT DEFAULT '',
+      total_spent REAL DEFAULT 0,
+      order_count INTEGER DEFAULT 1,
+      last_order_date TEXT DEFAULT '',
+      sales_staff TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    )
+  `);
+
+  // Daily Report & Daily Follow-up Dispatch Tracking (for closing & morning overdue reminders)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS daily_report_dispatch (
+      report_date TEXT PRIMARY KEY,
+      closing_sent_at TEXT DEFAULT '',
+      closing_method TEXT DEFAULT '',
+      closing_by TEXT DEFAULT '',
+      followup_sent_at TEXT DEFAULT '',
+      followup_method TEXT DEFAULT '',
+      followup_by TEXT DEFAULT ''
+    )
+  `);
 
   migrateSaleItemsFromLegacyText();
 }

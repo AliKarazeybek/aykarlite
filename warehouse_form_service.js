@@ -1,6 +1,19 @@
 const ExcelJS = require('exceljs');
 
 const PROD_ITEM_RE = /\b(PRODUCTION|PRODUCE|PRODUCED|ÜRETİM|URETIM|REFURBISHMENT|REFURBISH|CUSTOM\s*MADE)\b/i;
+const SERVICE_FEE_LOC_RE = /^(SERVICE\s*\/\s*FEE|SERVICE|FEE|CHARGE|CHARGES|NO\s*RESERVE|HİZMET|HIZMET|ÜCRET|UCRET)$/i;
+const NON_PHYSICAL_ITEM_RE = /\b(WAREHOUSE\s+CHARGES?|STORAGE\s+(?:FEE|CHARGES?)|DELIVERY\s+(?:FEE|CHARGES?)|TRANSPORT(?:ATION)?\s*(?:FEE|CHARGES?)?|SHIPPING\s+(?:FEE|CHARGES?)|INSTALLATION\s+(?:FEE|CHARGES?)|ASSEMBLY\s+(?:FEE|CHARGES?)|HANDLING\s+(?:FEE|CHARGES?)|SERVICE\s+(?:FEE|CHARGES?)|LOGISTICS?\s+(?:FEE|CHARGES?)|WAYBILL\s+(?:FEE|CHARGES?)|OFFLOADING\s*(?:FEE|CHARGES?)?|CARRIAGE\s*(?:FEE|CHARGES?)?|NAKL[İI]YE(?:\s+[ÜU]CRET[İI])?|DEPOLAMA\s+[ÜU]CRET[İI]|MONTAJ\s+[ÜU]CRET[İI]|H[İI]ZMET\s+BEDEL[İI])\b/i;
+
+function isServiceFeeLocation(loc) {
+  return SERVICE_FEE_LOC_RE.test(String(loc || '').trim());
+}
+
+function isNonPhysicalChargeLine(name, location = '') {
+  if (isServiceFeeLocation(location)) return true;
+  const n = String(name || '').trim();
+  if (!n) return false;
+  return NON_PHYSICAL_ITEM_RE.test(n);
+}
 
 function escHtml(v) {
   return String(v == null ? '' : v)
@@ -144,7 +157,7 @@ function loadSaleLineRows(db, sale) {
 
 // Parse comma/newline-separated sales.items into clean warehouse rows (ZERO prices!)
 function parseSaleItemsForReservation(rawItemsStr, defaultLocation = '', notesStr = '') {
-  const rawRows = parseRawItemParts(rawItemsStr);
+  const rawRows = parseRawItemParts(rawItemsStr).filter(r => !isNonPhysicalChargeLine(r.name, ''));
   const locStr = String(defaultLocation || '').trim();
   const prodNameSet = detectProductionItemNames(rawRows, locStr, notesStr);
   return rawRows.map(r => ({
@@ -160,15 +173,16 @@ function parseSaleItemsForReservation(rawItemsStr, defaultLocation = '', notesSt
 }
 
 function buildReservationItemsFromSale(db, sale) {
-  const rawRows = loadSaleLineRows(db, sale);
+  const rawRows = loadSaleLineRows(db, sale).filter(r => !isNonPhysicalChargeLine(r.name, r.location));
   const locStr = String((sale && sale.status) || '').trim();
   const notesStr = String((sale && (sale.notes || sale.agreement_note)) || '').trim();
   const prodNameSet = detectProductionItemNames(rawRows, locStr, notesStr);
+  const hasPerLineLoc = rawRows.some(r => Boolean(r.location));
   return rawRows.map(r => ({
     name: r.name,
     qty: r.qty,
     color: '',
-    location: r.location || resolveItemReservationLocation(r.name, locStr, prodNameSet),
+    location: r.location || (hasPerLineLoc ? '' : resolveItemReservationLocation(r.name, locStr, prodNameSet)),
     delivery_date: String((sale && sale.promised_delivery_date) || '').trim(),
     store_officer: '',
     warehouse_officer: '',
@@ -211,6 +225,7 @@ function syncSaleToReservation(db, sale) {
   const parsedItems = buildReservationItemsFromSale(db, sale);
 
   if (!existing) {
+    if (!parsedItems.length) return null;
     const deliveryDate = String(sale.promised_delivery_date || '').trim();
     const orderNote = String(sale.notes || sale.agreement_note || '').trim();
     const res = db.prepare(`
@@ -727,14 +742,15 @@ function generateReservationPrintHtml(db, row, lang = 'en', autoPrint = false) {
 // =========================================================================
 function isProductionSale(sale, db) {
   if (!sale || Number(sale.is_cancelled) === 1) return false;
-  const rows = loadSaleLineRows(db, sale);
+  const rows = loadSaleLineRows(db, sale).filter(r => !isNonPhysicalChargeLine(r.name, r.location));
+  if (!rows.length) return false;
   const lineText = rows.map(r => `${r.name} ${r.location || ''}`).join(' ');
-  const hay = `${sale.status || ''} ${sale.items || ''} ${sale.notes || ''} ${sale.agreement_note || ''} ${lineText}`;
+  const hay = `${sale.status || ''} ${sale.notes || ''} ${sale.agreement_note || ''} ${lineText}`;
   return isProdText(hay);
 }
 
 function buildProductionItemsFromSale(db, sale) {
-  const rawRows = loadSaleLineRows(db, sale);
+  const rawRows = loadSaleLineRows(db, sale).filter(r => !isNonPhysicalChargeLine(r.name, r.location));
   if (!rawRows.length) return [];
   const locStr = String((sale && sale.status) || '').trim();
   const notesStr = String((sale && (sale.notes || sale.agreement_note)) || '').trim();
@@ -1405,6 +1421,8 @@ function generateItemRequestPrintHtml(db, row, lang = 'en', autoPrint = false) {
 }
 
 module.exports = {
+  isServiceFeeLocation,
+  isNonPhysicalChargeLine,
   parseSaleItemsForReservation,
   syncSaleToReservation,
   backfillReservationsFromSales,

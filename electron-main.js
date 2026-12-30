@@ -430,6 +430,23 @@ function createWindow() {
     }
   });
 
+  // Intercept external links -> always open in real system browser (Chrome/Edge), never Electron popup or broken whatsapp:// stub!
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    try {
+      const u = String(url || '');
+      const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(u);
+      const isSameRemote = resolveRemoteBaseUrl() && u.startsWith(resolveRemoteBaseUrl());
+      if (isLocal || isSameRemote) {
+        return { action: 'allow' };
+      }
+      if (/^https?:\/\//i.test(u) || /^mailto:/i.test(u)) {
+        shell.openExternal(u).catch(() => {});
+        return { action: 'deny' };
+      }
+    } catch (_) {}
+    return { action: 'deny' };
+  });
+
   // Intercept downloads so Chromium's top-left bubble never covers the store logo;
   // save directly to Downloads and show a crisp top-right in-app toast instead.
   const dlSession = mainWindow.webContents.session;

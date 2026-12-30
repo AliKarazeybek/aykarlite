@@ -67,7 +67,7 @@ function reqDigestOnce(cfg, method, reqPath, body = null, contentType = 'applica
     const ip = sanitizeDeviceIp(cfg && cfg.ip);
     const user = String((cfg && cfg.user) || 'admin').trim();
     const pass = String((cfg && cfg.pass) || '');
-    if (!ip) return reject(new Error('Hikvision IP address is not configured.'));
+    if (!ip) return reject(new Error('Biometric device IP address is not configured.'));
 
     const client = useHttp ? http : https;
     const port = useHttp ? (cfg.httpPort || 80) : (cfg.port || 443);
@@ -165,7 +165,7 @@ async function testConnection(cfg) {
 
   return {
     ok: true,
-    model: parseXmlTag(infoRes.body, 'model') || 'Hikvision Terminal',
+    model: parseXmlTag(infoRes.body, 'model') || 'Biometric Terminal',
     serialNumber: parseXmlTag(infoRes.body, 'serialNumber'),
     firmwareVersion: parseXmlTag(infoRes.body, 'firmwareVersion'),
     macAddress: parseXmlTag(infoRes.body, 'macAddress'),
@@ -1408,7 +1408,7 @@ function discoverSadpDevices(timeoutMs = 1800) {
           const key = sn || ip;
           if (!ip || seen.has(key)) return;
           seen.add(key);
-          const model = parseXmlTag(xml, 'DeviceDescription') || 'Hikvision Terminal';
+          const model = parseXmlTag(xml, 'DeviceDescription') || 'Biometric Terminal';
           const dhcp = parseXmlTag(xml, 'DHCP').toLowerCase() === 'true';
           const activated = parseXmlTag(xml, 'Activated').toLowerCase() !== 'false';
           const httpPort = parseXmlTag(xml, 'HttpPort') || '80';
@@ -1466,7 +1466,7 @@ async function discoverNetworkDevices(knownIp = '') {
       if (probe.isHik) {
         foundMap.set(`${ip}:hik`, {
           ip,
-          brand: 'Hikvision (ISAPI)',
+          brand: 'Biometric Terminal (ISAPI)',
           protocol: p443 ? 'HTTPS:443' : 'HTTP:80',
           supported: true
         });
