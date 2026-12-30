@@ -2529,9 +2529,17 @@ app.get('/api/deliveries', (req, res) => {
 
 app.post('/api/deliveries', (req, res) => {
   try {
-    const { receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, customer_feedback, status } = req.body;
+    const {
+      receipt_no, customer_name, phone, delivery_date, items, team, in_charge,
+      sales_staff, picture_uploaded, feedback, customer_feedback, status,
+      approved_with_balance, balance_override_reason, manager_pin
+    } = req.body;
     const normReceipt = String(receipt_no || '').trim().toUpperCase();
     const resolvedStaff = resolveDeliverySalesStaff(normReceipt, sales_staff);
+    let overrideFlag = 0;
+    let overrideReason = '';
+    let overrideBy = '';
+
     if (normReceipt) {
       const dup = db.prepare(`SELECT id FROM deliveries WHERE UPPER(TRIM(receipt_no)) = ?`).get(normReceipt);
       if (dup) {
@@ -2541,9 +2549,9 @@ app.post('/api/deliveries', (req, res) => {
           error: `A delivery record already exists for receipt ${normReceipt}.`
         });
       }
-      // Block delivery creation if the linked sale still has an unpaid balance
+      // Block delivery creation if the linked sale still has an unpaid balance (unless Manager Approved override)
       const linkedSale = db.prepare(`
-        SELECT id, receipt_no, customer_name, total_amount, paid_amount, status
+        SELECT id, receipt_no, customer_name, total_amount, paid_amount, discount_amount, status
         FROM sales
         WHERE UPPER(TRIM(receipt_no)) = ? AND COALESCE(is_cancelled, 0) = 0
       `).get(normReceipt);
@@ -2558,25 +2566,60 @@ app.post('/api/deliveries', (req, res) => {
             error: `The selected sale (${normReceipt}) is already delivered.`
           });
         }
-        const remaining = Math.max(0, (parseFloat(linkedSale.total_amount) || 0) - (parseFloat(linkedSale.paid_amount) || 0));
+        const remaining = Math.max(
+          0,
+          (parseFloat(linkedSale.total_amount) || 0)
+            - (parseFloat(linkedSale.paid_amount) || 0)
+            - Math.max(0, parseFloat(linkedSale.discount_amount) || 0)
+        );
         if (remaining > 0.01) {
-          const fmtRem = Math.round(remaining).toLocaleString('en-US');
-          return res.status(400).json({
-            code: 'UNPAID_BALANCE',
-            receipt_no: normReceipt,
-            remaining: Math.round(remaining),
-            error: `Customer still has an unpaid balance of ₦ ${fmtRem}! Delivery cannot be created until full payment is completed.`
-          });
+          if (!approved_with_balance) {
+            const fmtRem = Math.round(remaining).toLocaleString('en-US');
+            return res.status(400).json({
+              code: 'UNPAID_BALANCE',
+              receipt_no: normReceipt,
+              remaining: Math.round(remaining),
+              error: `Customer still has an unpaid balance of ₦ ${fmtRem}! Delivery cannot be created until full payment is completed.`
+            });
+          }
+          const cleanReason = String(balance_override_reason || '').trim();
+          if (!cleanReason) {
+            return res.status(400).json({
+              code: 'OVERRIDE_REASON_REQUIRED',
+              receipt_no: normReceipt,
+              error: 'Please enter a reason for delivering with an open balance.'
+            });
+          }
+          if (hasAnyOverridePin()) {
+            const actor = resolvePinActor(manager_pin);
+            if (!actor) {
+              return res.status(403).json({
+                code: 'INVALID_MANAGER_PIN',
+                receipt_no: normReceipt,
+                error: 'Invalid or missing Manager PIN for open-balance delivery approval.'
+              });
+            }
+            overrideBy = actor.name;
+          } else {
+            overrideBy = 'Manager';
+          }
+          overrideFlag = 1;
+          overrideReason = cleanReason;
         }
       }
     }
     const stmt = db.prepare(`
-      INSERT INTO deliveries (receipt_no, customer_name, phone, delivery_date, items, team, in_charge, sales_staff, picture_uploaded, feedback, customer_feedback, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO deliveries (
+        receipt_no, customer_name, phone, delivery_date, items, team, in_charge,
+        sales_staff, picture_uploaded, feedback, customer_feedback, status,
+        approved_with_balance, balance_override_reason, balance_override_by
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     stmt.run(
       normReceipt || receipt_no, customer_name || '', phone || '', delivery_date, items, team, in_charge, resolvedStaff,
-      picture_uploaded ? 1 : 0, feedback || '', customer_feedback || '', status || 'DELIVERED'
+      picture_uploaded ? 1 : 0, feedback || '', customer_feedback || '', status || 'DELIVERED',
+      overrideFlag, overrideReason, overrideBy
     );
     const delivStatusUpper = String(status || 'DELIVERED').toUpperCase();
     if (normReceipt && (delivStatusUpper.includes('DELIVER') || delivStatusUpper.includes('GİTTİ') || delivStatusUpper.includes('GITTI') || delivStatusUpper.includes('TESLİM')) && !delivStatusUpper.includes('PARTIAL') && !delivStatusUpper.includes('PARÇA')) {
@@ -4057,7 +4100,7 @@ app.get('/api/pdf-file/:name', (req, res) => {
   }
 });
 
-app.post('/api/daily-report/copy-pdf', (req, res) => {
+app.post('/api/daily-report/copy-pdf', async (req, res) => {
   try {
     const reportDate = (req.body && req.body.date) || req.query.date || getTodayStr();
     const endDate = (req.body && req.body.endDate) || req.query.endDate || null;
@@ -4071,8 +4114,10 @@ app.post('/api/daily-report/copy-pdf', (req, res) => {
       formatExportDateRange(reportDate, endDate)
     ], 'pdf');
 
-    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
-    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    const { pdfPath, fileName } = await pdfClipboardService.renderHtmlToPdfFileAsync(html, targetName, 'closing');
+    const copiedToClipboard = isLocalClientReq(req)
+      ? await pdfClipboardService.copyFilesToWindowsClipboardAsync([pdfPath])
+      : false;
     const isSingleDay = !endDate || normDispatchDate(endDate) === normDispatchDate(reportDate);
     if (isSingleDay) {
       markReportDispatched(reportDate, 'closing', 'COPY_PDF', isLocalClientReq(req) ? 'Main Terminal' : 'Remote PC');
@@ -10911,7 +10956,7 @@ app.get('/api/customer-followups/print-html', (req, res) => {
   }
 });
 
-app.post('/api/customer-followups/copy-pdf', (req, res) => {
+app.post('/api/customer-followups/copy-pdf', async (req, res) => {
   try {
     const b = req.body || {};
     const lang = b.lang === 'tr' ? 'tr' : 'en';
@@ -10923,8 +10968,10 @@ app.post('/api/customer-followups/copy-pdf', (req, res) => {
       formatExportDate(b.startDate || getTodayStr())
     ], 'pdf');
 
-    const { pdfPath, fileName } = pdfClipboardService.renderHtmlToPdfFile(html, targetName);
-    const copiedToClipboard = isLocalClientReq(req) ? pdfClipboardService.copyFileToWindowsClipboard(pdfPath) : false;
+    const { pdfPath, fileName } = await pdfClipboardService.renderHtmlToPdfFileAsync(html, targetName, 'followup');
+    const copiedToClipboard = isLocalClientReq(req)
+      ? await pdfClipboardService.copyFilesToWindowsClipboardAsync([pdfPath])
+      : false;
     const sD = b.startDate || getTodayStr();
     const eD = b.endDate || sD;
     if (normDispatchDate(sD) === normDispatchDate(eD)) {

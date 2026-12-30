@@ -366,6 +366,11 @@ const translations = {
     db_opt_all: "Tüm Devredenler",
     db_opt_overdue: "⚠️ Teslimatı Gecikenler",
     db_opt_undelivered: "🚚 Teslim Edilmemişler",
+    db_opt_deliv_open_bal: "⚠️ Teslim Edildi (Bakiye Açık)",
+    deliv_override_lbl: "Yönetici onayıyla bakiye açıkken teslim et",
+    deliv_override_reason_lbl: "Onay Sebebi *",
+    deliv_override_reason_ph: "Örn: Güvenilir müşteri / Taksitli",
+    deliv_override_pin_lbl: "Yetkili / Yönetici PIN *",
     nav_pr: "PR & Müşteri İlişkileri",
     pr_kpi_total: "TOPLAM MÜŞTERİ",
     pr_kpi_contacted: "İLETİŞİM KURULAN",
@@ -1363,6 +1368,11 @@ const translations = {
     mr_btn_download_range: "📊 Download Range (.xlsx)",
     mr_sheets_title: "📑 10 Included Sheets (Matching Google Sheet Format):",
     db_opt_undelivered: "🚚 Not Delivered Yet",
+    db_opt_deliv_open_bal: "⚠️ Delivered (Balance Open)",
+    deliv_override_lbl: "Deliver with open balance (Manager Approved)",
+    deliv_override_reason_lbl: "Approval Reason *",
+    deliv_override_reason_ph: "e.g. Trusted client / Installment",
+    deliv_override_pin_lbl: "Authorized / Manager PIN *",
     db_opt_cancelled: "🚫 Cancelled (Archived)",
     db_col_amounts: "Total / Paid / Balance",
     db_col_deliv_days: "Deliv / Days",
@@ -6520,6 +6530,7 @@ async function loadDeliveries() {
           <span style="font-weight:700; font-size:12px; color:${statusColor}; display:inline-flex; align-items:center; gap:5px;">
             <span style="font-size:8px;">●</span> ${formatStatus(d.status)}
           </span>
+          ${Number(d.approved_with_balance) === 1 ? `<div title="${escapeHtml((d.balance_override_reason || '') + (d.balance_override_by ? ' — ' + d.balance_override_by : ''))}" style="font-size:9.5px; font-weight:800; color:#f59e0b; margin-top:2px;">⚠️ ${currentLang === 'tr' ? 'BAKİYE AÇIK ONAYLI' : 'BALANCE OPEN'}</div>` : ''}
         </td>
         <td style="text-align:right; white-space:nowrap;">
           ${(window.isHostPc !== false || window.managerPinEnabled) ? `
@@ -6864,6 +6875,7 @@ function selectSaleForDelivery(saleId) {
     return;
   }
   const used = fillDeliveryFormFromSale(s, { remainingOnly: true });
+  syncDeliveryBalanceOverrideUi(s.receipt_no);
   if (used.remaining.length > 0 && used.delivered.length > 0) {
     showToast(
       currentLang === 'tr'
@@ -6920,6 +6932,46 @@ async function openScheduleDeliveryForReceipt(receiptNo) {
   selectSaleForDelivery(sale.id);
 }
 
+function toggleDelivOverrideFields() {
+  const chk = document.getElementById('deliv-override-check');
+  const fields = document.getElementById('deliv-override-fields');
+  if (fields) fields.style.display = (chk && chk.checked) ? 'grid' : 'none';
+}
+
+function syncDeliveryBalanceOverrideUi(receiptNo) {
+  const box = document.getElementById('deliv-balance-override-box');
+  const warn = document.getElementById('deliv-balance-override-warn');
+  const chk = document.getElementById('deliv-override-check');
+  const fields = document.getElementById('deliv-override-fields');
+  const reasonEl = document.getElementById('deliv-override-reason');
+  const pinEl = document.getElementById('deliv-override-pin');
+  if (!box) return;
+  const isEditing = Boolean(document.getElementById('deliv-id')?.value);
+  const rn = String(receiptNo || '').trim().toUpperCase();
+  const sale = (!isEditing && rn)
+    ? (allSales || []).find(s => String(s.receipt_no || '').trim().toUpperCase() === rn && !s.is_cancelled)
+    : null;
+  const rem = sale
+    ? Math.max(0, (parseFloat(sale.total_amount) || 0) - (parseFloat(sale.paid_amount) || 0) - Math.max(0, parseFloat(sale.discount_amount) || 0))
+    : 0;
+  if (sale && rem > 0.01) {
+    const isTr = currentLang === 'tr';
+    const fmt = Math.round(rem).toLocaleString('en-US');
+    if (warn) {
+      warn.textContent = isTr
+        ? `⚠️ Açık bakiye var: ₦ ${fmt} — Normal teslimat engellenir.`
+        : `⚠️ Open balance: ₦ ${fmt} — Standard delivery is blocked.`;
+    }
+    box.style.display = 'block';
+  } else {
+    box.style.display = 'none';
+    if (chk) chk.checked = false;
+    if (fields) fields.style.display = 'none';
+    if (reasonEl) reasonEl.value = '';
+    if (pinEl) pinEl.value = '';
+  }
+}
+
 function resolveDeliverySalesStaff(receiptNo) {
   const hidden = document.getElementById('deliv-sales-staff');
   const fromHidden = hidden ? String(hidden.value || '').trim() : '';
@@ -6949,6 +7001,7 @@ function openNewDeliveryModal() {
   if (resBox) resBox.style.display = 'none';
   ensureSalesLoadedForDeliveryLookup();
   ensureDeliveriesLoadedForLookup();
+  syncDeliveryBalanceOverrideUi('');
   document.getElementById('modal-delivery-title').textContent = currentLang === 'tr' ? 'Yeni Teslimat Planla / Kaydet' : 'Schedule New Delivery';
   document.getElementById('btn-save-delivery').textContent = currentLang === 'tr' ? 'Teslimatı Kaydet' : 'Save Delivery';
   openModal('modal-delivery');
@@ -6994,6 +7047,7 @@ function openEditDeliveryModal(id) {
   document.getElementById('deliv-feedback').value = d.feedback || '';
   const custFb = document.getElementById('deliv-customer-feedback');
   if (custFb) custFb.value = d.customer_feedback || '';
+  syncDeliveryBalanceOverrideUi('');
   document.getElementById('modal-delivery-title').textContent = (currentLang === 'tr' ? 'Teslimat Düzenle: ' : 'Edit Delivery: ') + (d.receipt_no || '');
   document.getElementById('btn-save-delivery').textContent = currentLang === 'tr' ? 'Değişiklikleri Kaydet' : 'Save Changes';
   openModal('modal-delivery');
@@ -7028,6 +7082,22 @@ async function handleSaveDelivery(e) {
       : '',
     status: document.getElementById('deliv-status').value
   };
+  if (!id) {
+    const ovBox = document.getElementById('deliv-balance-override-box');
+    const ovChk = document.getElementById('deliv-override-check');
+    if (ovBox && ovBox.style.display !== 'none' && ovChk && ovChk.checked) {
+      const reason = (document.getElementById('deliv-override-reason')?.value || '').trim();
+      const pin = (document.getElementById('deliv-override-pin')?.value || '').trim();
+      if (!reason) {
+        showToast(currentLang === 'tr' ? 'Lütfen bakiye açık teslimat sebebini yazın.' : 'Please enter a reason for open-balance delivery.', 'error');
+        document.getElementById('deliv-override-reason')?.focus();
+        return;
+      }
+      payload.approved_with_balance = true;
+      payload.balance_override_reason = reason;
+      payload.manager_pin = pin;
+    }
+  }
 
   try {
     const url = id ? `/api/deliveries/${id}` : '/api/deliveries';
@@ -7063,9 +7133,16 @@ function localizeDeliverySaveError(errData) {
     ? Math.round(remaining).toLocaleString('en-US')
     : '';
   if (code === 'UNPAID_BALANCE') {
+    syncDeliveryBalanceOverrideUi(receipt);
     return isTr
-      ? `Müşterinin${fmtRem ? ` ₦ ${fmtRem}` : ''} kalan bakiyesi var! Bakiye tamamen ödenmeden teslimat kaydı oluşturulamaz.`
-      : `Customer still has${fmtRem ? ` ₦ ${fmtRem}` : ''} unpaid balance! Delivery cannot be created until full payment is completed.`;
+      ? `Müşterinin${fmtRem ? ` ₦ ${fmtRem}` : ''} kalan bakiyesi var! Ödeme tamamlanmadan veya yönetici onayı olmadan teslimat oluşturulamaz.`
+      : `Customer still has${fmtRem ? ` ₦ ${fmtRem}` : ''} unpaid balance! Complete payment or use Manager Approval below.`;
+  }
+  if (code === 'OVERRIDE_REASON_REQUIRED') {
+    return isTr ? 'Lütfen bakiye açık teslimat için onay sebebi yazın.' : 'Please enter a reason for open-balance delivery approval.';
+  }
+  if (code === 'INVALID_MANAGER_PIN') {
+    return isTr ? 'Yönetici / Yetkili PIN kodu hatalı veya eksik!' : 'Invalid or missing Manager / Authorized PIN!';
   }
   if (code === 'DUPLICATE_DELIVERY') {
     return isTr
@@ -9179,6 +9256,7 @@ function renderDeliveryBalanceTable() {
       if (mode === 'WITH_BALANCE' && !(r.balance > 0)) return false;
       if (mode === 'OVERDUE' && !(r.day_balance < 0 && !r.is_delivered)) return false;
       if (mode === 'UNDELIVERED' && r.is_delivered) return false;
+      if (mode === 'DELIVERED_OPEN_BALANCE' && !(r.is_delivered && r.balance > 0)) return false;
     }
     if (locFilter && locFilter !== 'ALL') {
       const toks = getRowLocationTokens(r);
@@ -9255,7 +9333,10 @@ function renderDeliveryBalanceTable() {
           <div style="font-weight:800; color:${r.balance > 0 ? 'var(--accent-red)' : 'var(--accent-green)'};">${formatNaira(r.balance)}</div>
           ${r.balance > 0 ? `<button type="button" class="btn-secondary" style="margin-top:2px; padding:1px 6px; font-size:10px; font-weight:700; color:#059669; border-color:rgba(16,185,129,0.4);" onclick="openBalancePaymentModal(${r.id})">💰 ${isTr ? 'Öde' : 'Pay'}</button>` : ''}
         </td>
-        <td style="overflow:hidden;"><span style="font-size:10.5px; font-weight:700; color:${getStatusTextColor(r.status)}; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(r.status)}">${escapeHtml(formatStatus(r.status))}</span></td>
+        <td style="overflow:hidden;">
+          <span style="font-size:10.5px; font-weight:700; color:${getStatusTextColor(r.status)}; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(r.status)}">${escapeHtml(formatStatus(r.status))}</span>
+          ${(r.is_delivered && r.balance > 0) ? `<span style="display:inline-block; margin-top:2px; font-size:9px; font-weight:800; color:#f59e0b; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.4); border-radius:999px; padding:1px 6px; white-space:nowrap;">⚠️ ${isTr ? 'BAKİYE AÇIK' : 'BALANCE OPEN'}</span>` : ''}
+        </td>
         <td style="text-align:center; font-size:11px; white-space:nowrap;">
           <span style="font-weight:600;">${escapeHtml(r.delivery_date)}</span>
           <span style="font-weight:800; color:${dayCol}; margin-left:3px;">(${dayLbl})</span>
@@ -18311,6 +18392,28 @@ async function copySingleReminderReport(kind) {
   if (!_rrActiveContext) return;
   const ctx = _rrActiveContext;
   const isTr = currentLang === 'tr';
+  const btnBoth = document.getElementById('rr-btn-copy-both');
+  const btnClosing = document.getElementById('rr-btn-copy-closing');
+  const btnFu = document.getElementById('rr-btn-copy-followup');
+  [btnBoth, btnClosing, btnFu].forEach(b => { if (b) b.disabled = true; });
+
+  const nameLabel = kind === 'closing'
+    ? (isTr ? 'Gün Sonu Raporu' : 'Daily Report')
+    : (isTr ? 'Günlük Müşteri Takip' : 'Daily Follow-up');
+  let curPct = 16;
+  setRrProgress(curPct, isTr ? `${nameLabel} hazırlanıyor...` : `Preparing ${nameLabel}...`);
+  const creepTimer = setInterval(() => {
+    if (curPct < 88) {
+      curPct += Math.max(3, Math.round((90 - curPct) * 0.16));
+      setRrProgress(
+        curPct,
+        curPct < 60
+          ? (isTr ? `${nameLabel} PDF oluşturuluyor...` : `Generating ${nameLabel} PDF...`)
+          : (isTr ? 'Panoya kopyalanıyor...' : 'Copying to clipboard...')
+      );
+    }
+  }, 220);
+
   try {
     const endpoint = kind === 'closing' ? '/api/daily-report/copy-pdf' : '/api/customer-followups/copy-pdf';
     const body = kind === 'closing'
@@ -18319,13 +18422,19 @@ async function copySingleReminderReport(kind) {
     const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const d = await res.json();
     if (!res.ok || !d.success) throw new Error(d.error || 'Copy error');
+    clearInterval(creepTimer);
     if (d.copiedToClipboard) {
-      showToast(isTr ? `✅ ${d.fileName} kopyalandı — WhatsApp'ta Ctrl+V` : `✅ ${d.fileName} copied — Ctrl+V in WhatsApp`, 'success');
+      setRrProgress(100, isTr ? `✅ ${nameLabel} kopyalandı! WhatsApp'ta Ctrl+V yapın.` : `✅ ${nameLabel} copied! Press Ctrl+V in WhatsApp.`, true);
     } else if (d.downloadUrl) {
+      setRrProgress(100, isTr ? `📄 ${nameLabel} PDF indirildi.` : `📄 ${nameLabel} PDF downloaded.`, true);
       window.open(d.downloadUrl, '_blank');
     }
   } catch (err) {
+    clearInterval(creepTimer);
+    setRrProgress(null, '');
     showToast(err.message, 'error');
+  } finally {
+    [btnBoth, btnClosing, btnFu].forEach(b => { if (b) b.disabled = false; });
   }
 }
 

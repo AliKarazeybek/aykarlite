@@ -291,7 +291,7 @@
           <span class="indicator-dot"></span>
         </div>
         <div class="version-meta">
-          <span class="version-tag" style="color: #1e293b;">AykarLite v1.5.49</span>
+          <span class="version-tag" style="color: #1e293b;">AykarLite v1.5.50</span>
           <a href="https://aykarprime.com" target="_blank" rel="noopener noreferrer" style="font-size: 9.5px; font-weight: 700; color: #4f46e5; text-decoration: none; display: inline-flex; align-items: center; gap: 2px; margin-top: 1px;">Powered by Aykarprime ↗</a>
         </div>
       </div>
@@ -1797,6 +1797,7 @@
                 <option value="WITH_BALANCE" data-i18n="opt_sales_with_balance">💰 Bakiyesi Olanlar</option>
                 <option value="OVERDUE" data-i18n="db_opt_overdue">⚠️ Teslimatı Gecikenler</option>
                 <option value="UNDELIVERED" data-i18n="db_opt_undelivered">🚚 Teslim Edilmemişler</option>
+                <option value="DELIVERED_OPEN_BALANCE" data-i18n="db_opt_deliv_open_bal">⚠️ Teslim Edildi (Bakiye Açık)</option>
                 <option value="CANCELLED" data-i18n="db_opt_cancelled">🚫 İptal Edilenler</option>
               </select>
               <select id="db-filter-location" class="filter-select" onchange="renderDeliveryBalanceTable()" title="Depo / Lokasyon Filtresi">
@@ -2893,7 +2894,7 @@
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_deliv_receipt">Makbuz No *</label>
-              <input type="text" id="deliv-receipt" class="form-input" placeholder="Örn: INV-0001" data-i18n-placeholder="ph_deliv_receipt" autocomplete="off" oninput="searchSalesForDelivery(this.value)" required>
+              <input type="text" id="deliv-receipt" class="form-input" placeholder="Örn: INV-0001" data-i18n-placeholder="ph_deliv_receipt" autocomplete="off" oninput="searchSalesForDelivery(this.value); syncDeliveryBalanceOverrideUi(this.value)" required>
             </div>
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_deliv_date">Teslim Tarihi *</label>
@@ -2972,6 +2973,25 @@
             <div class="form-group">
               <label class="form-label" data-i18n="lbl_deliv_customer_feedback">Müşteri Geri Bildirimi</label>
               <input type="text" id="deliv-customer-feedback" class="form-input" placeholder="Örn: Müşteri memnun, teşekkür etti." data-i18n-placeholder="deliv_customer_feedback_ph">
+            </div>
+          </div>
+
+          <!-- Manager-Approved Open Balance Override Checkpoint -->
+          <div id="deliv-balance-override-box" style="display: none; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45);">
+            <div id="deliv-balance-override-warn" style="font-size: 11.5px; font-weight: 800; color: #f59e0b; margin-bottom: 6px;"></div>
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; color: var(--text-main); cursor: pointer;">
+              <input type="checkbox" id="deliv-override-check" onchange="toggleDelivOverrideFields()" style="width: 15px; height: 15px;">
+              <span data-i18n="deliv_override_lbl">Yönetici onayıyla bakiye açıkken teslim et</span>
+            </label>
+            <div id="deliv-override-fields" style="display: none; margin-top: 8px; grid-template-columns: 1.4fr 1fr; gap: 8px;">
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label" for="deliv-override-reason" data-i18n="deliv_override_reason_lbl">Onay Sebebi *</label>
+                <input type="text" id="deliv-override-reason" class="form-input" placeholder="Örn: Güvenilir müşteri / Taksitli" data-i18n-placeholder="deliv_override_reason_ph">
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label" for="deliv-override-pin" data-i18n="deliv_override_pin_lbl">Yetkili / Yönetici PIN *</label>
+                <input type="password" inputmode="numeric" id="deliv-override-pin" class="form-input" placeholder="PIN" autocomplete="new-password">
+              </div>
             </div>
           </div>
         </div>

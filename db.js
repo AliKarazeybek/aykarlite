@@ -504,6 +504,15 @@ function initDatabase() {
   if (!delivCols.includes('customer_feedback')) {
     try { db.exec("ALTER TABLE deliveries ADD COLUMN customer_feedback TEXT DEFAULT ''"); } catch (e) {}
   }
+  if (!delivCols.includes('approved_with_balance')) {
+    try { db.exec('ALTER TABLE deliveries ADD COLUMN approved_with_balance INTEGER DEFAULT 0'); } catch (e) {}
+  }
+  if (!delivCols.includes('balance_override_reason')) {
+    try { db.exec("ALTER TABLE deliveries ADD COLUMN balance_override_reason TEXT DEFAULT ''"); } catch (e) {}
+  }
+  if (!delivCols.includes('balance_override_by')) {
+    try { db.exec("ALTER TABLE deliveries ADD COLUMN balance_override_by TEXT DEFAULT ''"); } catch (e) {}
+  }
 
   // Replace placeholder "Store Staff" with the real seller from the linked sale
   try {
