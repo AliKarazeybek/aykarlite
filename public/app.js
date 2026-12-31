@@ -18793,11 +18793,14 @@ function buildSaleWhatsAppText(sale, tag = '') {
       const name = String(it.name || it.item_name || '').trim();
       if (!name) return;
       const qty = Math.max(1, parseInt(it.qty, 10) || 1);
-      itemLines.push(qty > 1 ? `${qty}x ${name}` : name);
+      const unitPrice = Math.max(0, parseFloat(it.unit_price) || 0);
+      const lineTotal = Math.round(qty * unitPrice);
+      const base = qty > 1 ? `${qty}x ${name}` : name;
+      itemLines.push(lineTotal > 0 ? `${base} — ${formatWaMoney(lineTotal)}` : base);
     });
   } else if (sale.items) {
     String(sale.items).split(/[\n]+|(?:\s*,\s*(?=[A-Z0-9]))/).forEach(part => {
-      const t = part.replace(/\s*\([^)]*₦[^)]*\)\s*/g, '').replace(/\s*\[[^\]]*\]\s*/g, '').trim();
+      const t = part.replace(/\s*\[[^\]]*\]\s*/g, '').trim();
       if (t) itemLines.push(t);
     });
   }
