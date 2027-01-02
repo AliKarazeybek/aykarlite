@@ -504,11 +504,9 @@ async function generateExcelXlsx(report, lang = 'en') {
   r25d.alignment = { horizontal: 'right', vertical: 'middle' };
 
   const r25e = worksheet.getCell(`E${totalRowNum}`);
-  r25e.value = Number(report.bankTotal || 0);
-  r25e.numFmt = '#,##0.00';
-  r25e.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF16A34A' } };
+  r25e.value = '';
   r25e.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
-  r25e.alignment = { horizontal: 'right', vertical: 'middle' };
+  r25e.alignment = { horizontal: 'center', vertical: 'middle' };
 
   const r25f = worksheet.getCell(`F${totalRowNum}`);
   r25f.value = isEn ? 'TOTAL' : 'TOPLAM';
@@ -940,7 +938,7 @@ ${autoPrint ? `<script>
         <td colspan="2" style="text-align:center;">${isEn ? 'TOTAL' : 'TOPLAM'}</td>
         <td style="text-align:right; color:#16a34a;">${formatMoney(report.totalCollections)}</td>
         <td style="text-align:right;">${formatMoney(report.cashTotal)}</td>
-        <td style="text-align:right; color:#16a34a;">${formatMoney(report.bankTotal)}</td>
+        <td style="text-align:center;">&nbsp;</td>
         <td style="text-align:center;">${isEn ? 'TOTAL' : 'TOPLAM'}</td>
         <td style="text-align:right; color:#dc2626;">${formatMoney(report.totalExpenses)}</td>
       </tr>

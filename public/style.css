@@ -1564,19 +1564,70 @@ body {
 }
 
 .form-input, .form-textarea, .form-select {
-  background-color: var(--bg-input);
-  border: 1px solid var(--border-color);
+  background-color: transparent;
+  border: none;
+  border-bottom: 1.5px solid var(--border-color);
   color: var(--text-main);
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 6px 2px;
+  border-radius: 0;
   font-size: 12.5px;
   outline: none;
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
+  transition: border-color 0.16s ease;
+}
+
+.form-input, .form-textarea {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[list].form-input {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: transparent !important;
+}
+
+body.dark-theme,
+body.dark-theme .form-input,
+body.dark-theme .form-textarea,
+body.dark-theme .form-select,
+body.dark-theme .filter-select,
+body.dark-theme select {
+  color-scheme: dark;
+}
+
+.form-input:-webkit-autofill,
+.form-input:-webkit-autofill:hover,
+.form-input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text-main);
+  transition: background-color 9999s ease-in-out 0s;
+}
+
+.form-select option,
+.filter-select option,
+select option {
+  background-color: var(--bg-card);
+  color: var(--text-main);
 }
 
 .form-input:focus, .form-textarea:focus, .form-select:focus {
+  border-bottom-color: var(--accent-gold);
+}
+
+/* Keep top table filter/date inputs boxy alongside filter-select & action buttons */
+.table-toolbar .form-input,
+.expenses-toolbar .form-input,
+.date-filter-box .form-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-color);
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+.table-toolbar .form-input:focus,
+.expenses-toolbar .form-input:focus,
+.date-filter-box .form-input:focus {
   border-color: var(--accent-gold);
 }
 
@@ -2791,7 +2842,7 @@ body {
   display: flex;
   align-items: center;
   padding: 0 140px 0 14px;
-  background: linear-gradient(90deg, #0f172a 0%, #1e293b 55%, #1e293b 100%);
+  background: #0b1120;
   border-bottom: none;
   color: #f8fafc;
   -webkit-app-region: drag;
@@ -3268,21 +3319,6 @@ body.dark-theme .remote-pc-popover {
   }
 }
 
-#newyear-snow {
-  position: fixed;
-  inset: 0;
-  z-index: 90000;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 1.2s ease;
-}
-
-#newyear-snow.is-on {
-  opacity: 1;
-}
-
 #boot-intro {
   position: fixed;
   inset: 0;
@@ -3411,63 +3447,6 @@ body.dark-theme .remote-pc-popover {
 @keyframes bootFall {
   0% { opacity: 1; transform: none; }
   100% { opacity: 0; transform: translate(var(--fx), 78vh) rotate(var(--fr)); }
-}
-
-/* ============================================================
-   NEW YEAR 2027 THEME (Toggleable)
-   ============================================================ */
-.festive-only { display: none; }
-body.festive-christmas .festive-only { display: inline-flex; }
-
-.festive-header-banner {
-  align-items: center;
-  gap: 5px;
-  margin-left: 10px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 800;
-  letter-spacing: 0.2px;
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.16), rgba(245, 158, 11, 0.18));
-  border: 1px solid rgba(251, 191, 36, 0.45);
-  color: #fbbf24;
-  white-space: nowrap;
-}
-body:not(.dark-theme) .festive-header-banner {
-  background: linear-gradient(135deg, rgba(37, 99, 235, 0.1), rgba(245, 158, 11, 0.14));
-  border-color: rgba(217, 119, 6, 0.4);
-  color: #b45309;
-}
-
-.festive-snowflakes {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  z-index: 40;
-}
-body.festive-christmas .festive-snowflakes {
-  display: block;
-}
-.f-flake {
-  position: absolute;
-  top: -28px;
-  color: rgba(226, 232, 240, 0.72);
-  text-shadow: 0 0 6px rgba(186, 230, 253, 0.65);
-  user-select: none;
-  animation-name: festiveSnowFall;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-}
-body:not(.dark-theme) .f-flake {
-  color: rgba(56, 189, 248, 0.55);
-  text-shadow: none;
-}
-@keyframes festiveSnowFall {
-  0% { transform: translateY(0) translateX(0) rotate(0deg); opacity: 0; }
-  10% { opacity: 0.85; }
-  90% { opacity: 0.75; }
-  100% { transform: translateY(105vh) translateX(28px) rotate(360deg); opacity: 0; }
 }
 
 /* =========================================================================

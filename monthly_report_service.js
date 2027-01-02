@@ -835,10 +835,29 @@ async function generateMonthlyReportWorkbook(db, monthKey, lang = 'en', startDat
     : ['CUSTOMER NAME', 'PHONE', 'PURCHASE DATE', 'RECEIPT NUMBER', 'ITEM', 'COMPLAINT', 'STATUS', 'DESCRIPTION', 'RESOLUTION NOTE', 'RESOLVED DATE']
   ).forEach((h, i) => { ch.getCell(i + 1).value = h; });
   styleHeaderRow(ch);
+  const translateComplaintStatus = (raw) => {
+    const u = String(raw || '').trim().toUpperCase();
+    if (u.includes('RESOLVED') || u.includes('ÇÖZÜLDÜ') || u.includes('TAMİR') || u.includes('REPAIRED') || u.includes('DONE') || u.includes('KAPANDI') || u.includes('CLOSED')) {
+      return isTr ? 'ÇÖZÜLDÜ' : 'RESOLVED';
+    }
+    if (!u || u === 'PENDING' || u === 'BEKLEMEDE' || u === 'BEKLİYOR' || u === 'İNCELENİYOR') {
+      return isTr ? 'BEKLEMEDE' : 'PENDING';
+    }
+    return String(raw || '').trim();
+  };
+  const translateComplaintDesc = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (!isTr && s === 'Servis kaydı inceleniyor') return 'Service record under review';
+    if (isTr && s === 'Service record under review') return 'Servis kaydı inceleniyor';
+    return s;
+  };
   comps.forEach((c, idx) => {
+    const dispStatus = translateComplaintStatus(c.status);
+    const dispDesc = translateComplaintDesc(c.description);
     const r = wsComp.addRow([
       c.customer_name || '', c.phone || '', c.purchase_date || '', c.receipt_no || '', c.item_name || '',
-      c.complaint || '', c.status || '', c.description || '', c.resolution_note || '', c.resolved_date || ''
+      c.complaint || '', dispStatus, dispDesc, c.resolution_note || '', c.resolved_date || ''
     ]);
     styleDataRow(r, idx, { 2: 'center', 3: 'center', 4: 'center', 7: 'center', 10: 'center' });
     const st = String(c.status || '').toUpperCase();

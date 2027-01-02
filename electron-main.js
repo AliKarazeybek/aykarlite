@@ -419,7 +419,7 @@ function createWindow() {
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {
-      color: '#1e293b',
+      color: '#0b1120',
       symbolColor: '#f8fafc',
       height: 34
     },

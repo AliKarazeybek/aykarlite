@@ -680,11 +680,6 @@ const translations = {
     settings_theme_desc: "Açık ve koyu tema arasında geçiş yapın.",
     theme_light_btn: "☀️ Gündüz (Açık)",
     theme_dark_btn: "🌙 Gece (Koyu)",
-    settings_festive_title: "✨ Yılbaşı Teması",
-    settings_festive_desc: "Kar efekti ve Yeni Yıl 2027 üst şeridini açıp kapatın.",
-    festive_on_btn: "✨ Açık",
-    festive_off_btn: "Kapalı",
-    festive_banner: "✨ Mutlu Yıllar 2027 ❄️",
     settings_store_title: "Mağaza & Şube Kimliği",
     settings_store_desc: "Sol üstteki logo, pencere başlığı ve Windows görev çubuğu simgesi mağazanızın baş harfine göre anında güncellenir.",
     btn_save_store_settings: "💾 Mağaza Adını Kaydet",
@@ -1585,11 +1580,6 @@ const translations = {
     settings_theme_desc: "Switch between light and dark visual themes.",
     theme_light_btn: "☀️ Light Mode",
     theme_dark_btn: "🌙 Dark Mode",
-    settings_festive_title: "✨ New Year Theme",
-    settings_festive_desc: "Toggle snowfall effect and Happy New Year 2027 header.",
-    festive_on_btn: "✨ On",
-    festive_off_btn: "Off",
-    festive_banner: "✨ Happy New Year 2027 ❄️",
     settings_store_title: "Store & Branch Identity",
     settings_store_desc: "Top-left logo, window title and taskbar icon update live according to store initials.",
     btn_save_store_settings: "💾 Save Store Settings",
@@ -1865,8 +1855,6 @@ async function loadStoreSettingsFromDB() {
       if ((data.app_theme === 'light' || data.app_theme === 'dark') && data.app_theme !== currentTheme) {
         applyTheme(data.app_theme);
       }
-      const festiveSaved = data.app_festive || localStorage.getItem('aykar_festive') || 'on';
-      applyFestiveTheme(festiveSaved !== 'off');
       applyStoreSettings();
     }
   } catch (e) {
@@ -2442,7 +2430,6 @@ function applyLanguage(lang) {
       ? (isBackToSales ? '← Satışlara Dön' : '← Geri Dön')
       : (isBackToSales ? '← Back to Sales' : '← Back');
   }
-  if (typeof updateChristmasHolidayBanner === 'function') updateChristmasHolidayBanner();
 }
 
 function setAppLanguage(lang) {
@@ -2483,106 +2470,6 @@ function setAppTheme(theme) {
   }).catch(() => {});
   showToast(currentLang === 'en' ? (theme === 'dark' ? 'Dark Mode Enabled 🌙' : 'Light Mode Enabled ☀️') : (theme === 'dark' ? 'Gece Modu Aktif 🌙' : 'Gündüz Modu Aktif ☀️'), 'info');
 }
-
-function updateChristmasHolidayBanner() {
-  try {
-    const topBadge = document.querySelector('.festive-header-banner');
-    const isTr = currentLang === 'tr';
-    if (topBadge) {
-      topBadge.textContent = isTr ? '✨ Mutlu Yıllar 2027 ❄️' : '✨ Happy New Year 2027 ❄️';
-    }
-  } catch (_) {}
-}
-
-function updateNewYearCountdown() {
-  try {
-    const pill = document.getElementById('new-year-countdown-pill');
-    if (!pill) return;
-    if (!document.body.classList.contains('festive-christmas')) {
-      pill.style.display = 'none';
-      return;
-    }
-    const now = new Date();
-    const target = new Date(2027, 0, 1, 0, 0, 0, 0);
-    const endCelebrate = new Date(2027, 0, 5, 0, 0, 0, 0);
-    const isTr = currentLang === 'tr';
-
-    if (now >= endCelebrate) {
-      pill.style.display = 'none';
-      return;
-    }
-    pill.style.display = '';
-
-    const diffMs = target.getTime() - now.getTime();
-    if (diffMs <= 0) {
-      pill.textContent = isTr ? '🎉 Hoş Geldin 2027! ✨' : '🎉 Welcome 2027! ✨';
-      pill.style.background = 'rgba(251, 191, 36, 0.18)';
-      pill.style.borderColor = 'rgba(251, 191, 36, 0.55)';
-      pill.style.color = '#fbbf24';
-      return;
-    }
-
-    const totalSec = Math.floor(diffMs / 1000);
-    const days = Math.floor(totalSec / 86400);
-    const hours = Math.floor((totalSec % 86400) / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    const p = (n) => String(n).padStart(2, '0');
-    const timeStr = days > 0
-      ? `${days}${isTr ? 'g' : 'd'} ${p(hours)}:${p(mins)}:${p(secs)}`
-      : `${p(hours)}:${p(mins)}:${p(secs)}`;
-    pill.textContent = `⏳ ${timeStr}`;
-
-    if (days === 0 && hours === 0) {
-      pill.style.background = 'rgba(251, 191, 36, 0.18)';
-      pill.style.borderColor = 'rgba(251, 191, 36, 0.55)';
-      pill.style.color = '#fbbf24';
-    } else {
-      pill.style.background = 'rgba(56, 189, 248, 0.14)';
-      pill.style.borderColor = 'rgba(56, 189, 248, 0.4)';
-      pill.style.color = '#38bdf8';
-    }
-  } catch (_) {}
-}
-
-function applyFestiveTheme(enabled) {
-  const isOn = Boolean(enabled);
-  document.body.classList.toggle('festive-christmas', isOn);
-  try { localStorage.setItem('aykar_festive', isOn ? 'on' : 'off'); } catch (_) {}
-  const onBtn = document.getElementById('set-festive-on');
-  const offBtn = document.getElementById('set-festive-off');
-  if (onBtn) onBtn.className = isOn ? 'btn-primary' : 'btn-secondary';
-  if (offBtn) offBtn.className = isOn ? 'btn-secondary' : 'btn-primary';
-  updateChristmasHolidayBanner();
-  updateNewYearCountdown();
-}
-
-function setAppFestive(enabled) {
-  const isOn = Boolean(enabled);
-  applyFestiveTheme(isOn);
-  fetch('/api/preferences', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ app_festive: isOn ? 'on' : 'off' })
-  }).catch(() => {});
-  showToast(
-    currentLang === 'en'
-      ? (isOn ? 'New Year theme enabled ✨' : 'New Year theme hidden')
-      : (isOn ? 'Yılbaşı teması açıldı ✨' : 'Yılbaşı teması kapatıldı'),
-    'info'
-  );
-}
-
-(function initFestiveFromStorage() {
-  try {
-    const saved = localStorage.getItem('aykar_festive');
-    applyFestiveTheme(saved !== 'off');
-  } catch (_) {
-    applyFestiveTheme(true);
-  }
-  setInterval(updateChristmasHolidayBanner, 60000);
-  setInterval(updateNewYearCountdown, 1000);
-})();
 
 function updatePageTitle() {
   const titles = {
@@ -5727,9 +5614,9 @@ async function loadSales() {
           : `<div style="font-weight:800; font-size:11.5px; color:var(--accent-green);" title="${escapeHtml(deliveredTitle)}">✓ ${deliveredLabel}</div>`;
       } else {
         const displaySt = sourceText || formatStatus(s.status);
-        statusCellHtml = `<span style="font-weight:700; font-size:11.5px; color:${statusColor}; display:inline-flex; align-items:center; gap:5px;">
-            <span style="display:inline-block; width:6.5px; height:6.5px; border-radius:50%; background-color:${statusColor};"></span>
-            ${escapeHtml(displaySt)}
+        statusCellHtml = `<span style="font-weight:700; font-size:11.5px; color:${statusColor}; display:inline-flex; align-items:flex-start; gap:5px; line-height:1.3;">
+            <span style="display:inline-block; width:6.5px; height:6.5px; border-radius:50%; background-color:${statusColor}; flex-shrink:0; margin-top:4px;"></span>
+            <span>${escapeHtml(displaySt)}</span>
           </span>`;
       }
 
@@ -5771,7 +5658,7 @@ async function loadSales() {
           <div>${formatNaira(s.balance)}</div>
           ${s.balance > 0 ? `<button type="button" class="btn-secondary" style="margin-top:3px; padding:2px 7px; font-size:10px; font-weight:700; color:#059669; border-color:rgba(16,185,129,0.4); background:rgba(16,185,129,0.08);" onclick="openBalancePaymentModal(${s.id})">${currentLang === 'tr' ? '💰 Ödeme Al' : '💰 Pay'}</button>` : ''}
         </td>
-        <td style="white-space:nowrap;">
+        <td style="min-width:110px; max-width:170px; white-space:normal; word-break:break-word;">
           ${statusCellHtml}
         </td>
       `;
@@ -10104,6 +9991,28 @@ function renderManagerPinStatusUi() {
   if (clearBtn) clearBtn.style.display = enabled ? 'inline-flex' : 'none';
 }
 
+async function triggerRefreshButton(btn, loaderFn) {
+  if (!btn || btn.dataset.refreshing === '1') return;
+  btn.dataset.refreshing = '1';
+  const prevHtml = btn.innerHTML;
+  const prevDisabled = btn.disabled;
+  btn.disabled = true;
+  btn.innerHTML = currentLang === 'tr' ? '⏳ Yenileniyor...' : '⏳ Refreshing...';
+  const started = Date.now();
+  try {
+    await loaderFn();
+    const elapsed = Date.now() - started;
+    if (elapsed < 260) await new Promise(r => setTimeout(r, 260 - elapsed));
+    showToast(currentLang === 'tr' ? '🔄 Liste güncellendi.' : '🔄 List refreshed.', 'success', { toastOnly: true });
+  } catch (err) {
+    showToast((currentLang === 'tr' ? 'Yenileme hatası: ' : 'Refresh failed: ') + (err?.message || 'Error'), 'error', { toastOnly: true });
+  } finally {
+    btn.innerHTML = prevHtml;
+    btn.disabled = prevDisabled;
+    delete btn.dataset.refreshing;
+  }
+}
+
 async function loadAuditLogs() {
   const card = document.getElementById('settings-audit-card');
   if (card) card.style.display = window.isHostPc === false ? 'none' : '';
@@ -10116,8 +10025,8 @@ async function loadAuditLogs() {
     const params = new URLSearchParams();
     if (action) params.set('action', action);
     if (q) params.set('q', q);
-    const res = await fetch('/api/audit-logs?' + params.toString());
-    if (!res.ok) return;
+    const res = await fetch('/api/audit-logs?' + params.toString(), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     const fp = document.getElementById('audit-log-filepath');
     if (fp && data.logFile) fp.textContent = data.logFile;
@@ -15593,7 +15502,6 @@ async function startBootIntro() {
   const removeAt = paintBootIntro(brand.name, brand.sub);
   window.setTimeout(() => {
     root.remove();
-    startNewYearSnow();
     maybeShowOneTimeMondayGreeting();
   }, removeAt);
 }
@@ -15618,195 +15526,6 @@ function maybeShowOneTimeMondayGreeting() {
       });
     }
   } catch (_) {}
-}
-
-function newYearSnowSeason() {
-  const month = new Date().getMonth();
-  return month === 11 || month === 0;
-}
-
-function buildSnowflakeSprites() {
-  // Bake crystals once — per-frame path+shadowBlur was causing stutter
-  const make = (arms, cool) => {
-    const size = 64;
-    const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    const g = c.getContext('2d');
-    const cx = size / 2;
-    const cy = size / 2;
-    const r = 22;
-    g.translate(cx, cy);
-    g.strokeStyle = cool ? 'rgba(210, 228, 255, 0.95)' : 'rgba(255, 255, 255, 0.95)';
-    g.fillStyle = cool ? 'rgba(210, 228, 255, 0.95)' : 'rgba(255, 255, 255, 0.95)';
-    g.lineWidth = 2.1;
-    g.lineCap = 'round';
-    for (let i = 0; i < arms; i++) {
-      const ang = (Math.PI * 2 * i) / arms;
-      g.save();
-      g.rotate(ang);
-      g.beginPath();
-      g.moveTo(0, 0);
-      g.lineTo(0, -r);
-      g.stroke();
-      const b1 = r * 0.42;
-      const b2 = r * 0.68;
-      const spread = r * 0.28;
-      g.beginPath();
-      g.moveTo(0, -b1);
-      g.lineTo(-spread, -b1 - spread * 0.55);
-      g.moveTo(0, -b1);
-      g.lineTo(spread, -b1 - spread * 0.55);
-      g.moveTo(0, -b2);
-      g.lineTo(-spread * 0.7, -b2 - spread * 0.4);
-      g.moveTo(0, -b2);
-      g.lineTo(spread * 0.7, -b2 - spread * 0.4);
-      g.stroke();
-      g.restore();
-    }
-    g.beginPath();
-    g.arc(0, 0, 3.2, 0, Math.PI * 2);
-    g.fill();
-    return c;
-  };
-  const soft = document.createElement('canvas');
-  soft.width = 24;
-  soft.height = 24;
-  const sg = soft.getContext('2d');
-  const grd = sg.createRadialGradient(12, 12, 1, 12, 12, 10);
-  grd.addColorStop(0, 'rgba(255,255,255,0.95)');
-  grd.addColorStop(0.45, 'rgba(230,240,255,0.55)');
-  grd.addColorStop(1, 'rgba(230,240,255,0)');
-  sg.fillStyle = grd;
-  sg.beginPath();
-  sg.arc(12, 12, 10, 0, Math.PI * 2);
-  sg.fill();
-  return {
-    soft,
-    crystals: [make(6, false), make(6, true), make(8, false), make(8, true)]
-  };
-}
-
-function startNewYearSnow() {
-  if (!newYearSnowSeason() || document.getElementById('newyear-snow')) return;
-  const canvas = document.createElement('canvas');
-  canvas.id = 'newyear-snow';
-  document.body.appendChild(canvas);
-  const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
-  const sprites = buildSnowflakeSprites();
-  const flakes = [];
-  let dpr = 1;
-  let viewW = window.innerWidth;
-  let viewH = window.innerHeight;
-
-  const cores = navigator.hardwareConcurrency || 4;
-  const memGB = navigator.deviceMemory || 4;
-  const lowEnd = cores <= 4 || memGB <= 8;
-  const targetFps = lowEnd ? 18 : 24;
-  const frameBudget = 1 / targetFps;
-
-  const resize = () => {
-    dpr = lowEnd ? 1 : Math.min(1.25, window.devicePixelRatio || 1);
-    viewW = window.innerWidth;
-    viewH = window.innerHeight;
-    canvas.width = Math.floor(viewW * dpr);
-    canvas.height = Math.floor(viewH * dpr);
-    canvas.style.width = `${viewW}px`;
-    canvas.style.height = `${viewH}px`;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  };
-  resize();
-  window.addEventListener('resize', resize);
-
-  const resetFlake = (flake, anywhere) => {
-    const depth = Math.random();
-    const near = depth > 0.7;
-    const mid = depth > 0.35 && !near;
-    flake.x = Math.random() * viewW;
-    flake.y = anywhere ? Math.random() * viewH : -14 - Math.random() * 50;
-    // Slightly larger / brighter so flakes stay obvious without piles
-    flake.r = near ? (4 + Math.random() * 2.8) : mid ? (2.4 + Math.random() * 1.6) : (1.4 + Math.random() * 1.1);
-    flake.vy = near ? (40 + Math.random() * 34) : mid ? (24 + Math.random() * 24) : (14 + Math.random() * 16);
-    flake.vx = ((Math.random() * 14 + 5) * (Math.random() < 0.5 ? -1 : 1));
-    flake.wobble = Math.random() * Math.PI * 2;
-    flake.wobbleSpeed = 0.9 + Math.random() * 1.2;
-    flake.rot = Math.random() * Math.PI * 2;
-    flake.spin = (Math.random() * 0.45 + 0.12) * (Math.random() < 0.5 ? -1 : 1);
-    flake.a = near ? (0.82 + Math.random() * 0.18) : mid ? (0.55 + Math.random() * 0.28) : (0.32 + Math.random() * 0.28);
-    flake.crystal = near && Math.random() < 0.4;
-    flake.sprite = flake.crystal
-      ? sprites.crystals[(Math.random() * sprites.crystals.length) | 0]
-      : sprites.soft;
-    flake.depth = depth;
-    return flake;
-  };
-
-  const count = lowEnd
-    ? Math.max(24, Math.min(36, Math.round(viewW / 40)))
-    : Math.max(30, Math.min(48, Math.round(viewW / 32)));
-  for (let i = 0; i < count; i++) flakes.push(resetFlake({}, true));
-
-  let running = true;
-  let lastTs = 0;
-  let paintAcc = 0;
-
-  const draw = (ts) => {
-    if (!running) return;
-    requestAnimationFrame(draw);
-    if (document.querySelector('.modal-overlay.active')) return;
-    if (!lastTs) lastTs = ts;
-    const dt = Math.min(0.05, (ts - lastTs) / 1000);
-    lastTs = ts;
-    paintAcc += dt;
-
-    for (let i = 0; i < flakes.length; i++) {
-      const flake = flakes[i];
-      flake.wobble += flake.wobbleSpeed * dt;
-      if (flake.crystal) flake.rot += flake.spin * dt;
-      flake.y += flake.vy * dt;
-      flake.x += (flake.vx + Math.sin(flake.wobble) * (8 + flake.depth * 12)) * dt;
-      if (flake.y > viewH + 20 || flake.x < -40 || flake.x > viewW + 40) {
-        resetFlake(flake, false);
-      }
-    }
-
-    if (paintAcc < frameBudget) return;
-    paintAcc = 0;
-
-    ctx.clearRect(0, 0, viewW, viewH);
-    for (let i = 0; i < flakes.length; i++) {
-      const flake = flakes[i];
-      const size = flake.crystal ? flake.r * 2.3 : flake.r * 2.15;
-      const half = size * 0.5;
-      ctx.globalAlpha = flake.a;
-      if (flake.crystal) {
-        ctx.save();
-        ctx.translate(flake.x, flake.y);
-        ctx.rotate(flake.rot);
-        ctx.drawImage(flake.sprite, -half, -half, size, size);
-        ctx.restore();
-      } else {
-        ctx.drawImage(flake.sprite, flake.x - half, flake.y - half, size, size);
-      }
-    }
-    ctx.globalAlpha = 1;
-  };
-  requestAnimationFrame(draw);
-
-  const burst = () => {
-    if (!newYearSnowSeason()) {
-      running = false;
-      window.removeEventListener('resize', resize);
-      canvas.remove();
-      return;
-    }
-    canvas.classList.add('is-on');
-    window.setTimeout(() => {
-      canvas.classList.remove('is-on');
-      window.setTimeout(burst, 300000);
-    }, 300000);
-  };
-  burst();
 }
 
 window.addEventListener('DOMContentLoaded', () => {
@@ -16058,7 +15777,7 @@ async function loadReservations() {
     if (stVal && stVal !== 'ALL') params.set('status', stVal);
     if (sentVal && sentVal !== 'ALL') params.set('sent', sentVal);
 
-    const resp = await fetch('/api/reservations' + (params.toString() ? `?${params.toString()}` : ''));
+    const resp = await fetch('/api/reservations' + (params.toString() ? `?${params.toString()}` : ''), { cache: 'no-store' });
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || `HTTP ${resp.status}`);
     const rows = await resp.json();
     cachedReservations = Array.isArray(rows) ? rows : [];
@@ -16409,7 +16128,7 @@ async function loadProductionForms() {
     const params = new URLSearchParams();
     if (q) params.set('q', q);
     if (sentVal && sentVal !== 'ALL') params.set('sent', sentVal);
-    const resp = await fetch('/api/production-forms' + (params.toString() ? `?${params.toString()}` : ''));
+    const resp = await fetch('/api/production-forms' + (params.toString() ? `?${params.toString()}` : ''), { cache: 'no-store' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const rows = await resp.json();
 
@@ -16739,7 +16458,7 @@ async function loadItemRequests() {
         params.set('endDate', document.getElementById('req-end-date')?.value || '');
       }
     }
-    const resp = await fetch('/api/item-requests' + (params.toString() ? `?${params.toString()}` : ''));
+    const resp = await fetch('/api/item-requests' + (params.toString() ? `?${params.toString()}` : ''), { cache: 'no-store' });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const rows = await resp.json();
 

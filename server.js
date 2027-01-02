@@ -3982,13 +3982,46 @@ function refreshWhatsAppDesktopCacheAsync() {
 }
 refreshWhatsAppDesktopCacheAsync();
 
+const FOCUS_WA_PS_SCRIPT = [
+  "$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like '*WhatsApp*' } | Select-Object -First 1;",
+  "if ($p) {",
+  "  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WaWin { [DllImport(\"user32.dll\")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd); }';",
+  "  [WaWin]::ShowWindowAsync($p.MainWindowHandle, 9) | Out-Null;",
+  "  [WaWin]::SetForegroundWindow($p.MainWindowHandle) | Out-Null;",
+  "  'FOCUSED'",
+  "} else { 'NOT_FOUND' }"
+].join(' ');
+const FOCUS_WA_PS_B64 = Buffer.from(FOCUS_WA_PS_SCRIPT, 'utf16le').toString('base64');
+
 app.post('/api/system/open-whatsapp', (req, res) => {
   try {
     const targetUrl = _waDesktopInstalledCache ? 'whatsapp://' : 'https://web.whatsapp.com/';
     if (process.platform === 'win32' && isLocalClientReq(req)) {
-      const child = spawn('cmd.exe', ['/c', 'start', '', targetUrl], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.unref();
-      return res.json({ ok: true, target: _waDesktopInstalledCache ? 'desktop' : 'web' });
+      if (_waDesktopInstalledCache) {
+        const child = spawn('cmd.exe', ['/c', 'start', '', targetUrl], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+        return res.json({ ok: true, target: 'desktop' });
+      }
+      let settled = false;
+      const ps = spawn('powershell.exe', ['-NoProfile', '-EncodedCommand', FOCUS_WA_PS_B64], {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true
+      });
+      let out = '';
+      ps.stdout.on('data', d => { out += d.toString(); });
+      const finish = (focused) => {
+        if (settled) return;
+        settled = true;
+        if (!focused) {
+          const child = spawn('cmd.exe', ['/c', 'start', '', 'https://web.whatsapp.com/'], { detached: true, stdio: 'ignore', windowsHide: true });
+          child.unref();
+        }
+        res.json({ ok: true, target: focused ? 'existing_browser' : 'web' });
+      };
+      const timer = setTimeout(() => finish(false), 3500);
+      ps.on('close', () => { clearTimeout(timer); finish(out.includes('FOCUSED')); });
+      ps.on('error', () => { clearTimeout(timer); finish(false); });
+      return;
     }
     res.json({ ok: true, target: 'web', url: 'https://web.whatsapp.com/' });
   } catch (err) {
@@ -9815,8 +9848,10 @@ function buildProductDemandPayload(monthKey) {
   const totalFollowups = products.reduce((s, p) => s + p.followup_mentions, 0);
   const top = products[0] || null;
 
-  // Available months from sales + follow-ups
-  const monthSet = new Set([monthKey, prevKey]);
+  // Available months from current calendar month + sales + follow-ups
+  const curNow = new Date();
+  const curMonthKey = `${curNow.getFullYear()}-${String(curNow.getMonth() + 1).padStart(2, '0')}`;
+  const monthSet = new Set([curMonthKey, monthKey, prevKey]);
   db.prepare(`
     SELECT DISTINCT (substr(date, 7, 4) || '-' || substr(date, 4, 2)) as mk
     FROM sales WHERE COALESCE(is_cancelled, 0) = 0 AND length(date) >= 10
